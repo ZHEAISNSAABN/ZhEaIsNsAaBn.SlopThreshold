@@ -278,7 +278,10 @@ jobs:
       - name: SonarQube scan (Python)
         if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
         env:
-          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          # From the home runner the public name hairpins through the tunnel
+          # and 502s; SONAR_HOST_URL_LAN (repo variable) points straight at
+          # the server on the LAN. Falls back to the public URL when unset.
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL_LAN || vars.SONAR_HOST_URL }}
         uses: sonarsource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         with:
           args: >
