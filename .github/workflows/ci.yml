@@ -334,7 +334,7 @@ jobs:
 
   # The agreed PR feedback loop: one gate summary comment per PR, updated
   # in place on every push (deterministic checks + Sonar measures + CodeQL
-  # summary). Same-repo PRs only — fork tokens are read-only anyway, and
+  # summary). Same-repo PRs only: fork tokens are read-only anyway, and
   # the home Sonar runner never executes fork code.
   pr-comment:
     name: PR gate comment
