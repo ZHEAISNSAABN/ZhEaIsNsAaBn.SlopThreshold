@@ -5,6 +5,15 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  push:
+    branches: [Dev, UAT]
+    paths:
+      - "pypi/**"
+      - "pypi-prefix/**"
+      - "tools/**"
+      - "packs/**"
+      - "docs/style-guide.md"
+      - "VERSION"
   workflow_dispatch:
 
 permissions:
@@ -18,6 +27,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Compute version (Dev = .devN, UAT = rcN, release = stable)
+        run: |
+          base=$(cat VERSION)
+          case "${{ github.ref_name }}" in
+            Dev) echo "SLOPTHRESHOLD_VERSION=${base}.dev${{ github.run_number }}" >> "$GITHUB_ENV" ;;
+            UAT) echo "SLOPTHRESHOLD_VERSION=${base}rc${{ github.run_number }}" >> "$GITHUB_ENV" ;;
+            *)   echo "SLOPTHRESHOLD_VERSION=${base}" >> "$GITHUB_ENV" ;;
+          esac
       - name: Assemble packages from repo files
         run: |
           python3 pypi/build_package.py

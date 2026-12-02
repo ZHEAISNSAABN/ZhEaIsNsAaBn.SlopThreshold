@@ -5,6 +5,7 @@ Copies tools/, packs/ and the guide into pypi/src/slopthreshold/, then the
 caller runs `python -m build` in pypi/. Version comes from the repo VERSION
 file so the package and the docs release move together.
 """
+import os
 import pathlib
 import shutil
 import sys
@@ -21,7 +22,7 @@ def copy_tree(src: pathlib.Path, dst: pathlib.Path) -> None:
 
 
 def main() -> int:
-    version = (ROOT / "VERSION").read_text().strip()
+    version = os.environ.get("SLOPTHRESHOLD_VERSION") or (ROOT / "VERSION").read_text().strip()
     if PKG.exists():
         shutil.rmtree(PKG)
     (PKG / "tools").mkdir(parents=True)
