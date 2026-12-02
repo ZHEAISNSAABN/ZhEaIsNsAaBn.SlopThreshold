@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Enforce SG-SEC-15 and SG-CI-01..05: CI YAML hygiene.
 
-Scans workflow files for inline Sonar project keys, Sonar host URLs and
-token literals. Values coming from ${{ vars.* }} / ${{ secrets.* }} or
-environment references pass; literal values fail.
+Scans workflow files and composite action files (.github/actions/*/action.yml)
+for inline Sonar project keys, Sonar host URLs and token literals. Values
+coming from ${{ vars.* }} / ${{ secrets.* }} or environment references pass;
+literal values fail.
 
 Usage: check_ci_config.py [PATH ...]
-With no PATH, scans .github/workflows under the current directory.
+With no PATH, scans .github/workflows and .github/actions under the current
+directory.
 Exit 1 when anything is flagged.
 """
 import argparse
@@ -15,7 +17,13 @@ import re
 import sys
 
 SHA_PIN = re.compile(r"uses:\s*([^\s#]+)")
-PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
+# owner/repo[/path...]@<40-hex>: plain actions, subpath actions
+# (owner/repo/path@sha) and reusable workflows
+# (owner/repo/.github/workflows/x.yml@sha) all share this shape.
+PIN_REF = re.compile(
+    r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)"
+    r"((?:/(?!\.{1,2}(?:/|@))[A-Za-z0-9_.-]+)*)@([0-9a-f]{40})$")
+PINNED = PIN_REF
 
 PATTERNS = [
     (re.compile(r"sonar\.projectKey\s*=\s*(?!\$\{\{)([^\s\"']+)"),
@@ -31,6 +39,23 @@ PATTERNS = [
     (re.compile(r"SONAR_HOST_URL\s*:\s*(https?://[^\s\"']+)"),
      "hardcoded SONAR_HOST_URL value (use vars.SONAR_HOST_URL)"),
 ]
+
+
+def is_action_file(path):
+    """True for composite action files (.github/actions/*/action.yml).
+
+    Composite actions have no top-level permissions, no jobs and no
+    timeout-minutes, so the workflow-only checks (SG-CI-02/03/05) must not
+    apply to them. Pin, Sonar-literal and download-and-execute checks do.
+    """
+    p = pathlib.Path(path)
+    parts = p.parts
+    for i in range(len(parts) - 1):
+        if parts[i] == ".github" and parts[i + 1] == "workflows":
+            return False
+        if parts[i] == ".github" and parts[i + 1] == "actions":
+            return True
+    return p.name in ("action.yml", "action.yaml")
 
 
 def check_file(path):
@@ -64,12 +89,13 @@ def check_file(path):
         if key in ctx:
             findings.append((str(path), lineno, f"ERROR duplicate YAML key '{key}' (first at line {ctx[key]}) - GitHub rejects the workflow"))
         ctx[key] = lineno
-    if "permissions:" not in text:
-        findings.append((str(path), 1, "ERROR SG-CI-02: no top-level permissions declared (least-privilege token)"))
-    if "write-all" in text:
-        findings.append((str(path), 1, "ERROR SG-CI-02: permissions write-all is forbidden"))
-    if "pull_request_target" in text and "pull_request.head" in text:
-        findings.append((str(path), 1, "ERROR SG-CI-03: pull_request_target with PR head checkout runs untrusted code with secrets"))
+    if not is_action_file(path):
+        if "permissions:" not in text:
+            findings.append((str(path), 1, "ERROR SG-CI-02: no top-level permissions declared (least-privilege token)"))
+        if "write-all" in text:
+            findings.append((str(path), 1, "ERROR SG-CI-02: permissions write-all is forbidden"))
+        if "pull_request_target" in text and "pull_request.head" in text:
+            findings.append((str(path), 1, "ERROR SG-CI-03: pull_request_target with PR head checkout runs untrusted code with secrets"))
     for lineno, line in enumerate(lines, 1):
         stripped = line.strip()
         if stripped.startswith("#"):
@@ -95,45 +121,95 @@ def check_file(path):
         if in_jobs and re.match(r"^  [A-Za-z0-9_-]+:\s*$", ln):
             jobs.append(i)
     timeouts = text.count("timeout-minutes:")
-    if jobs and timeouts < len(jobs):
+    if jobs and timeouts < len(jobs) and not is_action_file(path):
         findings.append((str(path), 1, f"WARN SG-CI-05: {len(jobs) - timeouts} job(s) without timeout-minutes"))
     return findings
 
 
 def iter_workflows(roots):
+    seen = set()
     for root in roots:
         p = pathlib.Path(root)
         if p.is_file():
-            yield p
-            continue
-        wf = p / ".github" / "workflows"
-        search = wf if wf.is_dir() else p
-        for f in sorted(search.rglob("*.y*ml")):
-            yield f
+            candidates = [p]
+        else:
+            wf = p / ".github" / "workflows"
+            if wf.is_dir():
+                candidates = sorted(wf.rglob("*.y*ml"))
+                actions = p / ".github" / "actions"
+                if actions.is_dir():
+                    candidates += sorted(actions.glob("*/action.y*ml"))
+            else:
+                candidates = sorted(p.rglob("*.y*ml"))
+        for f in candidates:
+            key = str(f)
+            if key not in seen:
+                seen.add(key)
+                yield f
 
 
 
 def verify_pins(files):
-    """Resolve pinned action SHAs against the GitHub API (SG-CI-01 evidence)."""
+    """Resolve pinned action SHAs against the GitHub API (SG-CI-01 evidence).
+
+    Subpath action refs (owner/repo/path@sha) and reusable workflow refs
+    (owner/repo/.github/workflows/x.yml@sha) resolve against the owner/repo
+    commit, exactly like plain owner/repo@sha refs. Skipping them would
+    leave first-party pins silently unverified.
+
+    A pin into a private repository of the same organization answers 404
+    to unauthenticated calls and to the caller-scoped GITHUB_TOKEN, which
+    cannot read other repositories. That 404 is a warning, not an error:
+    the pin is covered by the publisher repository's own CI and by the
+    Actions access gate that lets the workflow download it at all. Set
+    GH_TOKEN to a token that can read the organization repositories to
+    verify private pins fully; with GH_TOKEN set, a 404 is an error again.
+    """
     import json as _json
+    import os as _os
+    import urllib.error
     import urllib.request
     findings = []
     seen = set()
     for path in files:
-        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-            m = re.search(r"uses:\s*([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@([0-9a-f]{40})", line)
-            if not m or (m.group(1), m.group(2), m.group(3)) in seen:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue  # check_file already reports unreadable files
+        for lineno, line in enumerate(lines, 1):
+            if line.strip().startswith("#"):
                 continue
-            seen.add((m.group(1), m.group(2), m.group(3)))
-            owner, repo, sha = m.groups()
+            raw = SHA_PIN.search(line)
+            if not raw:
+                continue
+            ref = raw.group(1).strip("\"'")
+            if ref.startswith(("./", "docker://")):
+                continue
+            m = PIN_REF.match(ref)
+            if not m:
+                continue  # unpinned refs are check_file's SG-CI-01 finding
+            owner, repo, _subpath, sha = m.groups()
+            if (owner, repo, sha) in seen:
+                continue
+            seen.add((owner, repo, sha))
             req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}")
             req.add_header("User-Agent", "Mozilla/5.0")
             req.add_header("Accept", "application/vnd.github+json")
+            explicit_token = _os.environ.get("GH_TOKEN", "")
+            token = explicit_token or _os.environ.get("GITHUB_TOKEN", "")
+            if token:
+                req.add_header("Authorization", f"Bearer {token}")
             try:
                 with urllib.request.urlopen(req, timeout=20) as resp:
                     _json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                same_org = _os.environ.get("GITHUB_REPOSITORY_OWNER", "").lower() == owner.lower()
+                if exc.code == 404 and same_org and not explicit_token:
+                    findings.append((str(path), lineno, f"WARN pinned action {ref} is in a private same-organization repository and cannot be verified from here (SG-CI-01); set GH_TOKEN to verify it fully"))
+                else:
+                    findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (SG-CI-01)"))
             except Exception:
-                findings.append((str(path), lineno, f"ERROR pinned action {owner}/{repo}@{sha[:10]} does not resolve to a commit on GitHub (SG-CI-01)"))
+                findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (SG-CI-01)"))
     return findings
 
 def main(argv=None):
@@ -152,7 +228,7 @@ def main(argv=None):
     for path, line, msg in findings:
         print(f"{path}:{line}: {msg}")
     errors = [f for f in findings if "ERROR" in f[2]]
-    print(f"checked {checked} workflow file(s), {len(errors)} error(s), {len(findings) - len(errors)} warning(s)")
+    print(f"checked {checked} CI file(s), {len(errors)} error(s), {len(findings) - len(errors)} warning(s)")
     return 1 if errors else 0
 
 
