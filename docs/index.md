@@ -1,5 +1,9 @@
 # ZhEaIsNsAaBn SlopThreshold
 
+**Status: Beta.** SlopThreshold is in active development; the first stable
+release is v1.3.0. Until then, prerelease builds are on PyPI
+(`pip install --pre slopthreshold`) and these docs track the Dev branch.
+
 **The threshold slop doesn't cross.** SlopThreshold is the house system
 for building software the ZhEaIsNsAaBn way: one generalized style guide,
 the enforcement packs that make most of it automatic, the hooks and CI
@@ -11,7 +15,7 @@ built from this repo and served under
 
 ## The guide
 
-- [Style Guide](style-guide.md) — 247 rules (128 REQUIRED, 119 DEFAULT),
+- [Style Guide](style-guide.md) — 250 rules (130 REQUIRED, 120 DEFAULT),
   stable `SG-` IDs, the OVERRIDE/BYPASS tag system, the ZhEaIsNsAaBn
   library map, and the third-party health gate.
 

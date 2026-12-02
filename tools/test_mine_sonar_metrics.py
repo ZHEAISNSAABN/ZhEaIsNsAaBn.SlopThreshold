@@ -214,7 +214,7 @@ class TestSuggestions(unittest.TestCase):
         self.assertIn("csharpsquid:S2306", firing)
         self.assertEqual(firing["csharpsquid:S2306"]["open"], 3)
         self.assertIn(
-            "pack not adopted or profile drift — investigate",
+            "pack not adopted or profile drift - investigate",
             firing["csharpsquid:S2306"]["reason"],
         )
         self.assertIn("no new hits", firing["csharpsquid:S2306"]["reason"])
@@ -240,7 +240,7 @@ class TestReport(unittest.TestCase):
         suggestions = m.make_suggestions(snapshot, trend, SUGGESTION_SEVERITIES)
         report = m.render_report(snapshot, trend, suggestions)
         for needle in (
-            "# SonarQube metrics — 2026-12-02",
+            "# SonarQube metrics - 2026-12-02",
             "## Headline numbers",
             "## Top repeated rules",
             "csharpsquid:S6966",
@@ -252,7 +252,7 @@ class TestReport(unittest.TestCase):
             "### Candidates to relax",
             "### Candidates to add to editorconfig-pack",
             "### Still firing despite local error severity",
-            "pack not adopted or profile drift — investigate",
+            "pack not adopted or profile drift - investigate",
             "## Vs original mining baseline (2026-12-02)",
             "## Method & caveats",
         ):

@@ -29,7 +29,7 @@ def main() -> int:
     (PKG / "__init__.py").write_text(f'__version__ = "{version}"\n')
     shutil.copy2(ROOT / "tools" / "zh.py", PKG / "zh.py")
     for tool in ["validate_guide_tags.py", "check_package_health.py",
-                 "check_sonar_drift.py", "mine_sonar_metrics.py"]:
+                 "check_sonar_drift.py", "mine_sonar_metrics.py", "check_characters.py"]:
         shutil.copy2(ROOT / "tools" / tool, PKG / "tools" / tool)
     (PKG / "guide").mkdir()
     shutil.copy2(ROOT / "docs" / "style-guide.md", PKG / "guide" / "STYLE_GUIDE.md")

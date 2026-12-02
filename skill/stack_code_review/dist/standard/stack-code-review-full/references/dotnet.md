@@ -96,3 +96,11 @@ The reviewer's job is the responsibility the numbers cannot see:
 - **Extraction quality:** splitting a 200-line method into five 40-line
   methods that share mutable locals through fields is not a fix — the
   pieces must be independently nameable and testable.
+
+## Human characters (SG-FMT-13/14/15)
+
+The `zh chars` checker owns the deterministic part (non-ASCII, invisible and
+bidi characters) - never re-report its findings. The reviewer's judgment
+calls: homoglyph identifiers that pass ASCII checks in another script's
+lookalike form, emoji or decorative symbols in comments, and non-ASCII
+literals that claim an SG-FMT-15 override the diff does not actually need.
