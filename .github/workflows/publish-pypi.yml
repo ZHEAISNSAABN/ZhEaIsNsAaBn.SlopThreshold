@@ -18,17 +18,21 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Assemble package from repo files
-        run: python3 pypi/build_package.py
-      - name: Build sdist and wheel
-        working-directory: pypi
+      - name: Assemble packages from repo files
+        run: |
+          python3 pypi/build_package.py
+          python3 pypi-prefix/build_package.py
+      - name: Build sdist and wheel (slopthreshold + zheaisnsaabn meta-package)
         run: |
           python -m pip install --upgrade build
-          python -m build
+          python -m build pypi
+          python -m build pypi-prefix
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
-          path: pypi/dist/
+          path: |
+            pypi/dist/
+            pypi-prefix/dist/
 
   publish:
     needs: build
@@ -43,4 +47,11 @@ jobs:
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      - name: Publish slopthreshold
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/pypi/dist/
+      - name: Publish zheaisnsaabn meta-package
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/pypi-prefix/dist/
