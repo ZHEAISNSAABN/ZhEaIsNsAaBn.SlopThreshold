@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Layer 2, push moment: full check + build via zh (tests stay in CI by
+# default; ZH_PREPUSH_TESTS=1 adds them). ZH_HOOKS=off skips.
+set -u
+[ "${ZH_HOOKS:-on}" = "off" ] && exit 0
+if [ -f tools/zh.py ]; then
+  if [ "${ZH_PREPUSH_TESTS:-0}" = "1" ]; then
+    python3 tools/zh.py pr
+  else
+    python3 tools/zh.py pr --skip test
+  fi
+else
+  echo "pre-push: tools/zh.py not found; run zh adopt. Skipping local checks (CI enforces)."
+fi

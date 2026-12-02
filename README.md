@@ -10,6 +10,24 @@ https://hassanragai.dev/Documentations/StyleGuide/ by the
 documentations-proxy Worker. Prod runs also deploy a versioned snapshot
 (`v-styleguide-<version>`) from the `VERSION` file.
 
+## Installing the review skill
+
+The skill ships in the open Agent Skills format, so one copy works across
+Claude Code, Codex, Cursor, GitHub Copilot, Gemini CLI and other
+compatible tools:
+
+```bash
+npx skills add ZHEAISNSAABN/ZhEaIsNsAaBn.StyleGuide
+```
+
+Or copy a folder from `skills/` into your tool's skills directory
+(`.claude/skills/`, `.agents/skills/`, `.cursor/skills/`,
+`.github/skills/`, or the personal equivalents under your home directory).
+Three editions: `stack-code-review` (generic), `stack-code-review-sonar`
+(adds SonarQube), `stack-code-review-full` (house edition with the
+ZhEaIsNsAaBn package map). Muse users: copy a variant from
+`skill/stack_code_review/dist/` into `~/workspace/custom-skills/`.
+
 ## Layout
 
 - `docs/` — the DocFX site (guide page, landing page, Sunset template copy).
@@ -17,8 +35,11 @@ documentations-proxy Worker. Prod runs also deploy a versioned snapshot
   project-guide starters.
 - `tools/` — `zh.py` (one entry point), the guide-tag validator, the
   package health-gate checker, with unit tests.
-- `skill/stack_code_review/` — the review skill (lean core + references;
-  its bundled guide copy mirrors `docs/style-guide.md`).
+- `skill/stack_code_review/` — the review skill source (lean core +
+  references + modules; its bundled guide copy mirrors
+  `docs/style-guide.md`). `build_variants.py` generates the Muse
+  editions in `dist/` and the standard-format editions in `skills/`.
+- `skills/` — generated Agent Skills editions, ready to install.
 
 ## Branches
 

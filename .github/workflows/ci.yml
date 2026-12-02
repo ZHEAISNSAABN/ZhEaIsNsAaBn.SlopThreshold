@@ -70,7 +70,9 @@ jobs:
         shell: bash
         run: |
           python3 skill/stack_code_review/build_variants.py
-          git diff --exit-code -- skill/stack_code_review/dist
+          rm -rf skills && mkdir skills
+          cp -r skill/stack_code_review/dist/standard/stack-code-review skill/stack_code_review/dist/standard/stack-code-review-sonar skill/stack_code_review/dist/standard/stack-code-review-full skills/
+          git diff --exit-code -- skill/stack_code_review/dist skills
 
       - name: zh smoke test
         shell: bash

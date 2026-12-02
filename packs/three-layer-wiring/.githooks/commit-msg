@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Layer 2, message moment: SG-GIT-02 Conventional Commits via zh msg.
+# ZH_MSG=warn prints problems without blocking; ZH_MSG=off skips.
+set -u
+[ "${ZH_HOOKS:-on}" = "off" ] && exit 0
+[ "${ZH_MSG:-block}" = "off" ] && exit 0
+if [ -f tools/zh.py ]; then
+  if [ "${ZH_MSG:-block}" = "warn" ]; then
+    python3 tools/zh.py msg "$1" || true
+  else
+    python3 tools/zh.py msg "$1"
+  fi
+fi
