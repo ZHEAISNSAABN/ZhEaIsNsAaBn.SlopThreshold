@@ -16,7 +16,7 @@ built from this repo and served under
 ## The guide
 
 - [Style Guide](style-guide.md) — 258 rules (136 REQUIRED, 122 DEFAULT),
-  stable `SG-` IDs, the OVERRIDE/BYPASS tag system, the ZhEaIsNsAaBn
+  stable `ST-` IDs, the OVERRIDE/BYPASS tag system, the ZhEaIsNsAaBn
   library map, and the third-party health gate.
 
 ## The three layers
