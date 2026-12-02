@@ -117,7 +117,65 @@ def is_stable(version):
     return "-" not in version
 
 
-def grade_nuget(package_id, pinned_version, entries, github, today, build_only=False):
+def parse_osv_vulns(payload):
+    """Normalize an OSV /v1/query payload into advisory dicts."""
+    vulns = []
+    for v in (payload or {}).get("vulns", []) or []:
+        if v.get("withdrawn"):
+            continue
+        cve = next((a for a in v.get("aliases", []) or [] if a.startswith("CVE-")), None)
+        severity = (v.get("database_specific") or {}).get("severity")
+        if not severity:
+            for s in v.get("severity", []) or []:
+                score = s.get("score", "")
+                m = re.search(r"CVSS:3\.[01]/.*", score)
+                severity = "see advisory" if m else score
+                break
+        fixed = None
+        for affected in v.get("affected", []) or []:
+            for rng in affected.get("ranges", []) or []:
+                for event in rng.get("events", []) or []:
+                    if event.get("fixed"):
+                        fixed = event["fixed"]
+                        break
+                if fixed:
+                    break
+            if fixed:
+                break
+        vulns.append({"id": v.get("id", "unknown"), "cve": cve,
+                      "severity": str(severity).lower() if severity else "unknown",
+                      "fixed": fixed,
+                      "summary": (v.get("summary") or "")[:120]})
+    return vulns
+
+
+def fetch_osv(ecosystem, name, version):
+    """Known vulnerabilities affecting name@version via OSV (api.osv.dev).
+
+    Returns a list of advisory dicts, or None when OSV is unreachable so
+    callers can fall back instead of silently passing.
+    """
+    body = json.dumps({"version": version, "package": {"name": name, "ecosystem": ecosystem}}).encode()
+    req = urllib.request.Request("https://api.osv.dev/v1/query", data=body,
+                                 headers={"User-Agent": "health-gate-checker/1.1", "Content-Type": "application/json"})
+    for _ in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return parse_osv_vulns(json.loads(resp.read().decode("utf-8")))
+        except Exception:
+            continue
+    return None
+
+
+def grade_vulns(vulns, version, fails, facts):
+    facts["vulns"] = len(vulns)
+    for v in vulns:
+        label = v["id"] + (f" / {v['cve']}" if v.get("cve") else "")
+        fixed = f"fixed in {v['fixed']}" if v.get("fixed") else "no fix published"
+        fails.append(f"vulnerability {label} (severity {v['severity']}) affects {version}; {fixed} (SG-DEP-02)")
+
+
+def grade_nuget(package_id, pinned_version, entries, github, today, build_only=False, vulns=None):
     fails, warns = [], []
     stable = [e for e in entries if is_stable(e["version"])]
     if not stable:
@@ -136,8 +194,12 @@ def grade_nuget(package_id, pinned_version, entries, github, today, build_only=F
     if pinned is None:
         warns.append(f"pinned version {pinned_version} not found in registration data")
         pinned = latest
-    for vuln in pinned.get("vulnerabilities", []) or []:
-        fails.append(f"unpatched advisory on {pinned['version']}: {vuln.get('advisoryUrl', 'see nuget.org')} (SG-DEP-02)")
+    if vulns is None:
+        warns.append("vulnerability check via OSV unavailable; fell back to nuget.org advisory data (SG-DEP-03)")
+        for vuln in pinned.get("vulnerabilities", []) or []:
+            fails.append(f"unpatched advisory on {pinned['version']}: {vuln.get('advisoryUrl', 'see nuget.org')} (SG-DEP-02)")
+    else:
+        grade_vulns(vulns, pinned["version"], fails, {})
 
     licence = (latest.get("licenseExpression") or "").strip()
     if licence:
@@ -162,7 +224,8 @@ def grade_nuget(package_id, pinned_version, entries, github, today, build_only=F
         else:
             fails.append(f"does not run on target frameworks {tfms} (SG-DEP-02)")
 
-    facts = {"last_release": published.isoformat(), "latest": latest["version"], "licence": licence or "unknown"}
+    facts = {"last_release": published.isoformat(), "latest": latest["version"], "licence": licence or "unknown",
+             "vulns": len(vulns) if vulns is not None else "unchecked"}
     grade_github(github, today, fails, warns, facts)
     verdict = "FAIL" if fails else ("WARN" if warns else "PASS")
     return verdict, fails + warns, facts
@@ -191,7 +254,7 @@ def grade_github(github, today, fails, warns, facts):
         warns.append(f"{github['unanswered_recent']} recent issues without any reply (SG-DEP-03)")
 
 
-def grade_npm(name, registry, github, today):
+def grade_npm(name, registry, github, today, pinned_version=None, vulns=None):
     fails, warns = [], []
     latest_version = registry.get("dist-tags", {}).get("latest")
     times = registry.get("time", {})
@@ -210,6 +273,10 @@ def grade_npm(name, registry, github, today):
         fails.append(f"licence {licence} is not MIT/Apache-2.0/BSD (SG-FE-DEP-01)")
     elif not licence:
         warns.append("no licence in registry metadata (SG-DEP-03)")
+    if vulns is None:
+        warns.append("vulnerability check via OSV unavailable; verdict does not cover advisories (SG-DEP-03)")
+    else:
+        grade_vulns(vulns, pinned_version or latest_version, fails, facts)
     grade_github(github, today, fails, warns, facts)
     verdict = "FAIL" if fails else ("WARN" if warns else "PASS")
     return verdict, fails + warns, facts
@@ -294,7 +361,8 @@ def check_nuget_package(package_id, version, today, exemptions):
     repo = parse_github_repo(nuspec.get("repository") or (latest.get("repository") or {}).get("url") or latest.get("projectUrl"))
     github = fetch_github(*repo) if repo else None
     build_only = bool(exemptions.get(package_id, {}).get("buildOnly"))
-    verdict, reasons, facts = grade_nuget(package_id, version, entries, github, today, build_only)
+    vulns = fetch_osv("NuGet", package_id, version or latest["version"])
+    verdict, reasons, facts = grade_nuget(package_id, version, entries, github, today, build_only, vulns=vulns)
     verdict, reasons = apply_bypass(package_id, verdict, reasons, exemptions, today)
     return package_id, version or facts.get("latest"), verdict, reasons, facts
 
@@ -324,11 +392,13 @@ def main(argv=None):
     if args.npm:
         pkg = json.loads(pathlib.Path(args.npm).expanduser().read_text(encoding="utf-8"))
         deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
-        for name in deps:
+        for name, spec in deps.items():
             registry, _ = http_json(f"https://registry.npmjs.org/{name.replace('/', '%2F')}")
             repo = parse_github_repo((registry.get("repository") or {}).get("url", ""))
             github = fetch_github(*repo) if repo else None
-            verdict, reasons, facts = grade_npm(name, registry, github, today)
+            pinned = re.sub(r"^[\^~>=<\s]+", "", str(spec)).split(" ")[0] or None
+            vulns = fetch_osv("npm", name, pinned) if pinned and re.match(r"^\d+\.\d+\.\d+", pinned) else None
+            verdict, reasons, facts = grade_npm(name, registry, github, today, pinned_version=pinned, vulns=vulns)
             verdict, reasons = apply_bypass(name, verdict, reasons, exemptions, today)
             results.append((name, facts.get("latest"), verdict, reasons, facts))
 
@@ -337,7 +407,7 @@ def main(argv=None):
     for package_id, version, verdict, reasons, facts in results:
         any_fail = any_fail or verdict == "FAIL"
         print(f"{verdict:4} {package_id} {version} (latest {facts.get('latest')}, released {facts.get('last_release')}, "
-              f"last commit {facts.get('last_commit', '?')}, licence {facts.get('licence')})")
+              f"last commit {facts.get('last_commit', '?')}, licence {facts.get('licence')}, vulns {facts.get('vulns', '?')})")
         for reason in reasons:
             print(f"     - {reason}")
         evidence.append((package_id, version, verdict, facts))
