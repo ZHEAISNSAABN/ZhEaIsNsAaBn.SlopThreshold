@@ -1,4 +1,4 @@
-/* ZhEaIsNsAaBn — Sunset skin over the DocFX default template.
+/* ZhEaIsNsAaBn - Sunset skin over the DocFX default template.
    The UiKit Sunset theme (hassanragai.dev/uikit/themes/sunset.css) is loaded in the
    head partial and provides the --zh-* tokens; this file re-skins DocFX chrome for
    the dark theme.
@@ -6,7 +6,7 @@
    It must beat two light themes: the defaults in docfx.css, and the highlight.js
    GitHub light theme bundled at the end of docfx.vendor.min.css. Where a light rule
    uses a class selector (.hljs, .toc-filter, ...), the override below uses the same
-   or higher specificity — a bare element selector is not enough. */
+   or higher specificity - a bare element selector is not enough. */
 
 /* ---- Navbar ---- */
 .navbar {

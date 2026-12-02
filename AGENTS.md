@@ -3,7 +3,7 @@
 This repository holds the Generalized Style Guide, its enforcement packs
 and tools, and the stack code review skill in three editions.
 
-- Guide: `docs/style-guide.md` (247 rules, SG- IDs, OVERRIDE/BYPASS tags).
+- Guide: `docs/style-guide.md` (250 rules, SG- IDs, OVERRIDE/BYPASS tags).
 - Review skill (Agent Skills standard format, works in Claude Code,
   Codex, Cursor, Copilot, Gemini CLI and other compatible tools):
   `skills/stack-code-review/` (generic), `skills/stack-code-review-sonar/`

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""zh — the SlopThreshold command line: one entry point for the house enforcement tools.
+"""zh - the SlopThreshold command line: one entry point for the house enforcement tools.
 
 Granular commands (one concern each; CI runs these in parallel jobs):
   zh tags        validate style-guide OVERRIDE/BYPASS tags
+  zh chars       human-characters check (SG-FMT-13/14/15)
   zh health      grade package pins against the SG-DEP health gate
   zh drift       Sonar profile vs editorconfig severity drift
   zh metrics     Sonar repeat-mining report
@@ -109,6 +110,21 @@ def check_script(name, candidates, extra=None):
         return result(name, "skip", f"{name} tool not installed yet")
     code, out = run([sys.executable, str(script), *(extra or [])])
     return result(name, "pass" if code == 0 else "fail", out.splitlines()[-1] if out else "")
+
+
+def check_chars(args):
+    """SG-FMT-13/14/15: human characters only (staged files in pre-commit)."""
+    script = find_tool("check_characters.py", "human-characters/check_characters.py")
+    if not script:
+        return result("chars", "skip", "chars tool not installed yet")
+    targets = staged_files() if args.staged else ["."]
+    if args.staged and not targets:
+        return result("chars", "skip", "nothing staged")
+    code, out = run([sys.executable, str(script), *targets])
+    detail = out.splitlines()[-1] if out else ""
+    if code != 0 and out:
+        detail = out.splitlines()[0] + f" (+{len(out.splitlines()) - 2} more)"
+    return result("chars", "pass" if code == 0 else "fail", detail)
 
 
 def check_format(args):
@@ -220,6 +236,7 @@ def check_msg(args):
 
 GRANULAR = {
     "tags": check_tags,
+    "chars": check_chars,
     "health": check_health,
     "drift": lambda a: check_script("drift", ["check_sonar_drift.py", "sonar-drift-check/check_sonar_drift.py"]),
     "metrics": lambda a: check_script("metrics", ["mine_sonar_metrics.py", "sonar_metrics.py", "metrics-loop/mine_sonar_metrics.py"]),
@@ -232,9 +249,9 @@ GRANULAR = {
 }
 
 COMPOSITES = {
-    "check": ["tags", "health", "format", "lint", "secrets", "drift"],
-    "pr": ["tags", "health", "format", "lint", "secrets", "drift", "build", "test"],
-    "release": ["tags", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
+    "check": ["tags", "chars", "health", "format", "lint", "secrets", "drift"],
+    "pr": ["tags", "chars", "health", "format", "lint", "secrets", "drift", "build", "test"],
+    "release": ["tags", "chars", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
 }
 
 
@@ -286,6 +303,7 @@ def adopt(args):
     tool_sources = [
         ("validate_guide_tags.py", ["bypass-tag-validator/validate_guide_tags.py", "tools/validate_guide_tags.py", "../tools/validate_guide_tags.py"]),
         ("check_package_health.py", ["health-gate-checker/check_package_health.py", "tools/check_package_health.py", "../tools/check_package_health.py"]),
+        ("check_characters.py", ["human-characters/check_characters.py", "tools/check_characters.py", "../tools/check_characters.py"]),
         ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
     ]
     for name, candidates in tool_sources:

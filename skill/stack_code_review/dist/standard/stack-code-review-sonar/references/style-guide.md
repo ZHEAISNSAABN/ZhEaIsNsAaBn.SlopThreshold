@@ -1,6 +1,6 @@
 # Generalized Style Guide — .NET and Frontend
 
-**Version:** 1.2 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID.
+**Version:** 1.3 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID.
 
 This guide is project-agnostic. It carries the shared house rules for .NET backends, libraries and frontends, plus the shared-library map. A project adopts it by referencing it from the project's own `STYLE_GUIDE.md`; project rules then add to it, override its defaults, or bypass its required rules with explicit tags (next section). If project code and this guide disagree and no valid tag covers the difference, the guide wins.
 
@@ -11,7 +11,7 @@ The project guide starts with an adoption line and an overrides section:
 ```markdown
 # <Project> — Style Guide
 
-This project adopts the Generalized Style Guide v1.2. Project rules below add
+This project adopts the Generalized Style Guide v1.3. Project rules below add
 to it. Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
 
@@ -48,7 +48,7 @@ How reviewers report guide findings:
 - Hand-rolled infrastructure that duplicates a maintained library with no `BYPASS-LIB`: **HIGH**.
 - Invalid or expired tag: **LOW** finding on the tag; the underlying rule is judged normally.
 
-## 0. Libraries — prefer maintained packages
+## 0. Libraries - prefer maintained packages
 
 - **SG-LIB-01 [REQUIRED]** Before writing infrastructure code, check whether a maintained, health-gate-passing package already covers the need. If one does, use it; do not rewrite it in the project.
 - **SG-LIB-02 [REQUIRED]** Hand-rolling a duplicate of a maintained package's core feature needs a `BYPASS-LIB` tag naming the reason and the alternative. "We might need it different later" is not a reason.
@@ -170,6 +170,9 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **SG-FMT-10 [REQUIRED]** XML docs are errors when missing on public API (CS1591): every public type, member and parameter; every property on `*Request`/`*Response`/`*Settings`; service interfaces list error codes in `<returns>`.
 - **SG-FMT-11 [REQUIRED]** No commented-out code; git keeps history.
 - **SG-FMT-12 [DEFAULT]** TODOs only with a tracking issue: `// TODO@<Project>(#N): <what> — <why>`. No TODO without an issue.
+- **SG-FMT-13 [REQUIRED]** Human characters only: source code files contain printable ASCII (0x20-0x7E) plus tab and newline. No smart quotes, em or en dashes, arrows, checkmarks, emoji or other typographic or decorative Unicode in code, comments or string literals. Identifiers use ASCII letters, digits and underscore only — a homoglyph identifier (Cyrillic `а` for Latin `a`) is a defect, not a style choice.
+- **SG-FMT-14 [REQUIRED]** Invisible and control characters are forbidden in every text file, documentation included: zero-width characters, byte-order marks (files are UTF-8 without BOM), bidi controls (the Trojan Source attack class), non-breaking spaces, soft hyphens, and control characters other than tab and newline. These characters survive copy-paste invisibly and break builds, diffs and reviews.
+- **SG-FMT-15 [DEFAULT]** Non-ASCII text belongs in localization resources and user-facing content files, never inline in code. A code file that genuinely needs a non-ASCII literal (test data, i18n fixtures, currency symbols in format strings) records an `OVERRIDE SG-FMT-15` with a scope covering exactly those files.
 
 ## 10. Dependencies
 

@@ -1,4 +1,4 @@
-# ZhEaIsNsAaBn.SlopThreshold CI — this repo publishes its own documentation, the same way
+# ZhEaIsNsAaBn.SlopThreshold CI - this repo publishes its own documentation, the same way
 # ZhEaIsNsAaBn.Essentials publishes LayerResponse's docs: build the DocFX site from this
 # repo's own source, deploy it to this repo's own Cloudflare Pages project
 # (zheaisnsaabn-docs-slopthreshold), and register it in the DOCS KV registry as

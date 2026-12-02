@@ -25,7 +25,7 @@ def run(cmd, cwd=ROOT):
 def page(title, body):
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<title>{html.escape(title)} — SlopThreshold BuildReports</title>
+<title>{html.escape(title)} - SlopThreshold BuildReports</title>
 <style>body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:56rem;padding:0 1rem;background:#0d0f14;color:#e8e6e3}}
 a{{color:#f0a35e}} pre{{background:#161a22;padding:1rem;overflow:auto;border-radius:.5rem;white-space:pre-wrap}}
 .pass{{color:#7ee2a0}} .fail{{color:#ff8a8a}} .skip{{color:#9aa3b2}}</style></head>
@@ -75,17 +75,17 @@ def main():
                             ("metrics", "Sonar repeat-mining metrics")]:
             (OUT / slug).mkdir(exist_ok=True)
             (OUT / slug / "index.html").write_text(
-                page(title, '<p class="skip">SKIP — SONAR_TOKEN not configured for this run.</p>'))
+                page(title, '<p class="skip">SKIP - SONAR_TOKEN not configured for this run.</p>'))
             reports.append((slug, title, 0))
 
     version = (ROOT / "VERSION").read_text().strip()
     rows = "\n".join(
-        f'<li><a href="{slug}/">{html.escape(title)}</a> — '
+        f'<li><a href="{slug}/">{html.escape(title)}</a> - '
         f'<span class="{"pass" if code == 0 else "fail"}">{"PASS" if code == 0 else "FAIL"}</span></li>'
         for slug, title, code in reports)
     (OUT / "index.html").write_text(page(
         "SlopThreshold BuildReports",
-        f"<p>Version {html.escape(version)} · branch {html.escape(os.environ.get('GITHUB_REF_NAME', 'local'))} · "
+        f"<p>Version {html.escape(version)} - branch {html.escape(os.environ.get('GITHUB_REF_NAME', 'local'))} - "
         f"commit {html.escape(os.environ.get('GITHUB_SHA', 'local')[:10])}</p><ul>{rows}</ul>"))
     print(f"reports site -> {OUT} ({len(reports)} reports)")
     return 0

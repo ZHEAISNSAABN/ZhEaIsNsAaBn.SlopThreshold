@@ -5,9 +5,9 @@ Mines the house projects on sonar.hassanragai.dev via
 ``/api/issues/search?facets=rules`` (open and resolved separately), aggregates
 counts per rule, and writes:
 
-  * ``snapshots/YYYY-MM-DD.json`` — dated machine-readable snapshot
+  * ``snapshots/YYYY-MM-DD.json`` - dated machine-readable snapshot
     (per-project + totals per rule, open/resolved split).
-  * ``reports/YYYY-MM-DD.md`` — dated human report: top repeated rules,
+  * ``reports/YYYY-MM-DD.md`` - dated human report: top repeated rules,
     trend vs the previous snapshot (deltas, new rules, rules gone quiet),
     and severity-tuning suggestions cross-referenced against
     ``editorconfig-pack/.editorconfig``.
@@ -349,17 +349,17 @@ def make_suggestions(
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Severity-tuning suggestions. All output is advisory (suggestion only).
 
-    * relax_candidates — rules the pack already governs at error/warning
+    * relax_candidates - rules the pack already governs at error/warning
       with zero new hits and no open issues remaining: with a previous
       snapshot that means total and open deltas <= 0 and open == 0 now; on
       the first snapshot it means the rule never fired at all in the mined
       set (weak signal, labelled provisional).
-    * add_candidates — repeated rules the pack does not govern yet:
+    * add_candidates - repeated rules the pack does not govern yet:
       total >= ADD_MIN_TOTAL, or rising by >= ADD_MIN_DELTA, or brand new
       with >= ADD_NEW_MIN_TOTAL hits. Non-.NET rules (docker, GitHub
       Actions, ...) get a handling note instead of an editorconfig severity.
-    * still_firing — rules governed locally at *error* that still have
-      open Sonar issues: "pack not adopted or profile drift — investigate".
+    * still_firing - rules governed locally at *error* that still have
+      open Sonar issues: "pack not adopted or profile drift - investigate".
     """
     per_rule = _per_rule(snapshot)
     deltas = trend.get("deltas", {})
@@ -401,7 +401,7 @@ def make_suggestions(
                         "reason": (
                             f"zero new hits since {trend['previous_date']} and no open "
                             f"issues remain (total delta {total_delta:+d}, open delta "
-                            f"{open_delta:+d}); candidate to relax one step — suggestion only"
+                            f"{open_delta:+d}); candidate to relax one step - suggestion only"
                         ),
                     }
                 )
@@ -416,7 +416,7 @@ def make_suggestions(
                         "total_delta": None,
                         "reason": (
                             "never fired in the mined set; provisional relax "
-                            "candidate (no previous snapshot yet — weak signal)"
+                            "candidate (no previous snapshot yet - weak signal)"
                         ),
                     }
                 )
@@ -441,7 +441,7 @@ def make_suggestions(
                     suggested = _suggested_severity(entry)
                 else:
                     handling = (
-                        "not a .editorconfig diagnostic — handle via the "
+                        "not a .editorconfig diagnostic - handle via the "
                         "Dockerfile/CI snippets in editorconfig-pack/README.md"
                     )
                     suggested = ""
@@ -462,18 +462,18 @@ def make_suggestions(
             if has_previous and delta is not None and delta > 0:
                 reason = (
                     f"{delta:+d} new hits since {trend['previous_date']} despite "
-                    "local error severity — pack not adopted or profile drift — investigate"
+                    "local error severity - pack not adopted or profile drift - investigate"
                 )
             elif has_previous:
                 reason = (
                     "open backlog remains but no new hits since "
-                    f"{trend['previous_date']} — may be pre-pack legacy; "
-                    "pack not adopted or profile drift — investigate"
+                    f"{trend['previous_date']} - may be pre-pack legacy; "
+                    "pack not adopted or profile drift - investigate"
                 )
             else:
                 reason = (
-                    "open issues exist despite local error severity — may be "
-                    "pre-pack legacy; pack not adopted or profile drift — investigate"
+                    "open issues exist despite local error severity - may be "
+                    "pre-pack legacy; pack not adopted or profile drift - investigate"
                 )
             still_firing.append(
                 {
@@ -503,7 +503,7 @@ def _md(text: Any) -> str:
 
 
 def _fmt_delta(value: Optional[int]) -> str:
-    return "—" if value is None else f"{value:+d}"
+    return "-" if value is None else f"{value:+d}"
 
 
 def render_report(
@@ -519,13 +519,13 @@ def render_report(
     totals = snapshot["totals"]
     lines: List[str] = []
 
-    lines.append(f"# SonarQube metrics — {snapshot['date']}")
+    lines.append(f"# SonarQube metrics - {snapshot['date']}")
     lines.append("")
     server = snapshot.get("server", {})
     lines.append(
-        f"Generated {snapshot.get('generated_at_utc', '')} · server "
+        f"Generated {snapshot.get('generated_at_utc', '')} - server "
         f"{server.get('base_url', BASE_URL)} (version {server.get('version') or 'unknown'}, "
-        f"status {server.get('status') or 'unknown'}) · method: "
+        f"status {server.get('status') or 'unknown'}) - method: "
         "`/api/issues/search?facets=rules`, open and resolved mined separately."
     )
     lines.append("")
@@ -547,12 +547,12 @@ def render_report(
     lines.append(f"## Top repeated rules (top {top_n} by total)")
     lines.append("")
     lines.append(
-        "| # | Rule | Name | Open | Resolved | Total | Δ total vs prev | editorconfig-pack | Projects |"
+        "| # | Rule | Name | Open | Resolved | Total | \u0394 total vs prev | editorconfig-pack | Projects |"
     )
     lines.append("|---:|---|---|---:|---:|---:|---:|---|---|")
     ranked = sorted(per_rule.items(), key=lambda kv: (-kv[1]["total"], kv[0]))
     for idx, (rule, entry) in enumerate(ranked[:top_n], start=1):
-        severity = severities.get(short_rule_id(rule), "—")
+        severity = severities.get(short_rule_id(rule), "-")
         projects = ", ".join(
             f"{name} ({p['open']}+{p['resolved']})"
             for name, p in sorted(entry["projects"].items())
@@ -568,7 +568,7 @@ def render_report(
     lines.append("")
     if not has_previous:
         lines.append(
-            "No previous snapshot exists yet — this run is the baseline for "
+            "No previous snapshot exists yet - this run is the baseline for "
             "future trend comparisons. Deltas, new-rule and gone-quiet "
             "sections start with the next run."
         )
@@ -582,7 +582,7 @@ def render_report(
             if deltas[rule]["total_delta"] != 0 or deltas[rule]["open_delta"] != 0
         ]
         if changed:
-            lines.append("| Rule | Δ open | Δ resolved | Δ total | Open now | Total now |")
+            lines.append("| Rule | \u0394 open | \u0394 resolved | \u0394 total | Open now | Total now |")
             lines.append("|---|---:|---:|---:|---:|---:|")
             for rule, d in changed:
                 lines.append(
@@ -599,7 +599,7 @@ def render_report(
             for rule in trend["new_rules"]:
                 e = per_rule[rule]
                 lines.append(
-                    f"- `{rule}` — {_md(e.get('name', ''))}: {e['total']} hits "
+                    f"- `{rule}` - {_md(e.get('name', ''))}: {e['total']} hits "
                     f"({e['open']} open, {e['resolved']} resolved)"
                 )
         else:
@@ -611,8 +611,8 @@ def render_report(
             for rule in trend["gone_quiet"]:
                 d = deltas[rule]
                 lines.append(
-                    f"- `{rule}` — open {d['previous_open']} → 0 "
-                    f"(total {d['previous_total']} → {d['current_total']})"
+                    f"- `{rule}` - open {d['previous_open']} -> 0 "
+                    f"(total {d['previous_total']} -> {d['current_total']})"
                 )
         else:
             lines.append("- None.")
@@ -627,14 +627,14 @@ def render_report(
     lines.append("## Severity-tuning suggestions")
     lines.append("")
     lines.append(
-        "Advisory only — nothing here changes severities automatically. "
+        "Advisory only - nothing here changes severities automatically. "
         "Cross-reference: `editorconfig-pack/.editorconfig`."
     )
     lines.append("")
     lines.append("### Candidates to relax (zero new hits)")
     lines.append("")
     if suggestions["relax_candidates"]:
-        lines.append("| Rule | Current severity | Open | Total | Δ total | Why |")
+        lines.append("| Rule | Current severity | Open | Total | \u0394 total | Why |")
         lines.append("|---|---|---:|---:|---:|---|")
         for item in suggestions["relax_candidates"]:
             lines.append(
@@ -647,12 +647,12 @@ def render_report(
     lines.append("### Candidates to add to editorconfig-pack (new/rising repeats not governed yet)")
     lines.append("")
     if suggestions["add_candidates"]:
-        lines.append("| Rule | Name | Open | Total | Δ total | Suggested severity | Handling |")
+        lines.append("| Rule | Name | Open | Total | \u0394 total | Suggested severity | Handling |")
         lines.append("|---|---|---:|---:|---:|---|---|")
         for item in suggestions["add_candidates"]:
             lines.append(
                 f"| {_md(item['rule'])} | {_md(item['name'])} | {item['open']} | {item['total']} | "
-                f"{_fmt_delta(item['total_delta'])} | {item['suggested_severity'] or '—'} | {_md(item['handling'])} |"
+                f"{_fmt_delta(item['total_delta'])} | {item['suggested_severity'] or '-'} | {_md(item['handling'])} |"
             )
     else:
         lines.append("- None.")
@@ -660,7 +660,7 @@ def render_report(
     lines.append("### Still firing despite local error severity")
     lines.append("")
     if suggestions["still_firing"]:
-        lines.append("| Rule | Name | Open | Total | Δ total | Assessment |")
+        lines.append("| Rule | Name | Open | Total | \u0394 total | Assessment |")
         lines.append("|---|---|---:|---:|---:|---|")
         for item in suggestions["still_firing"]:
             lines.append(
@@ -677,7 +677,7 @@ def render_report(
         "Reference only: the original 2026-12-02 mining (open + resolved, "
         "editorconfig-pack/README.md) vs this snapshot, by short rule id. "
         "Differences can reflect fixes, re-analyses, or SonarQube purging "
-        "closed issues — read alongside the trend section, not instead of it."
+        "closed issues - read alongside the trend section, not instead of it."
     )
     lines.append("")
     by_short: Dict[str, int] = defaultdict(int)
@@ -685,7 +685,7 @@ def render_report(
         short = short_rule_id(rule)
         if is_dotnet_rule(rule) or short in NON_DOTNET_BASELINE_SHORTS:
             by_short[short] += entry["total"]
-    lines.append("| Rule | Baseline | Now | Δ |")
+    lines.append("| Rule | Baseline | Now | \u0394 |")
     lines.append("|---|---:|---:|---:|")
     for short in sorted(
         set(BASELINE_COUNTS) | set(by_short),
