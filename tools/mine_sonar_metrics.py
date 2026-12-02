@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import os
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -757,8 +758,15 @@ def load_snapshot(path: Path) -> Dict[str, Any]:
 def _sonar_call(path: str) -> Dict[str, Any]:
     import urllib.request
 
-    sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
-    from dynamic_credentials import add_surrogate_to_request, read_json_response
+    try:
+        sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
+        from dynamic_credentials import add_surrogate_to_request, read_json_response
+    except ImportError:  # CI: no Muse credential helper; SONAR_TOKEN env is used
+        add_surrogate_to_request = None
+
+        def read_json_response(resp):
+            import json as _json
+            return _json.loads(resp.read().decode("utf-8"))
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args):  # noqa: D102
@@ -768,9 +776,15 @@ def _sonar_call(path: str) -> Dict[str, Any]:
     request.add_header("Accept", "application/json")
     # Cloudflare bans Python-urllib's default UA (Error 1010); send a browser UA.
     request.add_header("User-Agent", BROWSER_UA)
-    add_surrogate_to_request(
-        request, CONNECTOR_NAME, allowed_hosts=["sonar.hassanragai.dev"]
-    )
+    token = os.environ.get("SONAR_TOKEN", "")
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    elif add_surrogate_to_request is not None:
+        add_surrogate_to_request(
+            request, CONNECTOR_NAME, allowed_hosts=["sonar.hassanragai.dev"]
+        )
+    else:
+        raise RuntimeError("no Sonar auth: set SONAR_TOKEN or run where the Muse credential helper exists")
     with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as resp:
         return read_json_response(resp)
 

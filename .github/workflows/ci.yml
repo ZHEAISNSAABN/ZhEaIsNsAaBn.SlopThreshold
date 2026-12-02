@@ -117,6 +117,14 @@ jobs:
           args: >
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
             -Dsonar.qualitygate.wait=false
+      - name: Test coverage and Allure results
+        run: |
+          python3 -m pip install --quiet -r tools/requirements-test.txt
+          python3 -m coverage run --source=tools -m pytest tools -q --alluredir=artifacts/allure-results --junitxml=artifacts/junit.xml -p no:cacheprovider
+          python3 -m coverage xml -o artifacts/coverage.xml
+          python3 -m coverage json -o artifacts/coverage-summary.json
+          python3 -m coverage html -d artifacts/reports-site/coverage
+
       - name: Build reports site
         id: reports
         if: ${{ !cancelled() }}
@@ -124,6 +132,13 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: python3 tools/build_reports_site.py
+
+      - name: Generate Allure report
+        if: ${{ !cancelled() }}
+        run: |
+          curl -fsSL -o /tmp/allure.tgz https://github.com/allure-framework/allure2/releases/download/2.46.2/allure-2.46.2.tgz
+          tar -xzf /tmp/allure.tgz -C /tmp
+          /tmp/allure-2.46.2/bin/allure generate artifacts/allure-results -o artifacts/reports-site/allure --clean
 
       - name: Upload reports site
         if: ${{ !cancelled() && steps.reports.outcome == 'success' }}

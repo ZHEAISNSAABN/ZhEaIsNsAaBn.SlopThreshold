@@ -1,0 +1,4 @@
+# Test/report tooling for CI (SG-DEP-01 licences MIT/Apache-2.0; SG-DEP-04 evidence checked 2026-12-02 on PyPI: all current stable releases).
+coverage==7.18.0  # Apache-2.0; coverage.py, latest stable 2026-12-02
+pytest==9.2.0  # MIT; latest stable 2026-12-02
+allure-pytest==2.16.2  # Apache-2.0; latest stable 2026-12-02
