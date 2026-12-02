@@ -298,7 +298,7 @@ def write_evidence(props_path, results, today):
         pattern = re.compile(
             r'(?P<indent>[ \t]*)(<!-- checked [^>]*-->\n[ \t]*)?(?P<tag><PackageVersion\s+Include="'
             + re.escape(package_id) + r'"\s+Version="[^"]+"\s*/>)')
-        text, n = pattern.subn(lambda m: f"{m.group('indent')}{comment}\n{m.group('indent')}{m.group('tag')}", text, count=1)
+        text, n = pattern.subn(lambda m, comment=comment: f"{m.group('indent')}{comment}\n{m.group('indent')}{m.group('tag')}", text, count=1)
         if n == 0:
             print(f"WARN: could not place evidence comment for {package_id}", file=sys.stderr)
     pathlib.Path(props_path).write_text(text, encoding="utf-8")
