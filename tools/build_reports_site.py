@@ -234,8 +234,8 @@ def build_manifest(reports, *, version, branch, commit, rules_count, coverage_kn
             entry["textFile"] = f"{r['slug']}.txt"
         manifest_reports.append(entry)
     badges = [
-        {"slug": "rules", "label": "style guide",
-         "message": f"{rules_count} rules", "status": "info"},
+        {"slug": "rules", "label": "SlopThreshold",
+         "message": f"{rules_count} rules", "status": "info", "icon": "brand"},
         {"slug": "version", "label": "version",
          "message": f"v{version}", "status": "info"},
     ]
