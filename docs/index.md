@@ -1,7 +1,7 @@
 # ZhEaIsNsAaBn SlopThreshold
 
 **Status: Beta.** SlopThreshold is in active development; the first stable
-release is v1.5.0. Until then, prerelease builds are on PyPI
+release is v2.0.0. Until then, prerelease builds are on PyPI
 (`pip install --pre slopthreshold`) and these docs track the Dev branch.
 
 **The threshold slop doesn't cross.** SlopThreshold is the house system
@@ -16,7 +16,7 @@ built from this repo and served under
 ## The guide
 
 - [Style Guide](style-guide.md) — 258 rules (136 REQUIRED, 122 DEFAULT),
-  stable `SG-` IDs, the OVERRIDE/BYPASS tag system, the ZhEaIsNsAaBn
+  stable `ST-` IDs, the OVERRIDE/BYPASS tag system, the ZhEaIsNsAaBn
   library map, and the third-party health gate.
 
 ## The three layers
@@ -49,7 +49,7 @@ One source, three installable variants (built by
 - `tools/validate_guide_tags.py` — checks a project guide's OVERRIDE/BYPASS
   tags against this guide.
 - `tools/check_package_health.py` — grades NuGet/npm pins against the
-  SG-DEP health gate.
+  ST-DEP health gate.
 
 ## Adopting it in a repo
 

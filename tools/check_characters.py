@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce SG-FMT-13/14/15: human characters only.
+"""Enforce ST-FMT-13/14/15: human characters only.
 
 Code files: printable ASCII plus tab/newline/carriage-return. Any other
 codepoint is reported with its Unicode name (smart quotes, dashes, emoji,
@@ -78,10 +78,10 @@ def iter_files(roots):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="SG-FMT-13/14/15 character check")
+    ap = argparse.ArgumentParser(description="ST-FMT-13/14/15 character check")
     ap.add_argument("paths", nargs="*", default=["."])
     ap.add_argument("--allow", action="append", default=[],
-                    help="glob of code files exempt from strict ASCII (SG-FMT-15)")
+                    help="glob of code files exempt from strict ASCII (ST-FMT-15)")
     args = ap.parse_args(argv)
     findings = []
     checked = 0

@@ -10,7 +10,7 @@ Rules enforced (guide section "Rule tiers and bypass tags"):
   reason plus the alternative that replaces it.
 - Tags inside fenced code blocks or HTML comments are examples, ignored.
 - Tags belong under "## Generalized guide overrides"; elsewhere warns.
-- A valid bypass of a security rule (SG-SEC/SG-FE-SEC) is reported as
+- A valid bypass of a security rule (ST-SEC/ST-FE-SEC) is reported as
   INFO so it stays visible in reviews.
 
 Validator v2 adds:
@@ -22,14 +22,14 @@ Validator v2 adds:
   generalized version cannot be parsed, the comparison is skipped
   with an INFO.
 - (b) BYPASS-LIB targeting a Planned or Held package is a WARN:
-  build behind an interface instead (SG-LIB-02/SG-LIB-03). Statuses
+  build behind an interface instead (ST-LIB-02/ST-LIB-03). Statuses
   come from the generalized guide's package-map tables.
 - (c) Scope globs: with --repo-root, each tag's [scope: glob] must
   match at least one real file under the repo root, else WARN.
   Globs are repo-relative; * stays within one path segment, **
   crosses segments, and a wildcard-free scope names a file or a
   directory prefix.
-- (d) SG-DEP-03 decision lines: any line matching "decision:"
+- (d) ST-DEP-03 decision lines: any line matching "decision:"
   (case-insensitive, outside fenced code and HTML comments) must
   carry "review: YYYY-MM-DD" within 6 months from today, else ERROR.
 
@@ -43,13 +43,24 @@ import pathlib
 import re
 import sys
 
-RULE_RE = re.compile(r"\*\*(SG-[A-Z0-9-]+-\d+) \[(REQUIRED|DEFAULT)\]\*\*")
+RULE_RE = re.compile(r"\*\*((?:ST|SG)-[A-Z0-9-]+-\d+) \[(REQUIRED|DEFAULT)\]\*\*")
+LEGACY_PREFIX = "SG-"
+CANONICAL_PREFIX = "ST-"
+
+
+def canonical_rule_id(rule_id):
+    """Guide v2.0 renamed the SG- prefix to ST- (SlopThreshold); numbers are
+    unchanged. Legacy SG- IDs normalize to their ST- form so project guides
+    written against v1.x keep validating during the migration."""
+    if rule_id.startswith(LEGACY_PREFIX):
+        return CANONICAL_PREFIX + rule_id[len(LEGACY_PREFIX):]
+    return rule_id
 PKG_RE = re.compile(r"`((?:ZhEaIsNsAaBn\.[A-Za-z0-9.]+)|(?:@zheaisnsaabn/[a-z0-9-]+))`")
 TAG_RE = re.compile(r"^\s*[-*]\s+(OVERRIDE|BYPASS-LIB|BYPASS)\s+(\S+):\s*(.*)$")
 SCOPE_RE = re.compile(r"\[scope:\s*([^\]]*)\]\s*$")
 APPROVED_RE = re.compile(r"approved:\s*([^,]+)", re.IGNORECASE)
 REVIEW_RE = re.compile(r"review:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
-SECURITY_PREFIXES = ("SG-SEC-", "SG-FE-SEC-")
+SECURITY_PREFIXES = ("ST-SEC-", "ST-FE-SEC-")
 
 # v2 patterns
 GEN_VERSION_RE = re.compile(r"\*\*Version:\*\*\s*v?(\d+(?:\.\d+)+)", re.IGNORECASE)
@@ -65,6 +76,8 @@ STATUS_SEVERITY = {"Available": 0, "Planned": 1, "Held": 2}
 DEFAULT_GENERALIZED_CANDIDATES = [
     "docs/GENERALIZED_STYLE_GUIDE.md",
     "GENERALIZED_STYLE_GUIDE.md",
+    "tools/STYLE_GUIDE.generalized.md",
+    "docs/style-guide.md",
     "~/workspace/stack-code-review-install/generalized-style-guide/STYLE_GUIDE.md",
 ]
 
@@ -76,7 +89,7 @@ _UNSET = object()
 
 
 def parse_generalized(text):
-    rules = {m.group(1): m.group(2) for m in RULE_RE.finditer(text)}
+    rules = {canonical_rule_id(m.group(1)): m.group(2) for m in RULE_RE.finditer(text)}
     packages = set(PKG_RE.findall(text))
     return rules, packages
 
@@ -319,31 +332,31 @@ def _check_adoption(lines, generalized_version, findings):
 
 
 def _check_decision_line(line, idx, today, findings):
-    """(d) SG-DEP-03: decision lines need a review date within 6 months."""
+    """(d) ST-DEP-03: decision lines need a review date within 6 months."""
     if not DECISION_RE.search(line):
         return
     rm = REVIEW_RE.search(line)
     if not rm:
         findings.append((
             "ERROR", idx,
-            "decision line needs review date within 6 months (SG-DEP-03)"))
+            "decision line needs review date within 6 months (ST-DEP-03)"))
         return
     review = _parse_review_date(rm.group(1))
     if review is None:
         findings.append((
             "ERROR", idx,
             f"decision line review date {rm.group(1)} is not a real date; "
-            "needs review date within 6 months (SG-DEP-03)"))
+            "needs review date within 6 months (ST-DEP-03)"))
     elif review < today:
         findings.append((
             "ERROR", idx,
             f"decision line review date {review} has expired; needs "
-            "review date within 6 months (SG-DEP-03)"))
+            "review date within 6 months (ST-DEP-03)"))
     elif review > add_months(today, 6):
         findings.append((
             "ERROR", idx,
             f"decision line review date {review} is more than 6 months "
-            "out; needs review date within 6 months (SG-DEP-03)"))
+            "out; needs review date within 6 months (ST-DEP-03)"))
 
 
 def validate(project_text, rules, packages, today, *,
@@ -383,6 +396,12 @@ def validate(project_text, rules, packages, today, *,
         if not m:
             continue
         kind, target, body = m.group(1), m.group(2), m.group(3).strip()
+        if kind in ("OVERRIDE", "BYPASS") and target.startswith(LEGACY_PREFIX):
+            findings.append((
+                "WARN", idx,
+                f"{kind} {target}: legacy SG- prefix; rename to "
+                f"{canonical_rule_id(target)} (guide v2.0)"))
+            target = canonical_rule_id(target)
         if not in_overrides:
             findings.append(("WARN", idx, f"{kind} {target}: tag outside the 'Generalized guide overrides' section"))
         scope = ""
@@ -446,7 +465,7 @@ def validate(project_text, rules, packages, today, *,
                 findings.append((
                     "WARN", idx,
                     f"BYPASS-LIB {target}: package is {status}; build "
-                    "behind an interface instead (SG-LIB-02/SG-LIB-03)"))
+                    "behind an interface instead (ST-LIB-02/ST-LIB-03)"))
             if "alternative:" not in body.lower():
                 findings.append(("ERROR", idx, f"BYPASS-LIB {target}: missing 'alternative: <what replaces it>'"))
             else:

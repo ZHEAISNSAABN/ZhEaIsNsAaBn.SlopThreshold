@@ -21,7 +21,7 @@ class TestNuGetGrading(unittest.TestCase):
     def test_old_release_fails(self):
         v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2024-01-01T00:00:00Z")], GH_OK, TODAY)
         self.assertEqual("FAIL", v)
-        self.assertTrue(any("SG-DEP-02" in x for x in r))
+        self.assertTrue(any("ST-DEP-02" in x for x in r))
 
     def test_warn_band(self):
         v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2025-08-01T00:00:00Z")], GH_OK, TODAY)

@@ -59,7 +59,7 @@ class TestCiConfig(unittest.TestCase):
 
     def test_unpinned_action_fails(self):
         p = self._file("permissions: {}\nsteps:\n  - uses: actions/checkout@v4\n")
-        self.assertTrue(any("SG-CI-01" in m for _, _, m in check_file(p)))
+        self.assertTrue(any("ST-CI-01" in m for _, _, m in check_file(p)))
 
     def test_pinned_action_passes(self):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n")
@@ -67,15 +67,15 @@ class TestCiConfig(unittest.TestCase):
 
     def test_missing_permissions_fails(self):
         p = self._file("name: CI\n")
-        self.assertTrue(any("SG-CI-02" in m for _, _, m in check_file(p)))
+        self.assertTrue(any("ST-CI-02" in m for _, _, m in check_file(p)))
 
     def test_curl_pipe_bash_fails(self):
         p = self._file("permissions: {}\nrun: curl -fsSL https://example.dev/install.sh | bash\n")
-        self.assertTrue(any("SG-CI-04" in m for _, _, m in check_file(p)))
+        self.assertTrue(any("ST-CI-04" in m for _, _, m in check_file(p)))
 
     def test_pr_target_head_fails(self):
         p = self._file("permissions: {}\non: pull_request_target\nref: ${{ github.event.pull_request.head.sha }}\n")
-        self.assertTrue(any("SG-CI-03" in m for _, _, m in check_file(p)))
+        self.assertTrue(any("ST-CI-03" in m for _, _, m in check_file(p)))
 
     def test_duplicate_key_fails(self):
         p = self._file("permissions: {}\njobs:\n  a:\n    timeout-minutes: 20\n    timeout-minutes: 30\n")
@@ -103,7 +103,7 @@ class TestCiConfig(unittest.TestCase):
 
     def test_subpath_unpinned_fails(self):
         p = self._file("permissions: {}\nsteps:\n  - uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@v1\n")
-        self.assertTrue(any("SG-CI-01" in m for _, _, m in check_file(p)))
+        self.assertTrue(any("ST-CI-01" in m for _, _, m in check_file(p)))
 
     def test_verify_pins_subpath_url(self):
         p = self._file(f"permissions: {{}}\nsteps:\n  - uses: {SUBPATH_REF}\n  - uses: {REUSABLE_REF}\n")
@@ -129,7 +129,7 @@ class TestCiConfig(unittest.TestCase):
         p = self._file(f"permissions: {{}}\nsteps:\n  - uses: {SUBPATH_REF}\n")
         with mock.patch("urllib.request.urlopen", side_effect=OSError("404")):
             findings = verify_pins([p])
-        self.assertTrue(any(SUBPATH_REF in m and "SG-CI-01" in m for _, _, m in findings))
+        self.assertTrue(any(SUBPATH_REF in m and "ST-CI-01" in m for _, _, m in findings))
 
     def _http_404(self):
         import urllib.error
@@ -186,7 +186,7 @@ class TestCiConfig(unittest.TestCase):
 
     def test_action_unpinned_fails(self):
         p = self._action_file("name: demo\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@v4\n")
-        self.assertTrue(any("SG-CI-01" in m for _, _, m in check_file(p)))
+        self.assertTrue(any("ST-CI-01" in m for _, _, m in check_file(p)))
 
     def test_action_without_permissions_passes(self):
         p = self._action_file(
@@ -196,7 +196,7 @@ class TestCiConfig(unittest.TestCase):
 
     def test_action_curl_pipe_bash_fails(self):
         p = self._action_file("name: demo\nruns:\n  using: composite\n  steps:\n    - run: curl -fsSL https://example.dev/install.sh | bash\n      shell: bash\n")
-        self.assertTrue(any("SG-CI-04" in m for _, _, m in check_file(p)))
+        self.assertTrue(any("ST-CI-04" in m for _, _, m in check_file(p)))
 
     def test_action_sonar_literal_fails(self):
         p = self._action_file("name: demo\nruns:\n  using: composite\n  steps:\n    - run: echo -Dsonar.projectKey=MyProject\n      shell: bash\n")

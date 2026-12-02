@@ -9,13 +9,13 @@ release shipped.
 
 | Rule | Text (abridged) | Where it lands |
 | --- | --- | --- |
-| **SG-TEST-11 [DEFAULT]** | "Mutation testing (Stryker.NET) grades test quality on critical paths: diff-scoped runs on pull requests, full runs nightly. Surviving mutants on auth, money or access-control paths become tests; 100% is not the target." | `stryker-config.json` (`mutate` scopes to critical-path folders), `mutation.yml` PR job (`--since` diff run) + nightly job (full run) |
-| **SG-TEST-07 [REQUIRED]** | Behaviour-preserving refactor protocol includes a mutation check: "every mutant must fail a test", repeated after the refactor. | Stricter than the standing gate — run scoped with `-b 100` (see "Refactor protocol" below) |
-| **SG-TEST-06 [REQUIRED]** / **SG-GATE-01 [REQUIRED]** | Coverage on new code at least 80% as a floor; quality gate on new code: coverage at least 80%. | Mutation `thresholds.break = 80` mirrors the 80% floor for changed/critical code |
-| **SG-DEP-10 [DEFAULT]** | "Releases generate an SBOM (CycloneDX or SPDX) from the locked dependency graph and keep it with the release artifacts." | `sbom.yml`: CycloneDX JSON generated on release, uploaded as workflow artifact and attached to the GitHub release |
-| **SG-DEP-07 [REQUIRED]** | Commit `packages.lock.json`; CI restores with `--locked-mode`. | Both workflows restore locked first; CycloneDX reuses that restore (`-dpr`) so the SBOM describes the locked graph, not a fresh resolution |
-| **SG-BUILD-02 [REQUIRED]** | Exact version pins; no floating versions. | Tool versions pinned (`dotnet-stryker 5.2.0`, `CycloneDX 6.3.2`); every action SHA-pinned |
-| **SG-DEP-04 [DEFAULT]** | Every pin carries evidence: checked date, last release, licence. | Evidence comments beside each pin in the workflows |
+| **ST-TEST-11 [DEFAULT]** | "Mutation testing (Stryker.NET) grades test quality on critical paths: diff-scoped runs on pull requests, full runs nightly. Surviving mutants on auth, money or access-control paths become tests; 100% is not the target." | `stryker-config.json` (`mutate` scopes to critical-path folders), `mutation.yml` PR job (`--since` diff run) + nightly job (full run) |
+| **ST-TEST-07 [REQUIRED]** | Behaviour-preserving refactor protocol includes a mutation check: "every mutant must fail a test", repeated after the refactor. | Stricter than the standing gate — run scoped with `-b 100` (see "Refactor protocol" below) |
+| **ST-TEST-06 [REQUIRED]** / **ST-GATE-01 [REQUIRED]** | Coverage on new code at least 80% as a floor; quality gate on new code: coverage at least 80%. | Mutation `thresholds.break = 80` mirrors the 80% floor for changed/critical code |
+| **ST-DEP-10 [DEFAULT]** | "Releases generate an SBOM (CycloneDX or SPDX) from the locked dependency graph and keep it with the release artifacts." | `sbom.yml`: CycloneDX JSON generated on release, uploaded as workflow artifact and attached to the GitHub release |
+| **ST-DEP-07 [REQUIRED]** | Commit `packages.lock.json`; CI restores with `--locked-mode`. | Both workflows restore locked first; CycloneDX reuses that restore (`-dpr`) so the SBOM describes the locked graph, not a fresh resolution |
+| **ST-BUILD-02 [REQUIRED]** | Exact version pins; no floating versions. | Tool versions pinned (`dotnet-stryker 5.2.0`, `CycloneDX 6.3.2`); every action SHA-pinned |
+| **ST-DEP-04 [DEFAULT]** | Every pin carries evidence: checked date, last release, licence. | Evidence comments beside each pin in the workflows |
 
 ## Files
 
@@ -31,16 +31,16 @@ Stryker scores a run as *killed ÷ (killed + survived + no-coverage)* mutants
 and compares it to three thresholds: `high` (good), `low` (acceptable floor)
 and `break` (below this, Stryker exits non-zero and the job fails).
 
-- **`break: 80`** — the same 80% floor SG-TEST-06 / SG-GATE-01 set for new
+- **`break: 80`** — the same 80% floor ST-TEST-06 / ST-GATE-01 set for new
   code, applied to mutation score on the code in scope. On a PR the scope is
   the diff, so the gate judges new/changed code exactly like the coverage
   gate does.
 - **`low: 80`** — below 80 the report shows red even before the break check.
-- **`high: 90`** — "good" starts at 90, deliberately not 100: SG-TEST-11 says
+- **`high: 90`** — "good" starts at 90, deliberately not 100: ST-TEST-11 says
   100% is not the target. Equivalent mutants and untestable defensive code
   make a standing 100% gate noise, not signal.
 
-The one place 100% *is* required is the SG-TEST-07 refactor protocol
+The one place 100% *is* required is the ST-TEST-07 refactor protocol
 ("every mutant must fail a test") — that is a scoped, temporary bar, not the
 standing gate. See "Refactor protocol" below.
 
@@ -61,7 +61,7 @@ and a lower starting score, and re-tune `break` per the ratchet note above.
 
 `ignore-methods` skips mutations inside logging calls (`*Log`,
 `Console.Write*`): a mutant that only changes a log message rarely deserves a
-test, and SG-TEST-11 spends the budget on auth/money/access-control
+test, and ST-TEST-11 spends the budget on auth/money/access-control
 behaviour. Extend the list sparingly and with a reason in the project guide.
 
 ## Adoption
@@ -124,7 +124,7 @@ changed area only. The PR job is also path-filtered to
 `*.cs`/`*.csproj`/config changes so docs-only PRs do not start a mutation
 run with an empty diff.
 
-### Refactor protocol (SG-TEST-07)
+### Refactor protocol (ST-TEST-07)
 
 Before and after a behaviour-preserving refactor, every mutant in the
 refactored code must fail a test. Scope the run to the refactored files and
@@ -145,12 +145,12 @@ it.
 ### Triaging surviving mutants
 
 - **Auth / money / access-control survivor** → write the test that kills it.
-  This is the SG-TEST-11 loop; the nightly report is the backlog.
+  This is the ST-TEST-11 loop; the nightly report is the backlog.
 - **Equivalent mutant** (the mutation cannot change observable behaviour) →
   leave the code, note it in the PR or project guide. Do not widen
-  assertions or add sleeps to kill it (SG-TEST-14).
+  assertions or add sleeps to kill it (ST-TEST-14).
 - **NoCoverage mutant** → the code is untested, not just weakly tested.
-  Treat it as a coverage gap first (SG-TEST-06).
+  Treat it as a coverage gap first (ST-TEST-06).
 - **Timeout mutant** → usually an infinite-loop mutation; it counts as
   killed. A cluster of timeouts suggests a test that hangs instead of
   failing — fix the test.
@@ -158,7 +158,7 @@ it.
 ### SBOM
 
 1. Copy `sbom.yml` into `.github/workflows/` and set `SOLUTION_PATH`.
-2. Prerequisite: SG-DEP-07 lock files (`RestorePackagesWithLockFile` +
+2. Prerequisite: ST-DEP-07 lock files (`RestorePackagesWithLockFile` +
    committed `packages.lock.json`). The workflow restores with
    `--locked-mode`, then runs CycloneDX with `--disable-package-restore`
    (`-dpr`) so the SBOM is built from the locked restore assets
@@ -184,7 +184,7 @@ dotnet CycloneDX YourSolution.sln -o sbom -F Json -fn bom.json -t -dpr -c Releas
 
 CLI note (CycloneDX 6.x): `--json` is deprecated; `-F Json`
 (`--output-format Json`) is the current form. The default spec version is
-CycloneDX 1.7; pin `-spv` if a consumer needs an older spec. SG-DEP-10 also
+CycloneDX 1.7; pin `-spv` if a consumer needs an older spec. ST-DEP-10 also
 allows SPDX — CycloneDX is the choice here because the .NET tool reads the
 locked NuGet graph directly.
 
@@ -214,10 +214,10 @@ tests, one deliberately weak test area):
     survivor was in the deliberately weak shipping tests; the auth and
     discount code scored 100% of tested mutants. HTML, JSON and Markdown
     reports were generated under `StrykerOutput/reports/`.
-  - After the surviving mutants became tests (SG-TEST-11 loop): **96.55%**,
+  - After the surviving mutants became tests (ST-TEST-11 loop): **96.55%**,
     exit 0. The single remaining survivor is a proven equivalent mutant
     (`weightKg < 1m` vs `<= 1m` — both branches return 5 at the boundary),
-    which is exactly why SG-TEST-11 does not target 100%.
+    which is exactly why ST-TEST-11 does not target 100%.
   - Nightly command (`--mutation-level Advanced`): 96.55%, exit 0 (this
     codebase has no regex/math/string-method mutations for Advanced to add).
   - Diff mode (`--since:<merge-base SHA>` and `--since:Dev` after adding a

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Layer 2, message moment: SG-GIT-02 Conventional Commits via zh msg.
+# Layer 2, message moment: ST-GIT-02 Conventional Commits via zh msg.
 # ZH_MSG=warn prints problems without blocking; ZH_MSG=off skips.
 set -u
 [ "${ZH_HOOKS:-on}" = "off" ] && exit 0

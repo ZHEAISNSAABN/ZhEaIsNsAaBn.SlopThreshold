@@ -1,11 +1,11 @@
-# Test relaxations (SG-TEST-10). Everything not listed here inherits the root.
+# Test relaxations (ST-TEST-10). Everything not listed here inherits the root.
 [*.cs]
 dotnet_diagnostic.CA1707.severity = none
 dotnet_diagnostic.CS1591.severity = none
 dotnet_diagnostic.CA2007.severity = none
 dotnet_diagnostic.CA1031.severity = suggestion
-# Size caps still apply to tests (SG-PAT-11) but as suggestions: long arrange
-# blocks belong in builders/fixtures (SG-TEST-08), not in relaxed severities.
+# Size caps still apply to tests (ST-PAT-11) but as suggestions: long arrange
+# blocks belong in builders/fixtures (ST-TEST-08), not in relaxed severities.
 dotnet_diagnostic.MA0051.severity = suggestion
 dotnet_diagnostic.S138.severity = suggestion
 dotnet_diagnostic.CA1502.severity = suggestion

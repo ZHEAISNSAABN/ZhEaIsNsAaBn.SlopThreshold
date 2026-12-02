@@ -3,10 +3,10 @@
 
 Granular commands (one concern each; CI runs these in parallel jobs):
   zh tags        validate style-guide OVERRIDE/BYPASS tags
-  zh chars       human-characters check (SG-FMT-13/14/15)
-  zh ci          CI config check (SG-SEC-15: no inline keys/hosts/tokens)
+  zh chars       human-characters check (ST-FMT-13/14/15)
+  zh ci          CI config check (ST-SEC-15: no inline keys/hosts/tokens)
   zh hook        AI-agent edit hook: route checks by edited file, exit 2 with findings
-  zh health      grade package pins against the SG-DEP health gate
+  zh health      grade package pins against the ST-DEP health gate
   zh drift       Sonar profile vs editorconfig severity drift
   zh metrics     Sonar repeat-mining report
   zh format      formatting verify (dotnet format / prettier)
@@ -116,7 +116,7 @@ def check_script(name, candidates, extra=None):
 
 
 def check_chars(args):
-    """SG-FMT-13/14/15: human characters only (staged files in pre-commit)."""
+    """ST-FMT-13/14/15: human characters only (staged files in pre-commit)."""
     script = find_tool("check_characters.py", "human-characters/check_characters.py")
     if not script:
         return result("chars", "skip", "chars tool not installed yet")
@@ -208,7 +208,7 @@ def check_test(args):
 
 
 def check_msg(args):
-    """SG-GIT-02: Conventional Commits. Malformed = fail; style nits = detail."""
+    """ST-GIT-02: Conventional Commits. Malformed = fail; style nits = detail."""
     import re as _re
     path = args.msg_file
     if not path or not pathlib.Path(path).is_file():
@@ -343,14 +343,14 @@ def adopt(args):
 
 
 RULE_CONTEXT = {
-    ".cs": "SG-PAT-09/10/11 one responsibility, size caps; SG-FMT-13 ASCII only; SG-SEC-01 no secrets",
-    ".ts": "SG-FE-TS-10 size caps; SG-FMT-13 ASCII only; OnPush + signals per guide frontend section",
-    ".tsx": "SG-FE-TS-10 size caps; SG-FMT-13 ASCII only",
-    ".yml": "SG-SEC-15 vars/secrets only; SG-CI-01 SHA-pinned actions; SG-CI-02 least-privilege permissions",
-    ".yaml": "SG-SEC-15 vars/secrets only; SG-CI-01 SHA-pinned actions; SG-CI-02 least-privilege permissions",
-    ".props": "SG-DEP-02/03 package health gate; SG-DEP-04 pin evidence comments",
-    ".json": "SG-DEP-02/03 package health gate for dependency files; SG-FMT-13 ASCII only",
-    ".md": "SG-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
+    ".cs": "ST-PAT-09/10/11 one responsibility, size caps; ST-FMT-13 ASCII only; ST-SEC-01 no secrets",
+    ".ts": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only; OnPush + signals per guide frontend section",
+    ".tsx": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only",
+    ".yml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
+    ".yaml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
+    ".props": "ST-DEP-02/03 package health gate; ST-DEP-04 pin evidence comments",
+    ".json": "ST-DEP-02/03 package health gate for dependency files; ST-FMT-13 ASCII only",
+    ".md": "ST-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
 }
 
 
@@ -401,7 +401,7 @@ def hook(args):
     if script:
         code, out = run([sys.executable, str(script), *files])
         if code != 0:
-            findings.append("SG-FMT-13/14/15 human characters:\n" + out)
+            findings.append("ST-FMT-13/14/15 human characters:\n" + out)
     guides = [f for f in files if f.endswith("STYLE_GUIDE.md")]
     if guides:
         vscript = find_tool("validate_guide_tags.py", "bypass-tag-validator/validate_guide_tags.py")
@@ -416,7 +416,7 @@ def hook(args):
         if cscript:
             code, out = run([sys.executable, str(cscript), *workflows])
             if code != 0:
-                findings.append("SG-SEC-15/SG-CI CI config:\n" + out)
+                findings.append("ST-SEC-15/ST-CI CI config:\n" + out)
     pkg_files = [f for f in files if pathlib.Path(f).name in ("Directory.Packages.props", "package.json")]
     if pkg_files:
         hscript = find_tool("check_package_health.py", "health-gate-checker/check_package_health.py")
@@ -425,7 +425,7 @@ def hook(args):
                 flag = "--props" if pf.endswith(".props") else "--package-json"
                 code, out = run([sys.executable, str(hscript), flag, pf])
                 if code != 0:
-                    findings.append(f"SG-DEP package health ({pf}):\n" + out)
+                    findings.append(f"ST-DEP package health ({pf}):\n" + out)
     cs_files = [f for f in files if f.endswith(".cs")]
     def nearest_project(f):
         d = pathlib.Path(f).resolve().parent

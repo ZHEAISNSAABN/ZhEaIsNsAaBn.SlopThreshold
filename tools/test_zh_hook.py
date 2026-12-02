@@ -42,7 +42,7 @@ class TestHook(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch("sys.stdout", buf):
             self.assertEqual(zh.hook(a), 0)
-        self.assertIn("SG-CI-01", buf.getvalue())
+        self.assertIn("ST-CI-01", buf.getvalue())
 
     def test_claude_payload_parsing(self):
         payload = json.dumps({"tool_input": {"file_path": "/tmp/x.cs"}})

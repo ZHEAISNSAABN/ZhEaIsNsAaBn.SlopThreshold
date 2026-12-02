@@ -63,7 +63,7 @@ dotnet_naming_symbols.parameters_locals.applicable_kinds = parameter, local
 dotnet_naming_style.camel_case_style.capitalization = camel_case
 dotnet_naming_style.pascal_case_style.capitalization = pascal_case
 
-# ---- Style preferences (SG-FMT; Sonar repeats IDE0022/IDE0028/IDE0007) ----
+# ---- Style preferences (ST-FMT; Sonar repeats IDE0022/IDE0028/IDE0007) ----
 dotnet_style_prefer_collection_expression = true:warning
 csharp_style_expression_bodied_methods = true:warning
 csharp_style_expression_bodied_constructors = true:warning
@@ -148,7 +148,7 @@ dotnet_diagnostic.CS1591.severity = warning
 # ---- SonarAnalyzer rules (run in build; mined repeats, see README) ----
 dotnet_diagnostic.S2306.severity = error
 dotnet_diagnostic.S6966.severity = warning
-# ---- Size thresholds (SG-PAT-11: method 50, class 500, file 1000, cognitive 15, cyclomatic 10, params 7) ----
+# ---- Size thresholds (ST-PAT-11: method 50, class 500, file 1000, cognitive 15, cyclomatic 10, params 7) ----
 dotnet_diagnostic.S3776.severity = error
 dotnet_diagnostic.S107.severity = error
 dotnet_diagnostic.S138.severity = error
@@ -196,7 +196,7 @@ dotnet_diagnostic.S101.severity = warning
 # in the size-thresholds block above) ----
 dotnet_diagnostic.MA0004.severity = none
 
-# ---- ReSharper/Rider-only profile (SG-FMT-01/02; VS ignores these) ----
+# ---- ReSharper/Rider-only profile (ST-FMT-01/02; VS ignores these) ----
 resharper_space_within_parentheses_of_control_flow_statements = true
 resharper_space_within_parentheses_of_method_declaration = true
 resharper_space_within_parentheses_of_method_call = true

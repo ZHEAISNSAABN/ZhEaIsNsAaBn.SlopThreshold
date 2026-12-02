@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: python3 tools/zh.py doctor
 
-      - name: CI config check (SG-SEC-15)
+      - name: CI config check (ST-SEC-15)
         run: python3 tools/check_ci_config.py . --verify-pins
 
       - name: Stage downloadable files into the site

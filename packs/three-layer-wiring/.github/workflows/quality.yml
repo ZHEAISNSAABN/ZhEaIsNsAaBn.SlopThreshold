@@ -33,7 +33,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/check_package_health.py --props Directory.Packages.props
-      # SonarQube (SG-GATE-01/02): enable when the project is registered.
+      # SonarQube (ST-GATE-01/02): enable when the project is registered.
       # - name: Sonar scan
       #   env:
       #     SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -61,7 +61,7 @@ jobs:
         run: npm run lint:styles
       - name: Typecheck
         run: npm run typecheck
-      - name: Audit (SG-FE-SEC-05)
+      - name: Audit (ST-FE-SEC-05)
         run: npm audit --audit-level=high
       - name: Health gate (npm)
         env:
