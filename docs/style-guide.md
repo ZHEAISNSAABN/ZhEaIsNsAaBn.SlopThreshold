@@ -1,6 +1,6 @@
 # Generalized Style Guide — .NET and Frontend
 
-**Version:** 1.3 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID.
+**Version:** 1.4 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID.
 
 This guide is project-agnostic. It carries the shared house rules for .NET backends, libraries and frontends, plus the shared-library map. A project adopts it by referencing it from the project's own `STYLE_GUIDE.md`; project rules then add to it, override its defaults, or bypass its required rules with explicit tags (next section). If project code and this guide disagree and no valid tag covers the difference, the guide wins.
 
@@ -11,7 +11,7 @@ The project guide starts with an adoption line and an overrides section:
 ```markdown
 # <Project> — Style Guide
 
-This project adopts the Generalized Style Guide v1.3. Project rules below add
+This project adopts the Generalized Style Guide v1.4. Project rules below add
 to it. Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
 
@@ -288,6 +288,7 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **SG-SEC-12 [REQUIRED]** Security events are logged and alerted, not only recorded: authentication failures, authorization denials and integrity failures raise alerts with an owner. Logs are tamper-evident where the platform supports it.
 - **SG-SEC-13 [DEFAULT]** Passwordless sign-in (passkeys/WebAuthn) is offered where the identity stack supports it; passwords remain only where passkeys cannot serve the users.
 - **SG-SEC-14 [REQUIRED]** CI runs secret scanning on every change. A leaked secret is rotated, not only removed from history.
+- **SG-SEC-15 [REQUIRED]** CI workflow files never hardcode environment-specific identifiers or endpoints. Sonar project keys, Sonar host URLs, cloud account IDs, registry hosts and tokens come from repository variables or secrets (`${{ vars.* }}`, `${{ secrets.* }}`) or environment configuration, never inline literals in YAML. A checked-in `sonar-project.properties` carries analysis scope (sources, tests, exclusions) but not the project key or host; CI passes them from variables. Inline copies go stale, break forks and instance moves, and invite token pasting beside them.
 
 ## 16. Observability
 
