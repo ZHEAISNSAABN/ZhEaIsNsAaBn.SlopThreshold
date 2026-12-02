@@ -141,10 +141,10 @@ def collect_reports(runner=run, sonar_token=None):
                             "code": 0, "output": SKIP_TEXT})
 
     code, out = runner([sys.executable, "tools/check_characters.py", "."])
-    reports.append(_result("characters", "Human characters (SG-FMT-13/14/15)", code, out))
+    reports.append(_result("characters", "Human characters (ST-FMT-13/14/15)", code, out))
 
     code, out = runner([sys.executable, "tools/check_ci_config.py", "."])
-    reports.append(_result("ci-config", "CI config (SG-SEC-15, SG-CI-01..05)", code, out))
+    reports.append(_result("ci-config", "CI config (ST-SEC-15, ST-CI-01..05)", code, out))
 
     return reports
 
@@ -225,7 +225,7 @@ def write_outputs(manifest, reports, out_dir=OUT):
 def main():
     reports = collect_reports()
     version = (ROOT / "VERSION").read_text().strip()
-    rules = len(set(re.findall(r"SG-[A-Z0-9-]+-\d+",
+    rules = len(set(re.findall(r"(?:ST|SG)-[A-Z0-9-]+-\d+",
                                (ROOT / "docs/style-guide.md").read_text())))
     manifest = build_manifest(
         reports, version=version,

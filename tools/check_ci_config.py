@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce SG-SEC-15 and SG-CI-01..05: CI YAML hygiene.
+"""Enforce ST-SEC-15 and ST-CI-01..05: CI YAML hygiene.
 
 Scans workflow files and composite action files (.github/actions/*/action.yml)
 for inline Sonar project keys, Sonar host URLs and token literals. Values
@@ -45,7 +45,7 @@ def is_action_file(path):
     """True for composite action files (.github/actions/*/action.yml).
 
     Composite actions have no top-level permissions, no jobs and no
-    timeout-minutes, so the workflow-only checks (SG-CI-02/03/05) must not
+    timeout-minutes, so the workflow-only checks (ST-CI-02/03/05) must not
     apply to them. Pin, Sonar-literal and download-and-execute checks do.
     """
     p = pathlib.Path(path)
@@ -91,11 +91,11 @@ def check_file(path):
         ctx[key] = lineno
     if not is_action_file(path):
         if "permissions:" not in text:
-            findings.append((str(path), 1, "ERROR SG-CI-02: no top-level permissions declared (least-privilege token)"))
+            findings.append((str(path), 1, "ERROR ST-CI-02: no top-level permissions declared (least-privilege token)"))
         if "write-all" in text:
-            findings.append((str(path), 1, "ERROR SG-CI-02: permissions write-all is forbidden"))
+            findings.append((str(path), 1, "ERROR ST-CI-02: permissions write-all is forbidden"))
         if "pull_request_target" in text and "pull_request.head" in text:
-            findings.append((str(path), 1, "ERROR SG-CI-03: pull_request_target with PR head checkout runs untrusted code with secrets"))
+            findings.append((str(path), 1, "ERROR ST-CI-03: pull_request_target with PR head checkout runs untrusted code with secrets"))
     for lineno, line in enumerate(lines, 1):
         stripped = line.strip()
         if stripped.startswith("#"):
@@ -107,9 +107,9 @@ def check_file(path):
         if m:
             ref = m.group(1).strip("\"'")
             if not ref.startswith(("./", "docker://")) and not PINNED.match(ref):
-                findings.append((str(path), lineno, f"ERROR SG-CI-01: action not pinned by full SHA: {ref}"))
+                findings.append((str(path), lineno, f"ERROR ST-CI-01: action not pinned by full SHA: {ref}"))
         if re.search(r"curl[^|\n]*\|\s*(sudo\s+)?(bash|sh)\b", line) or re.search(r"wget[^|\n]*\|\s*(sudo\s+)?(bash|sh)\b", line):
-            findings.append((str(path), lineno, "ERROR SG-CI-04: download-and-execute in pipeline"))
+            findings.append((str(path), lineno, "ERROR ST-CI-04: download-and-execute in pipeline"))
     in_jobs = False
     jobs = []
     for i, ln in enumerate(lines, 1):
@@ -122,7 +122,7 @@ def check_file(path):
             jobs.append(i)
     timeouts = text.count("timeout-minutes:")
     if jobs and timeouts < len(jobs) and not is_action_file(path):
-        findings.append((str(path), 1, f"WARN SG-CI-05: {len(jobs) - timeouts} job(s) without timeout-minutes"))
+        findings.append((str(path), 1, f"WARN ST-CI-05: {len(jobs) - timeouts} job(s) without timeout-minutes"))
     return findings
 
 
@@ -150,7 +150,7 @@ def iter_workflows(roots):
 
 
 def verify_pins(files):
-    """Resolve pinned action SHAs against the GitHub API (SG-CI-01 evidence).
+    """Resolve pinned action SHAs against the GitHub API (ST-CI-01 evidence).
 
     Subpath action refs (owner/repo/path@sha) and reusable workflow refs
     (owner/repo/.github/workflows/x.yml@sha) resolve against the owner/repo
@@ -187,7 +187,7 @@ def verify_pins(files):
                 continue
             m = PIN_REF.match(ref)
             if not m:
-                continue  # unpinned refs are check_file's SG-CI-01 finding
+                continue  # unpinned refs are check_file's ST-CI-01 finding
             owner, repo, _subpath, sha = m.groups()
             if (owner, repo, sha) in seen:
                 continue
@@ -205,15 +205,15 @@ def verify_pins(files):
             except urllib.error.HTTPError as exc:
                 same_org = _os.environ.get("GITHUB_REPOSITORY_OWNER", "").lower() == owner.lower()
                 if exc.code == 404 and same_org and not explicit_token:
-                    findings.append((str(path), lineno, f"WARN pinned action {ref} is in a private same-organization repository and cannot be verified from here (SG-CI-01); set GH_TOKEN to verify it fully"))
+                    findings.append((str(path), lineno, f"WARN pinned action {ref} is in a private same-organization repository and cannot be verified from here (ST-CI-01); set GH_TOKEN to verify it fully"))
                 else:
-                    findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (SG-CI-01)"))
+                    findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)"))
             except Exception:
-                findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (SG-CI-01)"))
+                findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)"))
     return findings
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="SG-SEC-15 CI config check")
+    ap = argparse.ArgumentParser(description="ST-SEC-15 CI config check")
     ap.add_argument("paths", nargs="*", default=["."])
     ap.add_argument("--verify-pins", action="store_true", help="Also verify each pinned action SHA resolves to a real commit on GitHub (network)")
     args = ap.parse_args(argv)

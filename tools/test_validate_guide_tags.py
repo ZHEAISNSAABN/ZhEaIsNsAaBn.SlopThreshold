@@ -15,9 +15,9 @@ GENERALIZED = """
 
 **Version:** 1.1 (2026-12-02). Rule IDs are stable across versions.
 
-- **SG-FMT-03 [DEFAULT]** usings region
-- **SG-SEC-04 [REQUIRED]** server-side authorization
-- **SG-ERR-03 [REQUIRED]** never swallow
+- **ST-FMT-03 [DEFAULT]** usings region
+- **ST-SEC-04 [REQUIRED]** server-side authorization
+- **ST-ERR-03 [REQUIRED]** never swallow
 | PDF | `ZhEaIsNsAaBn.PrintPDF` | AddPrintPdf() | Available |
 | Page runtime | `@zheaisnsaabn/page-runtime` | web components | Planned |
 | Settings | `ZhEaIsNsAaBn.APPSettings` | EF source | Held \u2014 do not use |
@@ -54,33 +54,33 @@ def messages(findings):
 
 class TestValidator(unittest.TestCase):
     def test_valid_tags_pass(self):
-        f = run("- OVERRIDE SG-FMT-03: tooling sorts usings \u2014 team decision\n"
-                "- BYPASS SG-ERR-03: legacy importer \u2014 approved: Team Lead, review: 2027-06-01\n"
+        f = run("- OVERRIDE ST-FMT-03: tooling sorts usings \u2014 team decision\n"
+                "- BYPASS ST-ERR-03: legacy importer \u2014 approved: Team Lead, review: 2027-06-01\n"
                 "- BYPASS-LIB ZhEaIsNsAaBn.PrintPDF: needs PDF/A \u2014 alternative: Chromium print pipeline")
         self.assertNotIn("ERROR", levels(f))
 
     def test_unknown_id_fails(self):
-        f = run("- OVERRIDE SG-XXX-99: x \u2014 y")
+        f = run("- OVERRIDE ST-XXX-99: x \u2014 y")
         self.assertIn("ERROR", levels(f))
 
     def test_override_on_required_fails(self):
-        f = run("- OVERRIDE SG-ERR-03: swallow in importer \u2014 legacy")
+        f = run("- OVERRIDE ST-ERR-03: swallow in importer \u2014 legacy")
         self.assertTrue(any("use BYPASS" in m for _, _, m in f))
 
     def test_bypass_on_default_fails(self):
-        f = run("- BYPASS SG-FMT-03: no region \u2014 approved: A, review: 2027-01-01")
+        f = run("- BYPASS ST-FMT-03: no region \u2014 approved: A, review: 2027-01-01")
         self.assertTrue(any("use OVERRIDE" in m for _, _, m in f))
 
     def test_expired_bypass_fails(self):
-        f = run("- BYPASS SG-ERR-03: legacy \u2014 approved: A, review: 2026-01-01")
+        f = run("- BYPASS ST-ERR-03: legacy \u2014 approved: A, review: 2026-01-01")
         self.assertTrue(any("expired" in m for _, _, m in f))
 
     def test_missing_approver_fails(self):
-        f = run("- BYPASS SG-ERR-03: legacy \u2014 review: 2027-01-01")
+        f = run("- BYPASS ST-ERR-03: legacy \u2014 review: 2027-01-01")
         self.assertTrue(any("approved" in m for _, _, m in f))
 
     def test_missing_reason_fails(self):
-        f = run("- OVERRIDE SG-FMT-03: tooling sorts usings")
+        f = run("- OVERRIDE ST-FMT-03: tooling sorts usings")
         self.assertIn("ERROR", levels(f))
 
     def test_bypass_lib_missing_alternative_fails(self):
@@ -92,44 +92,44 @@ class TestValidator(unittest.TestCase):
         self.assertTrue(any("not in" in m for _, _, m in f))
 
     def test_security_bypass_is_info(self):
-        f = run("- BYPASS SG-SEC-04: legacy endpoint \u2014 approved: A, review: 2027-03-01")
+        f = run("- BYPASS ST-SEC-04: legacy endpoint \u2014 approved: A, review: 2027-03-01")
         self.assertIn("INFO", levels(f))
         self.assertNotIn("ERROR", levels(f))
 
     def test_fenced_examples_ignored(self):
-        f = run("```markdown\n- BYPASS SG-ERR-03: example without approver\n```")
+        f = run("```markdown\n- BYPASS ST-ERR-03: example without approver\n```")
         self.assertEqual([], f)
 
     def test_comment_examples_ignored(self):
-        f = run("<!-- - BYPASS SG-ERR-03: example -->")
+        f = run("<!-- - BYPASS ST-ERR-03: example -->")
         self.assertEqual([], f)
 
     def test_scope_and_duplicate(self):
-        f = run("- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/legacy/**]\n"
-                "- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/legacy/**]")
+        f = run("- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/legacy/**]\n"
+                "- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/legacy/**]")
         self.assertIn("WARN", levels(f))
         self.assertNotIn("ERROR", levels(f))
 
     def test_tag_outside_section_warns(self):
-        text = "# P\n\n- OVERRIDE SG-FMT-03: a \u2014 b\n"
+        text = "# P\n\n- OVERRIDE ST-FMT-03: a \u2014 b\n"
         f = validate(text, RULES, PACKAGES, TODAY)
         self.assertTrue(any("outside" in m for _, _, m in f))
 
 class TestAdoption(unittest.TestCase):
     def test_adoption_present_matching_passes(self):
-        f = run2("- OVERRIDE SG-FMT-03: a \u2014 b")
+        f = run2("- OVERRIDE ST-FMT-03: a \u2014 b")
         self.assertEqual([], f)
 
     def test_adoption_missing_errors(self):
         f = run_full("# P\n\n## Generalized guide overrides\n\n"
-                     "- OVERRIDE SG-FMT-03: a \u2014 b\n")
+                     "- OVERRIDE ST-FMT-03: a \u2014 b\n")
         self.assertTrue(any(l == "ERROR" and "missing adoption line" in m
                             for l, _, m in f))
 
     def test_adoption_stale_version_warns(self):
         f = run_full("# P\n\nThis project adopts the Generalized Style "
                      "Guide v1.0.\n\n## Generalized guide overrides\n\n"
-                     "- OVERRIDE SG-FMT-03: a \u2014 b\n")
+                     "- OVERRIDE ST-FMT-03: a \u2014 b\n")
         self.assertTrue(any(l == "WARN" and "stale adoption" in m
                             for l, _, m in f))
         self.assertNotIn("ERROR", levels(f))
@@ -137,12 +137,12 @@ class TestAdoption(unittest.TestCase):
     def test_adoption_without_version_errors(self):
         f = run_full("# P\n\nThis project adopts the Generalized Style "
                      "Guide.\n\n## Generalized guide overrides\n\n"
-                     "- OVERRIDE SG-FMT-03: a \u2014 b\n")
+                     "- OVERRIDE ST-FMT-03: a \u2014 b\n")
         self.assertTrue(any(l == "ERROR" and "without a version" in m
                             for l, _, m in f))
 
     def test_adoption_unparsable_generalized_info(self):
-        f = run2("- OVERRIDE SG-FMT-03: a \u2014 b", gen_version=None)
+        f = run2("- OVERRIDE ST-FMT-03: a \u2014 b", gen_version=None)
         self.assertTrue(any(l == "INFO" and "comparison skipped" in m
                             for l, _, m in f))
         self.assertNotIn("ERROR", levels(f))
@@ -152,7 +152,7 @@ class TestAdoption(unittest.TestCase):
         f = run_full("# P\n\n```markdown\nThis project adopts the "
                      "Generalized Style Guide v1.1.\n```\n\n"
                      "## Generalized guide overrides\n\n"
-                     "- OVERRIDE SG-FMT-03: a \u2014 b\n")
+                     "- OVERRIDE ST-FMT-03: a \u2014 b\n")
         self.assertTrue(any("missing adoption line" in m for m in messages(f)))
 
     def test_parse_generalized_version(self):
@@ -201,45 +201,45 @@ class TestScopeGlobs(unittest.TestCase):
 
     def test_scope_matching_file_passes(self):
         root = self.make_repo(["src/legacy/Importer.cs"])
-        f = run2("- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/legacy/**]",
+        f = run2("- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/legacy/**]",
                  repo_root=root)
         self.assertEqual([], f)
 
     def test_scope_matching_nothing_warns(self):
         root = self.make_repo(["src/legacy/Importer.cs"])
-        f = run2("- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/nope/**]",
+        f = run2("- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/nope/**]",
                  repo_root=root)
         self.assertTrue(any(l == "WARN" and "matches no files" in m
                             for l, _, m in f))
         self.assertNotIn("ERROR", levels(f))
 
     def test_scope_without_repo_root_skips(self):
-        f = run2("- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/nope/**]")
+        f = run2("- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/nope/**]")
         self.assertEqual([], f)
 
     def test_scope_star_stays_in_segment(self):
         root = self.make_repo(["src/sub/Deep.cs"])
-        f = run2("- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/*.cs]",
+        f = run2("- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/*.cs]",
                  repo_root=root)
         self.assertTrue(any("matches no files" in m for m in messages(f)))
         root2 = self.make_repo(["src/Top.cs"])
-        f2 = run2("- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/*.cs]",
+        f2 = run2("- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/*.cs]",
                   repo_root=root2)
         self.assertEqual([], f2)
 
     def test_scope_double_star_cs(self):
         root = self.make_repo(["src/sub/Deep.cs"])
-        f = run2("- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/**/*.cs]",
+        f = run2("- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/**/*.cs]",
                  repo_root=root)
         self.assertEqual([], f)
         root2 = self.make_repo(["src/Top.cs"])
-        f2 = run2("- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/**/*.cs]",
+        f2 = run2("- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/**/*.cs]",
                   repo_root=root2)
         self.assertEqual([], f2)
 
     def test_scope_directory_prefix(self):
         root = self.make_repo(["src/legacy/Importer.cs"])
-        f = run2("- OVERRIDE SG-FMT-03: a \u2014 b [scope: src/legacy]",
+        f = run2("- OVERRIDE ST-FMT-03: a \u2014 b [scope: src/legacy]",
                  repo_root=root)
         self.assertEqual([], f)
 
@@ -253,7 +253,7 @@ class TestDecisionLines(unittest.TestCase):
         f = run2("Decision: keep Newtonsoft.Json 12.x for the importer")
         self.assertTrue(any(
             l == "ERROR" and m == "decision line needs review date "
-            "within 6 months (SG-DEP-03)" for l, _, m in f))
+            "within 6 months (ST-DEP-03)" for l, _, m in f))
 
     def test_decision_expired_errors(self):
         f = run2("Decision: keep old pin \u2014 review: 2026-01-01")
@@ -295,7 +295,7 @@ class TestDecisionLines(unittest.TestCase):
 
 class TestHardening(unittest.TestCase):
     def test_bypass_invalid_review_date_errors(self):
-        f = run("- BYPASS SG-ERR-03: legacy \u2014 approved: A, review: 2026-02-30")
+        f = run("- BYPASS ST-ERR-03: legacy \u2014 approved: A, review: 2026-02-30")
         self.assertTrue(any(l == "ERROR" and "not a real date" in m
                             for l, _, m in f))
 
@@ -307,8 +307,15 @@ class TestRuleIdShapes(unittest.TestCase):
     def test_a11y_and_i18n_ids_are_recognised(self):
         """Regression: RULE_RE must match IDs with digits in the area."""
         rules, _ = parse_generalized(
-            "- **SG-FE-A11Y-01 [DEFAULT]** focus order\n"
-            "- **SG-FE-I18N-01 [REQUIRED]** dates\n"
+            "- **ST-FE-A11Y-01 [DEFAULT]** focus order\n"
+            "- **ST-FE-I18N-01 [REQUIRED]** dates\n"
         )
-        self.assertEqual(rules.get("SG-FE-A11Y-01"), "DEFAULT")
-        self.assertEqual(rules.get("SG-FE-I18N-01"), "REQUIRED")
+        self.assertEqual(rules.get("ST-FE-A11Y-01"), "DEFAULT")
+        self.assertEqual(rules.get("ST-FE-I18N-01"), "REQUIRED")
+
+
+class LegacyPrefixTest(unittest.TestCase):
+    def test_legacy_sg_tag_warns_and_validates(self):
+        findings = run2("- OVERRIDE SG-FMT-03: keep \u2014 legacy tag from v1.x")
+        self.assertTrue(any("legacy SG- prefix" in f[2] for f in findings), findings)
+        self.assertFalse(any(f[0] == "ERROR" for f in findings), findings)

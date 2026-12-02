@@ -10,7 +10,7 @@ One source tree, three distributions - no hand-maintained copies:
                    full guide with the ZhEaIsNsAaBn package map.
 
 The generic guide is generated from the full guide: \u00a70 (house package map)
-is replaced with generic library rules under the same SG-LIB IDs, and all
+is replaced with generic library rules under the same ST-LIB IDs, and all
 house branding is scrubbed. The build fails if a scrubbed variant still
 contains house identifiers or references a file it does not ship.
 """
@@ -24,21 +24,21 @@ DIST = HERE / "dist"
 
 GENERIC_SECTION_0 = """## 0. Libraries - prefer maintained packages
 
-- **SG-LIB-01 [REQUIRED]** Before writing infrastructure code, check whether a maintained, health-gate-passing package already covers the need. If one does, use it; do not rewrite it in the project.
-- **SG-LIB-02 [REQUIRED]** Hand-rolling a duplicate of a maintained package's core feature needs a `BYPASS-LIB` tag naming the reason and the alternative. "We might need it different later" is not a reason.
-- **SG-LIB-03 [DEFAULT]** When nothing covers a reusable need, write it in the project behind a small interface and mark it as a library candidate with a tracking issue, so it can be extracted without a rewrite.
-- **SG-LIB-04 [REQUIRED]** Exact signatures live in each package's documentation. Never guess an overload; open the docs.
-- **SG-LIB-05 [REQUIRED]** Packages come from the project's configured feeds with package source mapping and exact version pins. Credentials never go in a repository feed config.
-- **SG-LIB-06 [REQUIRED]** Bypassing one library needs a `BYPASS-LIB` tag for that package ID. A bypass for one package never covers another.
+- **ST-LIB-01 [REQUIRED]** Before writing infrastructure code, check whether a maintained, health-gate-passing package already covers the need. If one does, use it; do not rewrite it in the project.
+- **ST-LIB-02 [REQUIRED]** Hand-rolling a duplicate of a maintained package's core feature needs a `BYPASS-LIB` tag naming the reason and the alternative. "We might need it different later" is not a reason.
+- **ST-LIB-03 [DEFAULT]** When nothing covers a reusable need, write it in the project behind a small interface and mark it as a library candidate with a tracking issue, so it can be extracted without a rewrite.
+- **ST-LIB-04 [REQUIRED]** Exact signatures live in each package's documentation. Never guess an overload; open the docs.
+- **ST-LIB-05 [REQUIRED]** Packages come from the project's configured feeds with package source mapping and exact version pins. Credentials never go in a repository feed config.
+- **ST-LIB-06 [REQUIRED]** Bypassing one library needs a `BYPASS-LIB` tag for that package ID. A bypass for one package never covers another.
 
 Prefer libraries the project already references over adding a second package for the same job. Wrap third-party packages behind your own interface at architectural boundaries (persistence, messaging, external APIs) so a swap stays a one-file change; inside a boundary, use the package directly.
 
-- **SG-LIB-07 [REQUIRED]** One result model per codebase: do not run two competing result/envelope types side by side.
-- **SG-LIB-08 [REQUIRED]** Prefer the framework's built-in OpenAPI support (Microsoft.AspNetCore.OpenApi) over legacy generators; document examples with schema transformers.
-- **SG-LIB-09 [REQUIRED]** No Xamarin (MAUI is the successor), no runtime-reflection mapper (mapping is source-generated), no embedded database without a health-gate decision recorded in the project guide.
-- **SG-LIB-10 [DEFAULT]** Auth: use ASP.NET Core JWT bearer <redacted>, behind the project's auth boundary, unless the project guide chooses a maintained identity library through the health gate.
-- **SG-LIB-11 [DEFAULT]** Real-time hubs: build hub handling in the project behind a small interface; adopt a maintained package only on a real need, through the health gate.
-- **SG-LIB-12 [DEFAULT]** API versioning: version contracts explicitly (for example `contracts/v1/`); add a versioning package only on a real need, through the health gate.
+- **ST-LIB-07 [REQUIRED]** One result model per codebase: do not run two competing result/envelope types side by side.
+- **ST-LIB-08 [REQUIRED]** Prefer the framework's built-in OpenAPI support (Microsoft.AspNetCore.OpenApi) over legacy generators; document examples with schema transformers.
+- **ST-LIB-09 [REQUIRED]** No Xamarin (MAUI is the successor), no runtime-reflection mapper (mapping is source-generated), no embedded database without a health-gate decision recorded in the project guide.
+- **ST-LIB-10 [DEFAULT]** Auth: use ASP.NET Core JWT bearer <redacted>, behind the project's auth boundary, unless the project guide chooses a maintained identity library through the health gate.
+- **ST-LIB-11 [DEFAULT]** Real-time hubs: build hub handling in the project behind a small interface; adopt a maintained package only on a real need, through the health gate.
+- **ST-LIB-12 [DEFAULT]** API versioning: version contracts explicitly (for example `contracts/v1/`); add a versioning package only on a real need, through the health gate.
 """
 
 SCRUB = [
@@ -161,8 +161,8 @@ def build() -> int:
                 continue
             if link not in shipped:
                 failures.append(f"{variant}: SKILL.md links missing file {link}")
-        defined = set(re.findall(r"\*\*(SG-[A-Z-]+\d+) \[", guide_text))
-        referenced = set(re.findall(r"\((SG-[A-Z-]+\d+)\)", guide_text))
+        defined = set(re.findall(r"\*\*((?:ST|SG)-[A-Z-]+\d+) \[", guide_text))
+        referenced = set(re.findall(r"\(((?:ST|SG)-[A-Z-]+\d+)\)", guide_text))
         for missing in sorted(referenced - defined):
             failures.append(f"{variant}: guide references undefined rule {missing}")
         if cfg["guide"] == "generic":

@@ -1,6 +1,6 @@
 # <Project> Frontend — Style Guide
 
-This project adopts the Generalized Style Guide v1.5 (Part 2, plus the
+This project adopts the Generalized Style Guide v2.0 (Part 2, plus the
 Angular addendum where Angular is used). Project rules below add to it.
 Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
@@ -9,15 +9,15 @@ Overrides and bypasses of generalized rules are listed under
 
 - **Framework:** <Angular version / React / other>
 - **Locales:** <for example ar (RTL) and en (LTR); default locale>
-- **API:** <base URL shape; envelope type; generated-types source (SG-FE-API-01)>
+- **API:** <base URL shape; envelope type; generated-types source (ST-FE-API-01)>
 - **Theme:** <token set (UiKit --zh-* or project tokens); dark mode stance>
 
 ## Project rules
 
-- **Selector prefix (SG-FE-NG-02):** <app prefix set in angular.json, or n/a>
-- **i18n (SG-FE-NG-10):** <per-locale builds / runtime switching decision>
-- **Forms (SG-FE-NG-12):** <Signal Forms for new forms; reactive exceptions>
-- **Performance budgets (SG-FE-PERF-01):** <per-route budgets and CI check>
+- **Selector prefix (ST-FE-NG-02):** <app prefix set in angular.json, or n/a>
+- **i18n (ST-FE-NG-10):** <per-locale builds / runtime switching decision>
+- **Forms (ST-FE-NG-12):** <Signal Forms for new forms; reactive exceptions>
+- **Performance budgets (ST-FE-PERF-01):** <per-route budgets and CI check>
 - **Libraries consumed:** <page-model / page-builder / UiKit versions>
 
 ## Generalized guide overrides

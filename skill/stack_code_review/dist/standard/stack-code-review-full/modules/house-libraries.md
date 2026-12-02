@@ -7,7 +7,7 @@ judge library use by the generic rules in the guide instead.
 
 ## The checks
 
-The guide's SG-LIB rules are REQUIRED as a class: where an Available house
+The guide's ST-LIB rules are REQUIRED as a class: where an Available house
 package covers a need, using it is mandatory and hand-rolling a duplicate
 is a HIGH finding unless a valid `BYPASS-LIB` tag names the reason and the
 alternative used.

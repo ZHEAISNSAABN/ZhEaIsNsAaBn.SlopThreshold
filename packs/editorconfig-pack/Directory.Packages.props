@@ -1,9 +1,9 @@
 <Project>
 
-  <!-- Central Package Management (SG-BUILD-01). One version per package.
-       Every third-party pin carries its health-gate evidence (SG-DEP-04):
+  <!-- Central Package Management (ST-BUILD-01). One version per package.
+       Every third-party pin carries its health-gate evidence (ST-DEP-04):
        checked date, last release, last commit, licence. A warn verdict
-       adds one decision line with a review date (SG-DEP-03). -->
+       adds one decision line with a review date (ST-DEP-03). -->
 
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
@@ -19,7 +19,7 @@
     <PackageVersion Include="Roslynator.Analyzers" Version="5.0.1" />
   </ItemGroup>
 
-  <ItemGroup Label="House libraries (SG-LIB)">
+  <ItemGroup Label="House libraries (ST-LIB)">
     <!-- checked 2026-12-02 | house package | MIT -->
     <PackageVersion Include="ZhEaIsNsAaBn.LayerResponse" Version="0.9.0" />
     <!-- Add the rest of the package map as the project adopts them, one

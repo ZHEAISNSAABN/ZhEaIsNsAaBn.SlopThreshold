@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Grade third-party packages against the Generalized Style Guide health
-gate (SG-DEP-01..05, SG-FE-DEP-01).
+gate (ST-DEP-01..05, ST-FE-DEP-01).
 
-FAIL (SG-DEP-02, REQUIRED): latest stable release older than 18 months or
+FAIL (ST-DEP-02, REQUIRED): latest stable release older than 18 months or
 prerelease-only; no commit in 12 months or archived; unmaintained backlog;
 unpatched vulnerability advisory on the pinned version; does not run on
 the target frameworks; non-permissive licence on a shipped package
-(SG-DEP-01).
+(ST-DEP-01).
 
-WARN (SG-DEP-03, DEFAULT): release 12-18 months old; last commit 6-12
+WARN (ST-DEP-03, DEFAULT): release 12-18 months old; last commit 6-12
 months; more than 50 open PRs or recent unanswered issues;
 compatibility-only target framework; unknown licence. A warn needs one
 decision line in the project guide with a review date within 6 months.
@@ -172,32 +172,32 @@ def grade_vulns(vulns, version, fails, facts):
     for v in vulns:
         label = v["id"] + (f" / {v['cve']}" if v.get("cve") else "")
         fixed = f"fixed in {v['fixed']}" if v.get("fixed") else "no fix published"
-        fails.append(f"vulnerability {label} (severity {v['severity']}) affects {version}; {fixed} (SG-DEP-02)")
+        fails.append(f"vulnerability {label} (severity {v['severity']}) affects {version}; {fixed} (ST-DEP-02)")
 
 
 def grade_nuget(package_id, pinned_version, entries, github, today, build_only=False, vulns=None):
     fails, warns = [], []
     stable = [e for e in entries if is_stable(e["version"])]
     if not stable:
-        return "FAIL", ["prerelease-only (SG-DEP-02)"], {}
+        return "FAIL", ["prerelease-only (ST-DEP-02)"], {}
     latest = stable[-1]
     published = datetime.date.fromisoformat(latest["published"][:10])
     age = months_between(published, today)
     if age > 18:
-        fails.append(f"latest stable {latest['version']} is {age:.0f} months old (SG-DEP-02)")
+        fails.append(f"latest stable {latest['version']} is {age:.0f} months old (ST-DEP-02)")
     elif age > 12:
-        warns.append(f"latest stable {latest['version']} is {age:.0f} months old (SG-DEP-03)")
+        warns.append(f"latest stable {latest['version']} is {age:.0f} months old (ST-DEP-03)")
     if latest.get("deprecation"):
-        fails.append("package is deprecated on nuget.org (SG-DEP-02)")
+        fails.append("package is deprecated on nuget.org (ST-DEP-02)")
 
     pinned = next((e for e in entries if e["version"] == pinned_version), None) if pinned_version else latest
     if pinned is None:
         warns.append(f"pinned version {pinned_version} not found in registration data")
         pinned = latest
     if vulns is None:
-        warns.append("vulnerability check via OSV unavailable; fell back to nuget.org advisory data (SG-DEP-03)")
+        warns.append("vulnerability check via OSV unavailable; fell back to nuget.org advisory data (ST-DEP-03)")
         for vuln in pinned.get("vulnerabilities", []) or []:
-            fails.append(f"unpatched advisory on {pinned['version']}: {vuln.get('advisoryUrl', 'see nuget.org')} (SG-DEP-02)")
+            fails.append(f"unpatched advisory on {pinned['version']}: {vuln.get('advisoryUrl', 'see nuget.org')} (ST-DEP-02)")
     else:
         grade_vulns(vulns, pinned["version"], fails, {})
 
@@ -206,11 +206,11 @@ def grade_nuget(package_id, pinned_version, entries, github, today, build_only=F
         parts = [p.strip("() ") for p in re.split(r"\s+(?:AND|OR)\s+", licence)]
         if not all(p in PERMISSIVE for p in parts):
             if build_only:
-                warns.append(f"licence {licence} accepted as build-time-only tooling (SG-DEP-01 exemption)")
+                warns.append(f"licence {licence} accepted as build-time-only tooling (ST-DEP-01 exemption)")
             else:
-                fails.append(f"licence {licence} is not MIT/Apache-2.0/BSD (SG-DEP-01)")
+                fails.append(f"licence {licence} is not MIT/Apache-2.0/BSD (ST-DEP-01)")
     else:
-        warns.append("no licence expression on nuget.org (SG-DEP-03)")
+        warns.append("no licence expression on nuget.org (ST-DEP-03)")
 
     tfms = [g.get("targetFramework", "").lower().lstrip(".") for g in latest.get("dependencyGroups", []) or []]
     tfms = [t for t in tfms if t]
@@ -220,9 +220,9 @@ def grade_nuget(package_id, pinned_version, entries, github, today, build_only=F
         if any(MODERN_TFM_RE.match(t) for t in tfms):
             pass
         elif any(t in COMPAT_TFMS for t in tfms):
-            warns.append(f"compatibility-only target frameworks {tfms} (SG-DEP-03)")
+            warns.append(f"compatibility-only target frameworks {tfms} (ST-DEP-03)")
         else:
-            fails.append(f"does not run on target frameworks {tfms} (SG-DEP-02)")
+            fails.append(f"does not run on target frameworks {tfms} (ST-DEP-02)")
 
     facts = {"last_release": published.isoformat(), "latest": latest["version"], "licence": licence or "unknown",
              "vulns": len(vulns) if vulns is not None else "unchecked"}
@@ -233,25 +233,25 @@ def grade_nuget(package_id, pinned_version, entries, github, today, build_only=F
 
 def grade_github(github, today, fails, warns, facts):
     if not github:
-        warns.append("no GitHub repository found; commit activity unchecked (SG-DEP-03)")
+        warns.append("no GitHub repository found; commit activity unchecked (ST-DEP-03)")
         return
     if github.get("error"):
         warns.append(github["error"])
         return
     if github.get("archived"):
-        fails.append("repository archived (SG-DEP-02)")
+        fails.append("repository archived (ST-DEP-02)")
     if github.get("last_commit"):
         commit = datetime.date.fromisoformat(github["last_commit"])
         facts["last_commit"] = github["last_commit"]
         age = months_between(commit, today)
         if age > 12:
-            fails.append(f"no commit in {age:.0f} months (SG-DEP-02)")
+            fails.append(f"no commit in {age:.0f} months (ST-DEP-02)")
         elif age > 6:
-            warns.append(f"last commit {age:.0f} months ago (SG-DEP-03)")
+            warns.append(f"last commit {age:.0f} months ago (ST-DEP-03)")
     if github.get("open_prs") is not None and github["open_prs"] > 50:
-        warns.append(f"{github['open_prs']} open PRs (SG-DEP-03)")
+        warns.append(f"{github['open_prs']} open PRs (ST-DEP-03)")
     if github.get("unanswered_recent"):
-        warns.append(f"{github['unanswered_recent']} recent issues without any reply (SG-DEP-03)")
+        warns.append(f"{github['unanswered_recent']} recent issues without any reply (ST-DEP-03)")
 
 
 def grade_npm(name, registry, github, today, pinned_version=None, vulns=None):
@@ -264,17 +264,17 @@ def grade_npm(name, registry, github, today, pinned_version=None, vulns=None):
         facts["last_release"] = published.isoformat()
         age = months_between(published, today)
         if age > 18:
-            fails.append(f"latest release {latest_version} is {age:.0f} months old (SG-DEP-02)")
+            fails.append(f"latest release {latest_version} is {age:.0f} months old (ST-DEP-02)")
         elif age > 12:
-            warns.append(f"latest release {latest_version} is {age:.0f} months old (SG-DEP-03)")
+            warns.append(f"latest release {latest_version} is {age:.0f} months old (ST-DEP-03)")
     licence = registry.get("license") or (registry.get("versions", {}).get(latest_version, {}) or {}).get("license", "")
     facts["licence"] = licence or "unknown"
     if licence and licence not in PERMISSIVE:
-        fails.append(f"licence {licence} is not MIT/Apache-2.0/BSD (SG-FE-DEP-01)")
+        fails.append(f"licence {licence} is not MIT/Apache-2.0/BSD (ST-FE-DEP-01)")
     elif not licence:
-        warns.append("no licence in registry metadata (SG-DEP-03)")
+        warns.append("no licence in registry metadata (ST-DEP-03)")
     if vulns is None:
-        warns.append("vulnerability check via OSV unavailable; verdict does not cover advisories (SG-DEP-03)")
+        warns.append("vulnerability check via OSV unavailable; verdict does not cover advisories (ST-DEP-03)")
     else:
         grade_vulns(vulns, pinned_version or latest_version, fails, facts)
     grade_github(github, today, fails, warns, facts)
@@ -313,7 +313,7 @@ def load_exemptions(props_path):
 
 
 def apply_bypass(package_id, verdict, reasons, exemptions, today):
-    """A recorded SG-DEP-02 bypass (approver + unexpired review date) downgrades FAIL to WARN."""
+    """A recorded ST-DEP-02 bypass (approver + unexpired review date) downgrades FAIL to WARN."""
     entry = exemptions.get(package_id, {})
     bypass = entry.get("bypass")
     if verdict != "FAIL" or not bypass:

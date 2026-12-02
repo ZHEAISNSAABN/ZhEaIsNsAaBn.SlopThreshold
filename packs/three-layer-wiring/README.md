@@ -13,7 +13,7 @@ Hooks are thin dispatchers — one small script per git moment, all logic in
 | Hook | Runs | Purpose |
 |---|---|---|
 | `pre-commit` | `zh check --staged` | Fast staged checks: secrets, guide tags, format/lint on staged files, health when pins change |
-| `commit-msg` | `zh msg` | SG-GIT-02 Conventional Commits (`ZH_MSG=warn` to only warn, `off` to skip) |
+| `commit-msg` | `zh msg` | ST-GIT-02 Conventional Commits (`ZH_MSG=warn` to only warn, `off` to skip) |
 | `pre-push` | `zh pr --skip test` | Full check + build before anything leaves the machine (`ZH_PREPUSH_TESTS=1` adds tests) |
 | `post-merge` | advisory | Warns when dependency files changed so restore/`npm ci` is not forgotten |
 
@@ -37,7 +37,7 @@ the copying).
 5. Set repo secrets: `NUGET_PRIVATE_FEED_API_KEY`, and `SONAR_TOKEN` when
    the Sonar step is enabled. Actions are pinned by commit SHA
    (checkout v7.0.1, setup-dotnet v6.1.0, setup-node v7.1.0).
-6. Performance budgets (SG-FE-PERF-01): `budget.json` holds starter
+6. Performance budgets (ST-FE-PERF-01): `budget.json` holds starter
    Lighthouse budgets (LCP 2.5s, CLS 0.1, TBT 200ms, script 300KB);
    wire with Lighthouse CI per route and treat breaches as findings.
 
@@ -51,7 +51,7 @@ the copying).
 | dotnet format verify | staged .cs | whole solution |
 | ESLint / Stylelint | staged files | whole app |
 | actionlint + S7636 grep | when workflows staged | always |
-| hadolint (SG-BUILD-06) | when Dockerfile staged | always |
+| hadolint (ST-BUILD-06) | when Dockerfile staged | always |
 | Build + tests + locked restore | — | always |
 | npm audit high/critical | — | always |
 

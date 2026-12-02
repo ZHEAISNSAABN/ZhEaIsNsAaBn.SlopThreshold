@@ -106,7 +106,7 @@ Each finding, using Conventional Comments labels:
 Where: file / method / line
 Why: the failure mode or cost
 Fix: corrected code snippet
-Ref: rule ID, analyzer ID or style-guide section (e.g. SG-ERR-03, CA2200, react-hooks/exhaustive-deps)
+Ref: rule ID, analyzer ID or style-guide section (e.g. ST-ERR-03, CA2200, react-hooks/exhaustive-deps)
 ```
 Labels: `issue`, `suggestion`, `nitpick`, `question`, `praise`, `todo`, `thought`.
 

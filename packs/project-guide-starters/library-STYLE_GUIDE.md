@@ -1,6 +1,6 @@
 # <Library> — Style Guide
 
-This project adopts the Generalized Style Guide v1.5. Project rules below
+This project adopts the Generalized Style Guide v2.0. Project rules below
 add to it. Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
 
@@ -9,18 +9,18 @@ add to it. Overrides and bypasses of generalized rules are listed under
 - **Packages:** <package IDs this repo publishes>
 - **Targets:** <for example net8.0;net10.0>
 - **Feed:** <GitHub Packages / nuget.org; publishing flow>
-- **AOT stance (SG-PERF-04):** <trim/AOT compatible: yes/no, IsAotCompatible>
+- **AOT stance (ST-PERF-04):** <trim/AOT compatible: yes/no, IsAotCompatible>
 
 ## Project rules
 
-- **Public API:** SemVer per package (SG-BUILD-05). Breaking changes only
+- **Public API:** SemVer per package (ST-BUILD-05). Breaking changes only
   in a major version; deprecate first with `[Obsolete]` naming the
   replacement and removal version.
 - **Dependencies:** <which house packages this library consumes; anything
   deliberately not consumed goes in the overrides section as BYPASS-LIB>
 - **Compatibility:** <supported framework versions and how long old majors
   receive fixes>
-- **Docs:** every public member carries XML docs (SG-FMT-10, error in
+- **Docs:** every public member carries XML docs (ST-FMT-10, error in
   this repo); README and CHANGELOG ship with every package.
 
 ## Generalized guide overrides

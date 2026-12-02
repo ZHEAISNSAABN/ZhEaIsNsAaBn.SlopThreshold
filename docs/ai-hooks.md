@@ -4,10 +4,10 @@ Enforcement at the moment an AI agent writes code. `zh hook` routes the
 deterministic checks by edited file type and exits 2 with rule-tagged
 findings the agent must fix in the same turn:
 
-- every code file: human characters (SG-FMT-13/14/15)
+- every code file: human characters (ST-FMT-13/14/15)
 - guide files: OVERRIDE/BYPASS tag validation
-- workflow files: CI config (SG-SEC-15, SG-CI-01..05)
-- package files: package health gate (SG-DEP)
+- workflow files: CI config (ST-SEC-15, ST-CI-01..05)
+- package files: package health gate (ST-DEP)
 - C# files: format verification, and with `ZH_HOOK_BUILD=1` a build of the
   affected project so analyzer findings surface immediately
 
