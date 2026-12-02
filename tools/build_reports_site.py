@@ -37,10 +37,67 @@ def run(cmd, cwd=ROOT):
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
-def _result(slug, title, code, output):
+def _result(slug, title, code, output, md=None):
     return {"slug": slug, "title": title,
             "status": "pass" if code == 0 else "fail",
-            "code": code, "output": output}
+            "code": code, "output": output, "md": md}
+
+
+def _drift_markdown(code, out):
+    """Render the drift JSON as a Markdown report (tables, not plain text)."""
+    try:
+        report = json.loads(out)
+    except ValueError:
+        return None
+    lines = ["# Sonar profile drift vs pack", "",
+             f"Generated {report.get('generated_at', '')} - severity mode "
+             f"{report.get('severity_mode', '')}, fail-on {report.get('fail_on', '')}. "
+             f"Drift check exit code: {code}.", ""]
+    for prof in report.get("profiles") or []:
+        name = (prof.get("profile") or {}).get("name", "profile")
+        counts = prof.get("counts") or {}
+        lines += [f"## Profile: {name}", "", "| Metric | Count |", "|---|---|"]
+        for key in sorted(counts):
+            lines.append(f"| {key} | {counts[key]} |")
+        lines.append("")
+        material = [m for m in prof.get("severity_mismatches") or [] if m.get("material")]
+        if material:
+            lines += ["### Material severity mismatches", "",
+                      "| Rule | Pack | Sonar |", "|---|---|---|"]
+            for m in material:
+                lines.append(f"| {m.get('id', m.get('rule', '?'))} "
+                             f"| {m.get('local_severity', '?')} "
+                             f"| {m.get('sonar_severity', m.get('expected', '?'))} |")
+            lines.append("")
+        for key, title in (("missing_locally", "Active in Sonar, missing locally"),
+                           ("disabled_locally", "Active in Sonar, disabled locally"),
+                           ("local_not_active", "Local but inactive in Sonar")):
+            entries = prof.get(key) or []
+            if entries:
+                lines += [f"### {title} ({len(entries)})", "",
+                          "| Rule | Severity | Type | Name |", "|---|---|---|---|"]
+                for e in entries[:60]:
+                    lines.append(f"| {e.get('id', '?')} | {e.get('sonar_severity', '')} "
+                                 f"| {e.get('type', '')} | {e.get('name', '')} |")
+                if len(entries) > 60:
+                    lines.append(f"\n... and {len(entries) - 60} more (full list in the JSON below).")
+                lines.append("")
+    lines += ["## Full JSON", "", "```json",
+              json.dumps(report, indent=2)[:MAX_OUTPUT_CHARS], "```"]
+    return "\n".join(lines) + "\n"
+
+
+def _metrics_markdown(code, out):
+    """Use the metrics tool's own dated Markdown report as the page body."""
+    reports_dir = ROOT / "tools" / "reports"
+    candidates = sorted(reports_dir.glob("*.md")) if reports_dir.is_dir() else []
+    if not candidates:
+        return None
+    body = candidates[-1].read_text(encoding="utf-8", errors="replace")
+    summary = "\n".join(line for line in out.splitlines()
+                          if line.startswith(("projects=", "previous_snapshot=")))
+    header = f"> Metrics run exit code: {code}. {summary}\n\n" if summary else ""
+    return header + body
 
 
 def collect_reports(runner=run, sonar_token=None):
@@ -70,10 +127,13 @@ def collect_reports(runner=run, sonar_token=None):
 
     if sonar_token:
         code, out = runner([sys.executable, "tools/check_sonar_drift.py",
-                            "--editorconfig", "packs/editorconfig-pack/.editorconfig"])
-        reports.append(_result("drift", "Sonar profile drift vs pack", code, out))
+                            "--editorconfig", "packs/editorconfig-pack/.editorconfig",
+                            "--json"])
+        reports.append(_result("drift", "Sonar profile drift vs pack", code, out,
+                               md=_drift_markdown(code, out)))
         code, out = runner([sys.executable, "tools/mine_sonar_metrics.py"])
-        reports.append(_result("metrics", "Sonar repeat-mining metrics", code, out))
+        reports.append(_result("metrics", "Sonar repeat-mining metrics", code, out,
+                               md=_metrics_markdown(code, out)))
     else:
         for slug, title in [("drift", "Sonar profile drift vs pack"),
                             ("metrics", "Sonar repeat-mining metrics")]:
@@ -110,9 +170,13 @@ def build_manifest(reports, *, version, branch, commit, rules_count, coverage_kn
     manifest_reports = []
     for r in reports:
         summary = SKIP_TEXT if r["status"] == "skip" else f"exit code {r['code']}"
-        manifest_reports.append({
-            "slug": r["slug"], "title": r["title"], "status": r["status"],
-            "summary": summary, "textFile": f"{r['slug']}.txt"})
+        entry = {"slug": r["slug"], "title": r["title"], "status": r["status"],
+                 "summary": summary}
+        if r.get("md"):
+            entry["mdFile"] = f"{r['slug']}.md"
+        else:
+            entry["textFile"] = f"{r['slug']}.txt"
+        manifest_reports.append(entry)
     badges = [
         {"slug": "rules", "label": "style guide",
          "message": f"{rules_count} rules", "status": "info"},
@@ -146,6 +210,10 @@ def write_outputs(manifest, reports, out_dir=OUT):
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     for r in reports:
+        if r.get("md"):
+            (out_dir / f"{r['slug']}.md").write_text(
+                r["md"][-MAX_OUTPUT_CHARS * 4:], encoding="utf-8")
+            continue
         header = f"{r['title']}\nstatus: {r['status']} (exit {r['code']})\n\n"
         text = header + r["output"][-MAX_OUTPUT_CHARS:] + "\n"
         (out_dir / f"{r['slug']}.txt").write_text(text, encoding="utf-8")
