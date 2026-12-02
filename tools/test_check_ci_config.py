@@ -1,8 +1,13 @@
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
-from check_ci_config import check_file, main
+from check_ci_config import PINNED, check_file, is_action_file, iter_workflows, main, verify_pins
+
+SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+SUBPATH_REF = f"ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@{SHA}"
+REUSABLE_REF = f"ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-reports.yml@{SHA}"
 
 
 class TestCiConfig(unittest.TestCase):
@@ -11,6 +16,22 @@ class TestCiConfig(unittest.TestCase):
         p = pathlib.Path(d) / "ci.yml"
         p.write_text(content, encoding="utf-8")
         return p
+
+    def _action_file(self, content, name="demo"):
+        d = tempfile.mkdtemp()
+        p = pathlib.Path(d) / ".github" / "actions" / name / "action.yml"
+        p.parent.mkdir(parents=True)
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def _repo(self, files):
+        d = tempfile.mkdtemp()
+        root = pathlib.Path(d)
+        for rel, content in files.items():
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        return root
 
     def test_vars_pass(self):
         p = self._file(
@@ -65,6 +86,107 @@ class TestCiConfig(unittest.TestCase):
         self.assertEqual(main([str(good)]), 0)
         bad = self._file("SONAR_TOKEN: squ_1234567890\n")
         self.assertEqual(main([str(bad)]), 1)
+
+    def test_subpath_pin_passes_pinned(self):
+        self.assertTrue(PINNED.match(SUBPATH_REF))
+        self.assertTrue(PINNED.match(REUSABLE_REF))
+        p = self._file(
+            "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+            f"      - uses: {SUBPATH_REF} # v1\n")
+        self.assertEqual(check_file(p), [])
+
+    def test_reusable_workflow_pin_passes(self):
+        p = self._file(
+            "permissions: {}\njobs:\n  reports:\n    timeout-minutes: 10\n"
+            f"    uses: {REUSABLE_REF}\n")
+        self.assertEqual(check_file(p), [])
+
+    def test_subpath_unpinned_fails(self):
+        p = self._file("permissions: {}\nsteps:\n  - uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@v1\n")
+        self.assertTrue(any("SG-CI-01" in m for _, _, m in check_file(p)))
+
+    def test_verify_pins_subpath_url(self):
+        p = self._file(f"permissions: {{}}\nsteps:\n  - uses: {SUBPATH_REF}\n  - uses: {REUSABLE_REF}\n")
+        seen_urls = []
+
+        def fake_urlopen(req, timeout=None):
+            seen_urls.append(req.full_url)
+            resp = mock.MagicMock()
+            resp.read.return_value = b'{"sha": "ok"}'
+            resp.__enter__ = mock.MagicMock(return_value=resp)
+            resp.__exit__ = mock.MagicMock(return_value=False)
+            return resp
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            findings = verify_pins([p])
+        self.assertEqual(findings, [])
+        # Both refs share owner/repo+SHA, so exactly one lookup, on the repo.
+        self.assertEqual(
+            seen_urls,
+            [f"https://api.github.com/repos/ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/commits/{SHA}"])
+
+    def test_verify_pins_subpath_unresolvable_fails(self):
+        p = self._file(f"permissions: {{}}\nsteps:\n  - uses: {SUBPATH_REF}\n")
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("404")):
+            findings = verify_pins([p])
+        self.assertTrue(any(SUBPATH_REF in m and "SG-CI-01" in m for _, _, m in findings))
+
+    def test_verify_pins_skips_local_and_unpinned(self):
+        p = self._file("permissions: {}\nsteps:\n  - uses: ./.github/actions/demo\n  - uses: actions/checkout@v4\n")
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("must not be called")):
+            self.assertEqual(verify_pins([p]), [])
+
+    def test_action_unpinned_fails(self):
+        p = self._action_file("name: demo\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@v4\n")
+        self.assertTrue(any("SG-CI-01" in m for _, _, m in check_file(p)))
+
+    def test_action_without_permissions_passes(self):
+        p = self._action_file(
+            "name: demo\nruns:\n  using: composite\n  steps:\n"
+            f"    - uses: actions/checkout@{SHA} # v7.0.1\n")
+        self.assertEqual(check_file(p), [])
+
+    def test_action_curl_pipe_bash_fails(self):
+        p = self._action_file("name: demo\nruns:\n  using: composite\n  steps:\n    - run: curl -fsSL https://example.dev/install.sh | bash\n      shell: bash\n")
+        self.assertTrue(any("SG-CI-04" in m for _, _, m in check_file(p)))
+
+    def test_action_sonar_literal_fails(self):
+        p = self._action_file("name: demo\nruns:\n  using: composite\n  steps:\n    - run: echo -Dsonar.projectKey=MyProject\n      shell: bash\n")
+        self.assertTrue(check_file(p))
+
+    def test_is_action_file(self):
+        self.assertTrue(is_action_file(".github/actions/demo/action.yml"))
+        self.assertTrue(is_action_file("/tmp/x/action.yaml"))
+        self.assertFalse(is_action_file(".github/workflows/ci.yml"))
+        self.assertFalse(is_action_file(".github/workflows/action.yml"))
+
+    def test_iter_workflows_includes_actions(self):
+        root = self._repo({
+            ".github/workflows/ci.yml": "name: CI\npermissions: {}\n",
+            ".github/actions/demo/action.yml": "name: demo\nruns:\n  using: composite\n  steps: []\n",
+            ".github/actions/demo/notes.yml": "not: an action\n",
+        })
+        found = {str(p.relative_to(root)) for p in iter_workflows([str(root)])}
+        self.assertEqual(found, {".github/workflows/ci.yml", ".github/actions/demo/action.yml"})
+
+    def test_iter_workflows_without_actions_dir(self):
+        root = self._repo({".github/workflows/ci.yml": "name: CI\npermissions: {}\n"})
+        found = [str(p.relative_to(root)) for p in iter_workflows([str(root)])]
+        self.assertEqual(found, [".github/workflows/ci.yml"])
+
+    def test_main_repo_root_flags_bad_action(self):
+        root = self._repo({
+            ".github/workflows/ci.yml": "name: CI\npermissions: {}\n",
+            ".github/actions/demo/action.yml": "name: demo\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@v4\n",
+        })
+        self.assertEqual(main([str(root)]), 1)
+
+    def test_main_repo_root_good_action_passes(self):
+        root = self._repo({
+            ".github/workflows/ci.yml": "name: CI\npermissions: {}\n",
+            ".github/actions/demo/action.yml": f"name: demo\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@{SHA}\n",
+        })
+        self.assertEqual(main([str(root)]), 0)
 
 
 if __name__ == "__main__":
