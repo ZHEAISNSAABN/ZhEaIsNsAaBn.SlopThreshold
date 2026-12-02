@@ -5,6 +5,7 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh tags        validate style-guide OVERRIDE/BYPASS tags
   zh chars       human-characters check (SG-FMT-13/14/15)
   zh ci          CI config check (SG-SEC-15: no inline keys/hosts/tokens)
+  zh hook        AI-agent edit hook: route checks by edited file, exit 2 with findings
   zh health      grade package pins against the SG-DEP health gate
   zh drift       Sonar profile vs editorconfig severity drift
   zh metrics     Sonar repeat-mining report
@@ -29,6 +30,7 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 """
 import argparse
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -324,7 +326,132 @@ def adopt(args):
     print(f"Adopted {kind} pack: {len(copied)} files")
     for c in copied:
         print(f"  {c}")
+    _root = pack_source()
+    ai_pack = (_root / "ai-hooks-pack") if _root else None
+    if ai_pack:
+        for src, dst in [
+            ("claude-code/settings.json", ".claude/settings.json"),
+            ("codex/hooks.json", ".codex/hooks.json"),
+            ("cursor/slopthreshold.mdc", ".cursor/rules/slopthreshold.mdc"),
+        ]:
+            s = ai_pack / src
+            d = target / dst
+            if s.is_file() and not d.exists():
+                copy(s, d)
     print("Next: git config core.hooksPath .githooks && python3 tools/zh.py doctor")
+    return 0
+
+
+RULE_CONTEXT = {
+    ".cs": "SG-PAT-09/10/11 one responsibility, size caps; SG-FMT-13 ASCII only; SG-SEC-01 no secrets",
+    ".ts": "SG-FE-TS-10 size caps; SG-FMT-13 ASCII only; OnPush + signals per guide frontend section",
+    ".tsx": "SG-FE-TS-10 size caps; SG-FMT-13 ASCII only",
+    ".yml": "SG-SEC-15 vars/secrets only; SG-CI-01 SHA-pinned actions; SG-CI-02 least-privilege permissions",
+    ".yaml": "SG-SEC-15 vars/secrets only; SG-CI-01 SHA-pinned actions; SG-CI-02 least-privilege permissions",
+    ".props": "SG-DEP-02/03 package health gate; SG-DEP-04 pin evidence comments",
+    ".json": "SG-DEP-02/03 package health gate for dependency files; SG-FMT-13 ASCII only",
+    ".md": "SG-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
+}
+
+
+def hook_files(args):
+    """Edited files: explicit args, else Claude Code hook JSON on stdin."""
+    files = [a for a in [getattr(args, "kind", None), getattr(args, "msg_file", None), *(args.hook_files or [])] if a]
+    if files:
+        return files
+    if not sys.stdin.isatty():
+        try:
+            payload = json.load(sys.stdin)
+        except (ValueError, OSError):
+            return []
+        ti = payload.get("tool_input", {}) if isinstance(payload, dict) else {}
+        paths = []
+        for key in ("file_path", "path"):
+            if isinstance(ti.get(key), str):
+                paths.append(ti[key])
+        for edit in ti.get("edits", []) if isinstance(ti.get("edits"), list) else []:
+            if isinstance(edit, dict) and isinstance(edit.get("file_path"), str):
+                paths.append(edit["file_path"])
+        return paths
+    return []
+
+
+def hook(args):
+    """AI-agent edit hook (Claude Code PostToolUse / Codex / Cursor).
+
+    Routes deterministic checks by edited file type and reports rule-tagged
+    findings on stderr. Exit 2 = findings the agent must fix now (Claude Code
+    feeds stderr back to the model); exit 0 = clean. --context prints the
+    guide rules that apply to the edited file types (soft enforcement).
+    """
+    files = [f for f in hook_files(args) if pathlib.Path(f).is_file()]
+    if args.context:
+        seen = []
+        for f in files:
+            ctx = RULE_CONTEXT.get(pathlib.Path(f).suffix.lower())
+            if ctx and ctx not in seen:
+                seen.append(ctx)
+        for line in seen:
+            print(f"SlopThreshold rules for this edit: {line}")
+        return 0
+    if not files:
+        return 0
+    findings = []
+    script = find_tool("check_characters.py", "human-characters/check_characters.py")
+    if script:
+        code, out = run([sys.executable, str(script), *files])
+        if code != 0:
+            findings.append("SG-FMT-13/14/15 human characters:\n" + out)
+    guides = [f for f in files if f.endswith("STYLE_GUIDE.md")]
+    if guides:
+        vscript = find_tool("validate_guide_tags.py", "bypass-tag-validator/validate_guide_tags.py")
+        if vscript:
+            for g in guides:
+                code, out = run([sys.executable, str(vscript), g, "--strict"])
+                if code != 0:
+                    findings.append(f"guide tags in {g}:\n" + out)
+    workflows = [f for f in files if ".github/workflows/" in f.replace("\\", "/")]
+    if workflows:
+        cscript = find_tool("check_ci_config.py", "ci-config-check/check_ci_config.py")
+        if cscript:
+            code, out = run([sys.executable, str(cscript), *workflows])
+            if code != 0:
+                findings.append("SG-SEC-15/SG-CI CI config:\n" + out)
+    pkg_files = [f for f in files if pathlib.Path(f).name in ("Directory.Packages.props", "package.json")]
+    if pkg_files:
+        hscript = find_tool("check_package_health.py", "health-gate-checker/check_package_health.py")
+        if hscript:
+            for pf in pkg_files:
+                flag = "--props" if pf.endswith(".props") else "--package-json"
+                code, out = run([sys.executable, str(hscript), flag, pf])
+                if code != 0:
+                    findings.append(f"SG-DEP package health ({pf}):\n" + out)
+    cs_files = [f for f in files if f.endswith(".cs")]
+    def nearest_project(f):
+        d = pathlib.Path(f).resolve().parent
+        while d != d.parent:
+            hits = list(d.glob("*.csproj")) + list(d.glob("*.sln"))
+            if hits:
+                return str(hits[0])
+            d = d.parent
+        return None
+    if cs_files and shutil.which("dotnet"):
+        scoped = [f for f in cs_files if nearest_project(f)]
+        if scoped:
+            code, out = run(["dotnet", "format", "--verify-no-changes", "--include", *scoped])
+            if code != 0:
+                findings.append("format (dotnet format):\n" + out[-2000:])
+        if os.environ.get("ZH_HOOK_BUILD") == "1":
+            projects = {p for p in (nearest_project(f) for f in cs_files) if p and p.endswith(".csproj")}
+            for proj in sorted(projects):
+                code, out = run(["dotnet", "build", proj, "--nologo", "-v", "q"])
+                if code != 0:
+                    findings.append(f"build/analyzers ({proj}):\n" + out[-3000:])
+    if findings:
+        print("SlopThreshold hook: fix these findings before continuing.", file=sys.stderr)
+        for f in findings:
+            print(f, file=sys.stderr)
+        return 2
     return 0
 
 
@@ -346,8 +473,18 @@ def doctor(args):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "hook":
+        class _A:  # hook parses its own args (files are positionals)
+            pass
+        a = _A()
+        a.context = "--context" in argv
+        a.hook_files = [x for x in argv[1:] if not x.startswith("-")]
+        a.kind = None
+        a.msg_file = None
+        return hook(a)
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
-    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor"])
+    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook"])
     ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend) or msg file path")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
@@ -356,8 +493,12 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="structured summary")
     ap.add_argument("--only", help="comma-separated subset for composites")
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
+    ap.add_argument("--context", action="store_true", help="hook: print applicable guide rules instead of checking")
+    ap.add_argument("hook_files", nargs="*", help="hook: edited files (default: hook JSON on stdin)")
     args = ap.parse_args(argv)
 
+    if args.command == "hook":
+        return hook(args)
     if args.command == "msg":
         args.msg_file = args.kind
         return emit([check_msg(args)], args.json)

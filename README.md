@@ -11,6 +11,12 @@ https://hassanragai.dev/Documentations/SlopThreshold/ by the
 documentations-proxy Worker. Prod runs also deploy a versioned snapshot
 (`v-slopthreshold-<version>`) from the `VERSION` file.
 
+## AI hooks
+
+`zh hook` enforces the deterministic rules at the moment an AI agent edits
+code (Claude Code, Codex, Cursor configs in `packs/ai-hooks-pack`, copied by
+`zh adopt`). Findings are rule-tagged and block the agent until fixed.
+
 ## Installing the review skill
 
 The skill ships in the open Agent Skills format, so one copy works across
