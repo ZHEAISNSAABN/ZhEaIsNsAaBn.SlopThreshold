@@ -1,10 +1,20 @@
-# EditorConfig pack — Generalized Style Guide v1.1
+# EditorConfig pack — Generalized Style Guide v1.2
 
 Build-time enforcement for the Generalized Style Guide, built from the
 SonarQube history of the house projects (mined 2026-12-02: Essentials,
 Libraries.V1, MarketPulse, Sql — open plus resolved issues). The point:
 every repeated Sonar finding fails the local build or the editor, before
 the PR quality gate ever sees it.
+
+## Size thresholds (SG-PAT-09 to SG-PAT-13, guide v1.2)
+
+Hard caps, enforced at build: method 50 lines (`MA0051` with
+`maximum_lines_per_method = 50`, plus `S138`), file 1000 lines (`S104`), cognitive
+complexity 15 (`S3776`), cyclomatic complexity 10 (`CA1502`), parameters 7
+(`S107`), nesting depth 3 (`S134`). Class 500 lines has no direct analyzer
+rule; it is enforced by the review skill's responsibility check
+(SG-PAT-09/SG-PAT-10) and the file cap. Tests keep the caps as suggestions
+(long arrange blocks move into builders, SG-TEST-08).
 
 ## Adopt
 

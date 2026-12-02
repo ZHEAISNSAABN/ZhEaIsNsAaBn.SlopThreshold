@@ -43,7 +43,7 @@ import pathlib
 import re
 import sys
 
-RULE_RE = re.compile(r"\*\*(SG-[A-Z-]+-\d+) \[(REQUIRED|DEFAULT)\]\*\*")
+RULE_RE = re.compile(r"\*\*(SG-[A-Z0-9-]+-\d+) \[(REQUIRED|DEFAULT)\]\*\*")
 PKG_RE = re.compile(r"`((?:ZhEaIsNsAaBn\.[A-Za-z0-9.]+)|(?:@zheaisnsaabn/[a-z0-9-]+))`")
 TAG_RE = re.compile(r"^\s*[-*]\s+(OVERRIDE|BYPASS-LIB|BYPASS)\s+(\S+):\s*(.*)$")
 SCOPE_RE = re.compile(r"\[scope:\s*([^\]]*)\]\s*$")

@@ -148,9 +148,19 @@ dotnet_diagnostic.CS1591.severity = warning
 # ---- SonarAnalyzer rules (run in build; mined repeats, see README) ----
 dotnet_diagnostic.S2306.severity = error
 dotnet_diagnostic.S6966.severity = warning
-dotnet_diagnostic.S3776.severity = warning
+# ---- Size thresholds (SG-PAT-11: method 50, class 500, file 1000, cognitive 15, cyclomatic 10, params 7) ----
+dotnet_diagnostic.S3776.severity = error
+dotnet_diagnostic.S107.severity = error
+dotnet_diagnostic.S138.severity = error
+dotnet_diagnostic.S104.severity = error
+dotnet_diagnostic.CA1502.severity = error
+dotnet_diagnostic.S134.severity = error
+dotnet_diagnostic.CA1505.severity = warning
+dotnet_diagnostic.CA1506.severity = warning
+dotnet_diagnostic.MA0051.severity = error
+MA0051.maximum_lines_per_method = 50
+MA0051.maximum_statements_per_method = 40
 dotnet_diagnostic.S3358.severity = warning
-dotnet_diagnostic.S107.severity = warning
 dotnet_diagnostic.S4136.severity = suggestion
 dotnet_diagnostic.S2326.severity = warning
 dotnet_diagnostic.S1192.severity = suggestion
@@ -182,9 +192,9 @@ dotnet_diagnostic.S2245.severity = warning
 dotnet_diagnostic.S1135.severity = suggestion
 dotnet_diagnostic.S101.severity = warning
 
-# ---- Meziantou (MA0004 duplicates CA2007; keep one) ----
+# ---- Meziantou (MA0004 duplicates CA2007; keep one; MA0051 severity lives
+# in the size-thresholds block above) ----
 dotnet_diagnostic.MA0004.severity = none
-dotnet_diagnostic.MA0051.severity = suggestion
 
 # ---- ReSharper/Rider-only profile (SG-FMT-01/02; VS ignores these) ----
 resharper_space_within_parentheses_of_control_flow_statements = true

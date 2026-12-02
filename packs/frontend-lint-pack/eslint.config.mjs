@@ -1,4 +1,4 @@
-// Generalized Style Guide v1.1, Part 2 — ESLint flat config.
+// Generalized Style Guide v1.2, Part 2 — ESLint flat config.
 // Each rule names the guide rule it enforces. Severity: REQUIRED -> error,
 // DEFAULT -> warn (CI treats warnings as failures via --max-warnings=0).
 import tseslint from 'typescript-eslint';
@@ -22,6 +22,13 @@ export default tseslint.config(
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
     },
     rules: {
+      // SG-FE-TS-10 / SG-PAT-11 size thresholds (function 50, file 1000,
+      // complexity 10, nesting 3, parameters 7)
+      'max-lines-per-function': ['error', { max: 50, skipBlankLines: true, skipComments: true }],
+      'max-lines': ['error', { max: 1000, skipBlankLines: true, skipComments: true }],
+      complexity: ['error', 10],
+      'max-depth': ['error', 3],
+      'max-params': ['error', 7],
       // SG-FE-TS-02 / SG-FE-FMT-02
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-non-null-assertion': 'warn',

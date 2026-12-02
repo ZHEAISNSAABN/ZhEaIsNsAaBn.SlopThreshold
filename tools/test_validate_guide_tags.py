@@ -301,3 +301,14 @@ class TestHardening(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRuleIdShapes(unittest.TestCase):
+    def test_a11y_and_i18n_ids_are_recognised(self):
+        """Regression: RULE_RE must match IDs with digits in the area."""
+        rules, _ = parse_generalized(
+            "- **SG-FE-A11Y-01 [DEFAULT]** focus order\n"
+            "- **SG-FE-I18N-01 [REQUIRED]** dates\n"
+        )
+        self.assertEqual(rules.get("SG-FE-A11Y-01"), "DEFAULT")
+        self.assertEqual(rules.get("SG-FE-I18N-01"), "REQUIRED")
