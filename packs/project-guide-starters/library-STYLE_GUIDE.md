@@ -1,6 +1,6 @@
 # <Library> — Style Guide
 
-This project adopts the Generalized Style Guide v1.4. Project rules below
+This project adopts the Generalized Style Guide v1.5. Project rules below
 add to it. Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
 

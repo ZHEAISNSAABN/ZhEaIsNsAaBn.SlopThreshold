@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce SG-SEC-15: no hardcoded environment identifiers in CI YAML.
+"""Enforce SG-SEC-15 and SG-CI-01..05: CI YAML hygiene.
 
 Scans workflow files for inline Sonar project keys, Sonar host URLs and
 token literals. Values coming from ${{ vars.* }} / ${{ secrets.* }} or
@@ -13,6 +13,9 @@ import argparse
 import pathlib
 import re
 import sys
+
+SHA_PIN = re.compile(r"uses:\s*([^\s#]+)")
+PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 
 PATTERNS = [
     (re.compile(r"sonar\.projectKey\s*=\s*(?!\$\{\{)([^\s\"']+)"),
@@ -36,13 +39,40 @@ def check_file(path):
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
         return [(str(path), 0, f"unreadable: {exc}")]
+    text = "\n".join(lines)
+    if "permissions:" not in text:
+        findings.append((str(path), 1, "ERROR SG-CI-02: no top-level permissions declared (least-privilege token)"))
+    if "write-all" in text:
+        findings.append((str(path), 1, "ERROR SG-CI-02: permissions write-all is forbidden"))
+    if "pull_request_target" in text and "pull_request.head" in text:
+        findings.append((str(path), 1, "ERROR SG-CI-03: pull_request_target with PR head checkout runs untrusted code with secrets"))
     for lineno, line in enumerate(lines, 1):
         stripped = line.strip()
         if stripped.startswith("#"):
             continue
         for pattern, message in PATTERNS:
             if pattern.search(line):
-                findings.append((str(path), lineno, message))
+                findings.append((str(path), lineno, "ERROR " + message))
+        m = SHA_PIN.search(line)
+        if m:
+            ref = m.group(1).strip("\"'")
+            if not ref.startswith(("./", "docker://")) and not PINNED.match(ref):
+                findings.append((str(path), lineno, f"ERROR SG-CI-01: action not pinned by full SHA: {ref}"))
+        if re.search(r"curl[^|\n]*\|\s*(sudo\s+)?(bash|sh)\b", line) or re.search(r"wget[^|\n]*\|\s*(sudo\s+)?(bash|sh)\b", line):
+            findings.append((str(path), lineno, "ERROR SG-CI-04: download-and-execute in pipeline"))
+    in_jobs = False
+    jobs = []
+    for i, ln in enumerate(lines, 1):
+        if re.match(r"^jobs:\s*$", ln):
+            in_jobs = True
+            continue
+        if in_jobs and re.match(r"^\S", ln):
+            in_jobs = False
+        if in_jobs and re.match(r"^  [A-Za-z0-9_-]+:\s*$", ln):
+            jobs.append(i)
+    timeouts = text.count("timeout-minutes:")
+    if jobs and timeouts < len(jobs):
+        findings.append((str(path), 1, f"WARN SG-CI-05: {len(jobs) - timeouts} job(s) without timeout-minutes"))
     return findings
 
 
@@ -69,8 +99,9 @@ def main(argv=None):
         findings.extend(check_file(f))
     for path, line, msg in findings:
         print(f"{path}:{line}: {msg}")
-    print(f"checked {checked} workflow file(s), {len(findings)} finding(s)")
-    return 1 if findings else 0
+    errors = [f for f in findings if "ERROR" in f[2]]
+    print(f"checked {checked} workflow file(s), {len(errors)} error(s), {len(findings) - len(errors)} warning(s)")
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ permissions: {}
 jobs:
   pack-self-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     timeout-minutes: 30

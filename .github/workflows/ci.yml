@@ -42,7 +42,7 @@ jobs:
       docs_version_branch: ${{ steps.version.outputs.docs_version_branch }}
       reports_version_branch: ${{ steps.version.outputs.reports_version_branch }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Version facts
         id: version
@@ -78,7 +78,7 @@ jobs:
         shell: bash
         run: python3 tools/zh.py doctor
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
 
@@ -101,7 +101,7 @@ jobs:
 
       - name: Upload docs site
         if: ${{ !cancelled() && steps.docs.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-site
           path: docs/_site
@@ -127,7 +127,7 @@ jobs:
 
       - name: Upload reports site
         if: ${{ !cancelled() && steps.reports.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reports-site
           path: artifacts/reports-site
@@ -181,7 +181,7 @@ jobs:
       # Worker; registered in the REPORTS KV registry like every ZhEaIsNsAaBn repo.
       - name: Download reports site
         if: needs.build.outputs.site == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827c9def2a6b9ae4a71b9ec1bdd8b7fcdca8 # v8.0.2
         with:
           name: reports-site
           path: artifacts/reports
@@ -213,7 +213,7 @@ jobs:
 
       - name: Download docs site
         if: needs.build.outputs.docs == 'true'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827c9def2a6b9ae4a71b9ec1bdd8b7fcdca8 # v8.0.2
         with:
           name: docs-site
           path: artifacts/docs
