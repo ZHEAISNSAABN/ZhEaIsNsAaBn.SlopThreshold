@@ -112,15 +112,43 @@ def iter_workflows(roots):
             yield f
 
 
+
+def verify_pins(files):
+    """Resolve pinned action SHAs against the GitHub API (SG-CI-01 evidence)."""
+    import json as _json
+    import urllib.request
+    findings = []
+    seen = set()
+    for path in files:
+        for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            m = re.search(r"uses:\s*([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@([0-9a-f]{40})", line)
+            if not m or (m.group(1), m.group(2), m.group(3)) in seen:
+                continue
+            seen.add((m.group(1), m.group(2), m.group(3)))
+            owner, repo, sha = m.groups()
+            req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}")
+            req.add_header("User-Agent", "Mozilla/5.0")
+            req.add_header("Accept", "application/vnd.github+json")
+            try:
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    _json.loads(resp.read().decode("utf-8"))
+            except Exception:
+                findings.append((str(path), lineno, f"ERROR pinned action {owner}/{repo}@{sha[:10]} does not resolve to a commit on GitHub (SG-CI-01)"))
+    return findings
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="SG-SEC-15 CI config check")
     ap.add_argument("paths", nargs="*", default=["."])
+    ap.add_argument("--verify-pins", action="store_true", help="Also verify each pinned action SHA resolves to a real commit on GitHub (network)")
     args = ap.parse_args(argv)
     findings = []
     checked = 0
-    for f in iter_workflows(args.paths):
+    files = list(iter_workflows(args.paths))
+    for f in files:
         checked += 1
         findings.extend(check_file(f))
+    if args.verify_pins:
+        findings.extend(verify_pins(files))
     for path, line, msg in findings:
         print(f"{path}:{line}: {msg}")
     errors = [f for f in findings if "ERROR" in f[2]]
