@@ -135,7 +135,7 @@ jobs:
   deploy:
     name: Deploy docs and register
     needs: build
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: reports
