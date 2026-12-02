@@ -247,6 +247,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
       security-events: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -259,7 +260,10 @@ jobs:
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: "/language:python"
-          upload: failure-only
+          # SARIF goes to the artifact below (feeds the BuildReports security
+          # page). Flip to 'always' once the repo is public / GHAS is on, so
+          # results also land in the GitHub Security tab.
+          upload: never
           output: artifacts/codeql
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
