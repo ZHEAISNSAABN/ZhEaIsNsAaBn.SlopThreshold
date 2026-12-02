@@ -11,7 +11,8 @@ SlopThreshold — the threshold slop doesn't cross. The Generalized Style
 Guide (258 rules), its enforcement packs, hooks and tools, and the
 `stack_code_review` AI review skill. This repository is the single
 source of truth for the guide and **publishes its own documentation**:
-CI builds the DocFX site in `docs/` and deploys it to its own Cloudflare
+CI renders the Markdown site in `docs/` with the shared ZhEaIsNsAaBn
+publisher and deploys it to its own Cloudflare
 Pages project (`zheaisnsaabn-docs-slopthreshold`), registered in the DOCS KV
 registry as `docs:pkg:slopthreshold:*`, served at
 https://hassanragai.dev/Documentations/SlopThreshold/ by the
@@ -44,7 +45,7 @@ ZhEaIsNsAaBn package map). Muse users: copy a variant from
 
 ## Layout
 
-- `docs/` — the DocFX site (guide page, landing page, Sunset template copy).
+- `docs/` — the documentation site sources (guide page, landing page).
 - `packs/` — editorconfig pack, frontend lint pack, three-layer wiring,
   project-guide starters.
 - `tools/` — `zh.py` (one entry point), the guide-tag validator, the
