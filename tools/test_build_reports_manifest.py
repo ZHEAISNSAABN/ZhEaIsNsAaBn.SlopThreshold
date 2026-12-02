@@ -84,7 +84,7 @@ class TestManifest(unittest.TestCase):
         reports = collect_reports(runner=fake, sonar_token="")
         self.assertEqual([r["slug"] for r in reports],
                          ["unit-tests", "starters", "health", "drift",
-                          "metrics", "characters", "ci-config"])
+                          "metrics", "characters", "ci-config", "security"])
         self.assertEqual(reports[3]["status"], "skip")
         self.assertEqual(reports[4]["status"], "skip")
         self.assertTrue(all(r["status"] in ("pass", "skip") for r in reports))

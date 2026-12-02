@@ -1,6 +1,6 @@
 # Generalized Style Guide — .NET and Frontend
 
-**Version:** 2.0 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID. v2.0 renamed the ID prefix from `SG-` to `ST-` (SlopThreshold) with numbers unchanged: `SG-CI-01` is now `ST-CI-01`. Project guides written against v1.x keep validating — the tag validator accepts legacy `SG-` tags and warns to rename them — but new tags use `ST-`.
+**Version:** 2.1 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID. v2.0 renamed the ID prefix from `SG-` to `ST-` (SlopThreshold) with numbers unchanged: `SG-CI-01` is now `ST-CI-01`. Project guides written against v1.x keep validating — the tag validator accepts legacy `SG-` tags and warns to rename them — but new tags use `ST-`.
 
 This guide is project-agnostic. It carries the shared house rules for .NET backends, libraries and frontends, plus the shared-library map. A project adopts it by referencing it from the project's own `STYLE_GUIDE.md`; project rules then add to it, override its defaults, or bypass its required rules with explicit tags (next section). If project code and this guide disagree and no valid tag covers the difference, the guide wins.
 
@@ -11,7 +11,7 @@ The project guide starts with an adoption line and an overrides section:
 ```markdown
 # <Project> — Style Guide
 
-This project adopts the Generalized Style Guide v2.0. Project rules below add
+This project adopts the Generalized Style Guide v2.1. Project rules below add
 to it. Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
 
@@ -259,6 +259,7 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **ST-SEC-13 [DEFAULT]** Passwordless sign-in (passkeys/WebAuthn) is offered where the identity stack supports it; passwords remain only where passkeys cannot serve the users.
 - **ST-SEC-14 [REQUIRED]** CI runs secret scanning on every change. A leaked secret is rotated, not only removed from history.
 - **ST-SEC-15 [REQUIRED]** CI workflow files never hardcode environment-specific identifiers or endpoints. Sonar project keys, Sonar host URLs, cloud account IDs, registry hosts and tokens come from repository variables or secrets (`${{ vars.* }}`, `${{ secrets.* }}`) or environment configuration, never inline literals in YAML. A checked-in `sonar-project.properties` carries analysis scope (sources, tests, exclusions) but not the project key or host; CI passes them from variables. Inline copies go stale, break forks and instance moves, and invite token pasting beside them.
+- **ST-SEC-16 [DEFAULT]** Deep security scanning (CodeQL or equivalent whole-program taint analysis) runs on every PR targeting UAT or Prod and on manual demand (`zh codeql` locally, workflow dispatch in CI); it is not an edit-time or every-PR gate. Error-level results block the promotion. Results publish to the repo Security tab (SARIF) and to the BuildReports security page. Private-code licensing constraints are recorded as an OVERRIDE with the compensating control (Sonar taint rules) named.
 
 ## 16. Observability
 

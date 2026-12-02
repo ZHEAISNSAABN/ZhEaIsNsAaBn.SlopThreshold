@@ -31,6 +31,7 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 import argparse
 import json
 import os
+import os
 import pathlib
 import shutil
 import subprocess
@@ -237,6 +238,64 @@ def check_msg(args):
     return result("msg", "pass", "conventional subject")
 
 
+
+def check_codeql(args):
+    """ST-SEC-16: CodeQL security scan. Manual/on-demand locally; CI runs it
+    on PRs to UAT/Prod. Skips cleanly when the CodeQL CLI is not installed."""
+    cli = shutil.which("codeql") or os.environ.get("CODEQL_CLI")
+    if not cli:
+        return result("codeql", "skip", "codeql CLI not installed (CI runs it on UAT/Prod PRs)")
+    lang = os.environ.get("ZH_CODEQL_LANGUAGE") or (
+        "csharp" if list(pathlib.Path(".").glob("*.sln*")) or list(pathlib.Path(".").rglob("*.csproj")) else "python")
+    db = pathlib.Path("artifacts/codeql-db")
+    sarif = pathlib.Path("artifacts/codeql.sarif")
+    db.parent.mkdir(parents=True, exist_ok=True)
+    code, _ = run([cli, "database", "create", str(db), f"--language={lang}",
+                   "--overwrite", "--build-mode=none"])
+    if code != 0:
+        return result("codeql", "fail", "database creation failed")
+    suite = f"codeql/{lang}-queries:codeql-suites/{lang}-security-and-quality.qls"
+    code, _ = run([cli, "database", "analyze", str(db), suite,
+                   "--format=sarif-latest", f"--output={sarif}"])
+    if code != 0 or not sarif.is_file():
+        return result("codeql", "fail", "analysis failed")
+    script = find_tool("codeql_report.py", "tools/codeql_report.py")
+    if script:
+        sys.path.insert(0, str(pathlib.Path(script).parent))
+        import codeql_report
+        summary = codeql_report.parse_sarif(sarif)
+        errors = summary["by_level"].get("error", 0)
+        return result("codeql", "fail" if errors else "pass",
+                      codeql_report.summary_line(summary) + f" ({sarif})")
+    return result("codeql", "pass", f"SARIF written ({sarif})")
+
+
+def cmd_pdf(args):
+    """Manual PDF export of the build report (reportlab; on demand only)."""
+    script = find_tool("report_pdf.py", "tools/report_pdf.py")
+    builder = find_tool("build_reports_site.py", "tools/build_reports_site.py")
+    if not script or not builder:
+        print("zh pdf: report tools not found")
+        return 2
+    code, out = run([sys.executable, str(builder)])
+    if code != 0:
+        print(out[-500:])
+        print("zh pdf: report build failed")
+        return 1
+    manifest = pathlib.Path("artifacts/reports-input/manifest.json")
+    if not manifest.is_file():
+        print("zh pdf: manifest not produced")
+        return 1
+    security = pathlib.Path("artifacts/reports-input/security.md")
+    cmd = [sys.executable, str(script), "--manifest", str(manifest),
+           "--out", "artifacts/build-report.pdf"]
+    if security.is_file():
+        cmd += ["--security-md", str(security)]
+    code, out = run(cmd)
+    print(out.strip())
+    return code
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -250,6 +309,7 @@ GRANULAR = {
     "build": check_build,
     "test": check_test,
     "msg": check_msg,
+    "codeql": check_codeql,
 }
 
 COMPOSITES = {
@@ -484,7 +544,7 @@ def main(argv=None):
         a.msg_file = None
         return hook(a)
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
-    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook"])
+    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "pdf"])
     ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend) or msg file path")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
@@ -497,6 +557,8 @@ def main(argv=None):
     ap.add_argument("hook_files", nargs="*", help="hook: edited files (default: hook JSON on stdin)")
     args = ap.parse_args(argv)
 
+    if args.command == "pdf":
+        return cmd_pdf(args)
     if args.command == "hook":
         return hook(args)
     if args.command == "msg":
