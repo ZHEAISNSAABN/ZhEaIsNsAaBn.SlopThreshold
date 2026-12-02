@@ -1,12 +1,13 @@
-# ZhEaIsNsAaBn Style Guide
+# ZhEaIsNsAaBn SlopThreshold
 
-The house rules for building software the ZhEaIsNsAaBn way: one generalized
-style guide, the enforcement packs that make most of it automatic, and the
-code-review skill that judges the rest.
+**The threshold slop doesn't cross.** SlopThreshold is the house system
+for building software the ZhEaIsNsAaBn way: one generalized style guide,
+the enforcement packs that make most of it automatic, the hooks and CI
+that gate every change, and the code-review skill that judges the rest.
 
 This repository publishes its own documentation. What you are reading is
 built from this repo and served under
-`hassanragai.dev/Documentations/StyleGuide/`.
+`hassanragai.dev/Documentations/SlopThreshold/`.
 
 ## The guide
 

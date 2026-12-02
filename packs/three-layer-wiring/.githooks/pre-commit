@@ -1,77 +1,10 @@
 #!/usr/bin/env bash
-# Layer 2 (commit time): deterministic checks only, scoped to staged files.
-# CI is the hard gate; this hook is the fast local mirror. Tools that are
-# not installed are skipped with a hint, never silently.
+# Layer 2, commit moment: fast staged checks via zh (single source of logic).
+# CI is the hard gate; this is the fast local mirror. ZH_HOOKS=off skips.
 set -u
-fail=0
-staged() { git diff --cached --name-only --diff-filter=ACM; }
-note() { echo "pre-commit: $*"; }
-
-# Secrets (SG-SEC): gitleaks on staged content
-if staged | grep -q .; then
-  if command -v gitleaks >/dev/null 2>&1; then
-    gitleaks protect --staged --redact --config .gitleaks.toml || fail=1
-  else
-    note "gitleaks not installed; secret scan skipped locally (CI enforces). Install: https://github.com/gitleaks/gitleaks"
-  fi
+[ "${ZH_HOOKS:-on}" = "off" ] && exit 0
+if [ -f tools/zh.py ]; then
+  python3 tools/zh.py check --staged --skip drift,metrics
+else
+  echo "pre-commit: tools/zh.py not found; run zh adopt. Skipping local checks (CI enforces)."
 fi
-
-# Style-guide tags: validate when a guide is staged
-if staged | grep -qE '(^|/)STYLE_GUIDE\.md$'; then
-  for guide in docs/STYLE_GUIDE.md STYLE_GUIDE.md; do
-    if [ -f "$guide" ]; then
-      python3 tools/validate_guide_tags.py "$guide" --strict || fail=1
-    fi
-  done
-fi
-
-# Health gate: grade pins when dependency files change
-if staged | grep -qE 'Directory\.Packages\.props$'; then
-  python3 tools/check_package_health.py --props Directory.Packages.props || fail=1
-fi
-if staged | grep -qE '(^|/)package\.json$'; then
-  python3 tools/check_package_health.py --npm package.json || fail=1
-fi
-
-# C# formatting on staged files
-cs_files=$(staged | grep -E '\.cs$' || true)
-if [ -n "$cs_files" ] && command -v dotnet >/dev/null 2>&1 && ls *.sln *.slnx *.csproj >/dev/null 2>&1; then
-  # shellcheck disable=SC2086
-  dotnet format --verify-no-changes --include $cs_files || fail=1
-fi
-
-# Frontend lint on staged files
-fe_files=$(staged | grep -E '\.(ts|html)$' || true)
-if [ -n "$fe_files" ] && command -v npx >/dev/null 2>&1 && ls eslint.config.* >/dev/null 2>&1; then
-  # shellcheck disable=SC2086
-  npx eslint --max-warnings=0 $fe_files || fail=1
-fi
-style_files=$(staged | grep -E '\.(scss|css)$' || true)
-if [ -n "$style_files" ] && command -v npx >/dev/null 2>&1 && ls .stylelintrc* stylelint.config.* >/dev/null 2>&1; then
-  # shellcheck disable=SC2086
-  npx stylelint $style_files || fail=1
-fi
-
-# Workflow and Dockerfile lint
-if staged | grep -qE '^\.github/workflows/.*\.ya?ml$'; then
-  if command -v actionlint >/dev/null 2>&1; then
-    actionlint || fail=1
-  else
-    note "actionlint not installed; workflow lint skipped locally (CI enforces)."
-  fi
-fi
-docker_files=$(staged | grep -E '(^|/)Dockerfile' || true)
-if [ -n "$docker_files" ]; then
-  if command -v hadolint >/dev/null 2>&1; then
-    # shellcheck disable=SC2086
-    hadolint --config .hadolint.yaml $docker_files || fail=1
-  else
-    note "hadolint not installed; Dockerfile lint skipped locally (CI enforces)."
-  fi
-fi
-
-if [ "$fail" -ne 0 ]; then
-  note "checks failed; fix or bypass with git commit --no-verify (CI will still enforce)."
-  exit 1
-fi
-exit 0
