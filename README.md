@@ -47,14 +47,3 @@ ZhEaIsNsAaBn package map). Muse users: copy a variant from
 Dev → UAT → Prod; feature branches open PRs to Dev. The Pages project's
 production branch is Dev, so a Dev deploy is the registry origin;
 `/Documentations/SlopThreshold/` serves Prod with Dev fallback.
-
-## One-time repo settings (owner)
-
-- Variables: `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_DOCS_ID` (same values
-  as the other ZhEaIsNsAaBn repos).
-- Environment `reports` (deployment branches: Dev, UAT, Prod) with secret
-  `CLOUDFLARE_API_TOKEN` — same pattern as ZhEaIsNsAaBn.Essentials.
-- Default branch: `Dev`.
-
-CI runs on GitHub-hosted `ubuntu-latest` (DocFX + wrangler need no home
-runner); switch to the home runner later if preferred.
