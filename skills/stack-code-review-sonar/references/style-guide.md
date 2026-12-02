@@ -1,6 +1,6 @@
 # Generalized Style Guide — .NET and Frontend
 
-**Version:** 1.4 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID.
+**Version:** 1.5 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID.
 
 This guide is project-agnostic. It carries the shared house rules for .NET backends, libraries and frontends, plus the shared-library map. A project adopts it by referencing it from the project's own `STYLE_GUIDE.md`; project rules then add to it, override its defaults, or bypass its required rules with explicit tags (next section). If project code and this guide disagree and no valid tag covers the difference, the guide wins.
 
@@ -11,7 +11,7 @@ The project guide starts with an adoption line and an overrides section:
 ```markdown
 # <Project> — Style Guide
 
-This project adopts the Generalized Style Guide v1.4. Project rules below add
+This project adopts the Generalized Style Guide v1.5. Project rules below add
 to it. Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
 
@@ -232,6 +232,13 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **SG-GIT-01 [REQUIRED]** Changes land through a feature branch with a pull request into the integration branch. No direct pushes to protected branches; no direct commits to release branches.
 - **SG-GIT-02 [DEFAULT]** Conventional Commits: `feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`, `feat!:` for breaking. Scope is the feature or package name.
 - **SG-GIT-03 [REQUIRED]** Each commit builds, passes tests and passes the gate on its own. One commit per feature; foundation pieces land first. Small pull requests, in order.
+- **SG-CI-01 [REQUIRED]** Third-party and first-party actions are pinned by full commit SHA with a version comment (`uses: owner/action@<40-hex> # vX.Y.Z`). Mutable tags and branch refs are forbidden: a moved tag is a supply-chain hole that runs with your token.
+- **SG-CI-02 [REQUIRED]** Least-privilege pipeline token: workflows declare `permissions: {}` (or read-only) at the top level and grant write scopes per job only where the job needs them (`id-token: write` only on publish jobs, `contents: write` only on release jobs). `write-all` is forbidden.
+- **SG-CI-03 [REQUIRED]** Untrusted code never runs with secrets. No `pull_request_target` or `workflow_run` job checks out and executes pull-request head code; fork pull requests receive no secrets; secrets are never echoed, printed, or passed into untrusted scripts.
+- **SG-CI-04 [REQUIRED]** No download-and-execute in pipelines (`curl ... | bash`, unpinned installers). Tools come from pinned versions through package managers or checksum-verified downloads, and pipeline tools pass the same health gate as dependencies (SG-DEP-02).
+- **SG-CI-05 [DEFAULT]** Every job declares `timeout-minutes`; concurrency groups cancel superseded runs on pull requests and integration branches; deployments run through protected environments.
+- **SG-CI-06 [DEFAULT]** Workflow files are code: they are reviewed like code (CODEOWNERS covers `.github/workflows`), linted (actionlint or equivalent), and publish/deploy workflow changes follow the same pull-request discipline as product code (SG-GIT-01).
+- **SG-CI-07 [REQUIRED]** Long-lived cloud or registry credentials in CI are forbidden where OIDC federation exists (Trusted Publishing, cloud OIDC roles). Stored tokens are scoped to one job's need, expire, and rotate on schedule (SG-SEC-14).
 
 ## 15. Security
 
