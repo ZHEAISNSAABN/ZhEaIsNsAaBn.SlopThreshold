@@ -1,0 +1,3 @@
+FROM alpine
+USER root
+RUN apk add curl

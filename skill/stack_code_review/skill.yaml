@@ -1,0 +1,5 @@
+name: "stack_code_review"
+title: "Stack Code Review"
+description: "Review code, diffs and pull requests across a modern full stack (C#/.NET, EF Core, SignalR, messaging, Windows services/IIS, .NET MAUI, Angular, React/Next.js, React Native/Expo, Astro/Tailwind, SEO and AI-readiness) whenever code is shared for review, even as 'check this'."
+category: "Work and knowledge"
+include_in_prompt: true

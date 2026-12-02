@@ -1,0 +1,47 @@
+{
+    "stryker-config": {
+        "break-on-initial-test-failure": true,
+        "coverage-analysis": "perTest",
+        "ignore-methods": [
+            "*Log",
+            "Console.Write*"
+        ],
+        "mutate": [
+            "**/Auth/**/*.cs",
+            "**/Authorization/**/*.cs",
+            "**/AccessControl/**/*.cs",
+            "**/Money/**/*.cs",
+            "**/Billing/**/*.cs",
+            "**/Payments/**/*.cs",
+            "!**/*.Generated.cs",
+            "!**/*.g.cs",
+            "!**/Migrations/**/*.cs",
+            "!**/obj/**/*.cs",
+            "!**/bin/**/*.cs"
+        ],
+        "mutation-level": "Standard",
+        "project": "YourProject.csproj",
+        "reporters": [
+            "html",
+            "json",
+            "markdown",
+            "progress"
+        ],
+        "since": {
+            "enabled": false,
+            "ignore-changes-in": [
+                "**/*.md"
+            ],
+            "target": "Dev"
+        },
+        "solution": "../../YourSolution.sln",
+        "test-projects": [
+            "YourProject.Tests.csproj"
+        ],
+        "thresholds": {
+            "break": 80,
+            "high": 90,
+            "low": 80
+        }
+    }
+}

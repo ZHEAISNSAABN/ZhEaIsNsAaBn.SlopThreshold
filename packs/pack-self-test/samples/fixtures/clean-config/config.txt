@@ -1,0 +1,3 @@
+region = eu-west-1
+log_level = info
+feature_flags = beta,search

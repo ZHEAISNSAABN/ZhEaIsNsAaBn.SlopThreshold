@@ -1,0 +1,16 @@
+<Project>
+
+  <!-- Test-project relaxations (SG-TEST-10): no Async-suffix or XML-doc
+       requirements in tests, no ConfigureAwait rule. CA1861 and IDE0028
+       stay on in tests — they are mined Sonar repeats there.
+       IsTestProject is set by Microsoft.NET.Test.Sdk; test projects that
+       do not reference it set <IsTestProject>true</IsTestProject> in
+       their csproj. The tests/.editorconfig carries the same relaxations
+       for editor-time diagnostics. -->
+
+  <PropertyGroup Condition="'$(IsTestProject)' == 'true'">
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CA1707;CS1591;CA2007;S2325;CA1822</NoWarn>
+  </PropertyGroup>
+
+</Project>

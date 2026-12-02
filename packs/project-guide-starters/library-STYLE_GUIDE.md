@@ -1,0 +1,36 @@
+# <Library> — Style Guide
+
+This project adopts the Generalized Style Guide v1.1. Project rules below
+add to it. Overrides and bypasses of generalized rules are listed under
+"Generalized guide overrides" and nowhere else.
+
+## Project facts
+
+- **Packages:** <package IDs this repo publishes>
+- **Targets:** <for example net8.0;net10.0>
+- **Feed:** <GitHub Packages / nuget.org; publishing flow>
+- **AOT stance (SG-PERF-04):** <trim/AOT compatible: yes/no, IsAotCompatible>
+
+## Project rules
+
+- **Public API:** SemVer per package (SG-BUILD-05). Breaking changes only
+  in a major version; deprecate first with `[Obsolete]` naming the
+  replacement and removal version.
+- **Dependencies:** <which house packages this library consumes; anything
+  deliberately not consumed goes in the overrides section as BYPASS-LIB>
+- **Compatibility:** <supported framework versions and how long old majors
+  receive fixes>
+- **Docs:** every public member carries XML docs (SG-FMT-10, error in
+  this repo); README and CHANGELOG ship with every package.
+
+## Generalized guide overrides
+
+<!-- No tags yet. Add OVERRIDE (DEFAULT rules), BYPASS (REQUIRED rules,
+     with approver and review date) or BYPASS-LIB (one package) lines
+     here. Validate with the bypass-tag validator before merging. -->
+
+## Open decisions
+
+| # | Question | Default until decided |
+|---|---|---|
+| 1 | <question> | <default> |

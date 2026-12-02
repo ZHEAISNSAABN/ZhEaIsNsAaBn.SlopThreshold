@@ -1,0 +1,96 @@
+name: quality
+
+on:
+  pull_request:
+  push:
+    branches: [Dev, UAT, Prod]
+
+permissions: {}
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Restore (locked)
+        env:
+          NUGET_TOKEN: ${{ secrets.NUGET_PRIVATE_FEED_API_KEY }}
+        run: dotnet restore --locked-mode
+      - name: Build
+        run: dotnet build --no-restore
+      - name: Test
+        run: dotnet test --no-build
+      - name: Format verify
+        run: dotnet format --verify-no-changes
+      - name: Validate style-guide tags
+        run: python3 tools/validate_guide_tags.py docs/STYLE_GUIDE.md --strict
+      - name: Health gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/check_package_health.py --props Directory.Packages.props
+      # SonarQube (SG-GATE-01/02): enable when the project is registered.
+      # - name: Sonar scan
+      #   env:
+      #     SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      #   run: |
+      #     dotnet tool install --global dotnet-sonarscanner
+      #     dotnet sonarscanner begin /k:"<project-key>" /d:sonar.host.url="https://sonar.hassanragai.dev" /d:sonar.token="$SONAR_TOKEN"
+      #     dotnet build
+      #     dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+
+  frontend:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install (locked)
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Stylelint
+        run: npm run lint:styles
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Audit (SG-FE-SEC-05)
+        run: npm audit --audit-level=high
+      - name: Health gate (npm)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/check_package_health.py --npm package.json
+
+  security:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: gitleaks
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz | tar -xz gitleaks
+          ./gitleaks detect --redact --config .gitleaks.toml
+      - name: actionlint
+        run: |
+          curl -sSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz | tar -xz actionlint
+          ./actionlint
+      - name: No secrets expanded in run blocks (S7636)
+        run: |
+          if grep -rnE 'run:.*secrets\.' .github/workflows/; then
+            echo "Secrets must reach steps through env:, never expanded in run:"; exit 1
+          fi
+      - name: hadolint
+        run: |
+          curl -sSL -o hadolint https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-Linux-x86_64
+          chmod +x hadolint
+          find . -name 'Dockerfile*' -not -path './node_modules/*' -print0 | xargs -0 -r ./hadolint --config .hadolint.yaml

@@ -1,0 +1,3 @@
+# actionlint configuration. Self-hosted runner labels used by this repo:
+self-hosted-runner:
+  labels: []

@@ -1,0 +1,16 @@
+# Extends the default gitleaks ruleset. Add allowlists sparingly, each
+# with a comment naming why the match is not a secret.
+title = "house gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "test fixtures and documentation placeholders"
+paths = [
+  '''tests/.*fixtures/''',
+  '''.*\.md$''',
+]
+regexes = [
+  '''(?i)(example|placeholder|changeme|your[-_ ]?(api[-_ ]?key|token|secret))''',
+]

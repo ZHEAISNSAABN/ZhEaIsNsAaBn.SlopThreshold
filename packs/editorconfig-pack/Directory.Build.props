@@ -1,0 +1,47 @@
+<Project>
+
+  <!-- Generalized Style Guide v1.1 — shared build settings (SG-BUILD, SG-DEP).
+       Copy to the repository root. Project files override single values
+       where the project guide records an OVERRIDE/BYPASS tag. -->
+
+  <PropertyGroup>
+    <!-- Libraries that multi-target override this in their csproj
+         (for example net8.0;net10.0). -->
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <AnalysisLevelSecurity>latest-all</AnalysisLevelSecurity>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+
+    <!-- SG-DEP-07: lock files. Applications keep this on and CI restores
+         in locked mode. Libraries may set it false in their csproj. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+
+    <!-- SG-DEP-08: NuGet audit, transitive included; high/critical fail. -->
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>moderate</NuGetAuditLevel>
+    <WarningsAsErrors>$(WarningsAsErrors);NU1903;NU1904</WarningsAsErrors>
+
+    <!-- SG-ASYNC-03 / SG-FMT-10: libraries treat ConfigureAwait and
+         missing XML docs as errors; applications keep them as warnings
+         (CS1591 is silenced for non-packable projects below). -->
+    <WarningsAsErrors Condition="'$(IsPackable)' == 'true'">$(WarningsAsErrors);CA2007;CS1591</WarningsAsErrors>
+    <NoWarn Condition="'$(IsPackable)' != 'true'">$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <!-- Analyzers run the Sonar rule set in the build, so repeats fail
+       locally instead of on the PR quality gate. Versions live in
+       Directory.Packages.props with their health-gate evidence. -->
+  <ItemGroup>
+    <PackageReference Include="SonarAnalyzer.CSharp" PrivateAssets="all" />
+    <PackageReference Include="Meziantou.Analyzer" PrivateAssets="all" />
+    <PackageReference Include="Roslynator.Analyzers" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

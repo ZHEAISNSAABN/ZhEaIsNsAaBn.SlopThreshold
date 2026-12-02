@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Grade third-party packages against the Generalized Style Guide health
+gate (SG-DEP-01..05, SG-FE-DEP-01).
+
+FAIL (SG-DEP-02, REQUIRED): latest stable release older than 18 months or
+prerelease-only; no commit in 12 months or archived; unmaintained backlog;
+unpatched vulnerability advisory on the pinned version; does not run on
+the target frameworks; non-permissive licence on a shipped package
+(SG-DEP-01).
+
+WARN (SG-DEP-03, DEFAULT): release 12-18 months old; last commit 6-12
+months; more than 50 open PRs or recent unanswered issues;
+compatibility-only target framework; unknown licence. A warn needs one
+decision line in the project guide with a review date within 6 months.
+
+Usage:
+  check_package_health.py --props Directory.Packages.props [--write-evidence]
+  check_package_health.py --package Newtonsoft.Json@12.0.3
+  check_package_health.py --npm package.json
+
+Exit 1 when any package FAILs. GITHUB_TOKEN env raises GitHub rate limits.
+Exemptions (build-time-only packages, recorded decisions) live in
+health-gate.json beside the props file:
+  {"exemptions": {"SonarAnalyzer.CSharp": {"buildOnly": true}}}
+"""
+import argparse
+import datetime
+import json
+import os
+import pathlib
+import re
+import sys
+import urllib.request
+
+PERMISSIVE = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD"}
+COMPAT_TFMS = {"netstandard2.0", "netstandard2.1"}
+MODERN_TFM_RE = re.compile(r"^net([5-9]|10)\.0$")
+MONTH_DAYS = 30.44
+
+
+def months_between(earlier, later):
+    return (later - earlier).days / MONTH_DAYS
+
+
+def http_json(url, headers=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "health-gate-checker/1.0", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        raw = resp.read()
+        if raw[:2] == b"\x1f\x8b":  # NuGet registration5-gz endpoints
+            import gzip
+            raw = gzip.decompress(raw)
+        return json.loads(raw.decode("utf-8")), resp.headers
+
+
+def gh_headers():
+    token = os.environ.get("GITHUB_TOKEN")
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def parse_github_repo(url):
+    if not url:
+        return None
+    m = re.search(r"github\.com[/:]([^/]+)/([^/#]+)", url)
+    if not m:
+        return None
+    return m.group(1), m.group(2).removesuffix(".git")
+
+
+def fetch_github(owner, repo):
+    data = {"archived": None, "last_commit": None, "open_prs": None, "unanswered_recent": None}
+    try:
+        info, _ = http_json(f"https://api.github.com/repos/{owner}/{repo}", gh_headers())
+        data["archived"] = bool(info.get("archived"))
+    except Exception as e:
+        data["error"] = f"github repo lookup failed: {e}"
+        return data
+    try:
+        commits, _ = http_json(f"https://api.github.com/repos/{owner}/{repo}/commits?per_page=1", gh_headers())
+        if commits:
+            data["last_commit"] = commits[0]["commit"]["committer"]["date"][:10]
+    except Exception:
+        pass
+    try:
+        _, headers = http_json(f"https://api.github.com/repos/{owner}/{repo}/pulls?state=open&per_page=1", gh_headers())
+        link = headers.get("Link", "")
+        m = re.search(r'[?&]page=(\d+)>; rel="last"', link)
+        data["open_prs"] = int(m.group(1)) if m else None
+    except Exception:
+        pass
+    try:
+        issues, _ = http_json(
+            f"https://api.github.com/repos/{owner}/{repo}/issues?state=open&sort=created&direction=desc&per_page=10",
+            gh_headers())
+        cutoff = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
+        data["unanswered_recent"] = sum(
+            1 for i in issues if "pull_request" not in i and i.get("comments", 0) == 0 and i["created_at"][:10] < cutoff)
+    except Exception:
+        pass
+    return data
+
+
+def fetch_nuget(package_id):
+    url = f"https://api.nuget.org/v3/registration5-gz-semver2/{package_id.lower()}/index.json"
+    index, _ = http_json(url)
+    entries = []
+    for page in index.get("items", []):
+        items = page.get("items")
+        if items is None:
+            page_data, _ = http_json(page["@id"])
+            items = page_data.get("items", [])
+        for item in items:
+            entries.append(item["catalogEntry"])
+    return entries
+
+
+def is_stable(version):
+    return "-" not in version
+
+
+def grade_nuget(package_id, pinned_version, entries, github, today, build_only=False):
+    fails, warns = [], []
+    stable = [e for e in entries if is_stable(e["version"])]
+    if not stable:
+        return "FAIL", ["prerelease-only (SG-DEP-02)"], {}
+    latest = stable[-1]
+    published = datetime.date.fromisoformat(latest["published"][:10])
+    age = months_between(published, today)
+    if age > 18:
+        fails.append(f"latest stable {latest['version']} is {age:.0f} months old (SG-DEP-02)")
+    elif age > 12:
+        warns.append(f"latest stable {latest['version']} is {age:.0f} months old (SG-DEP-03)")
+    if latest.get("deprecation"):
+        fails.append("package is deprecated on nuget.org (SG-DEP-02)")
+
+    pinned = next((e for e in entries if e["version"] == pinned_version), None) if pinned_version else latest
+    if pinned is None:
+        warns.append(f"pinned version {pinned_version} not found in registration data")
+        pinned = latest
+    for vuln in pinned.get("vulnerabilities", []) or []:
+        fails.append(f"unpatched advisory on {pinned['version']}: {vuln.get('advisoryUrl', 'see nuget.org')} (SG-DEP-02)")
+
+    licence = (latest.get("licenseExpression") or "").strip()
+    if licence:
+        parts = [p.strip("() ") for p in re.split(r"\s+(?:AND|OR)\s+", licence)]
+        if not all(p in PERMISSIVE for p in parts):
+            if build_only:
+                warns.append(f"licence {licence} accepted as build-time-only tooling (SG-DEP-01 exemption)")
+            else:
+                fails.append(f"licence {licence} is not MIT/Apache-2.0/BSD (SG-DEP-01)")
+    else:
+        warns.append("no licence expression on nuget.org (SG-DEP-03)")
+
+    tfms = [g.get("targetFramework", "").lower().lstrip(".") for g in latest.get("dependencyGroups", []) or []]
+    tfms = [t for t in tfms if t]
+    if build_only:
+        tfms = []  # analyzers/tooling target netstandard2.0 by design; app TFM does not apply
+    if tfms:
+        if any(MODERN_TFM_RE.match(t) for t in tfms):
+            pass
+        elif any(t in COMPAT_TFMS for t in tfms):
+            warns.append(f"compatibility-only target frameworks {tfms} (SG-DEP-03)")
+        else:
+            fails.append(f"does not run on target frameworks {tfms} (SG-DEP-02)")
+
+    facts = {"last_release": published.isoformat(), "latest": latest["version"], "licence": licence or "unknown"}
+    grade_github(github, today, fails, warns, facts)
+    verdict = "FAIL" if fails else ("WARN" if warns else "PASS")
+    return verdict, fails + warns, facts
+
+
+def grade_github(github, today, fails, warns, facts):
+    if not github:
+        warns.append("no GitHub repository found; commit activity unchecked (SG-DEP-03)")
+        return
+    if github.get("error"):
+        warns.append(github["error"])
+        return
+    if github.get("archived"):
+        fails.append("repository archived (SG-DEP-02)")
+    if github.get("last_commit"):
+        commit = datetime.date.fromisoformat(github["last_commit"])
+        facts["last_commit"] = github["last_commit"]
+        age = months_between(commit, today)
+        if age > 12:
+            fails.append(f"no commit in {age:.0f} months (SG-DEP-02)")
+        elif age > 6:
+            warns.append(f"last commit {age:.0f} months ago (SG-DEP-03)")
+    if github.get("open_prs") is not None and github["open_prs"] > 50:
+        warns.append(f"{github['open_prs']} open PRs (SG-DEP-03)")
+    if github.get("unanswered_recent"):
+        warns.append(f"{github['unanswered_recent']} recent issues without any reply (SG-DEP-03)")
+
+
+def grade_npm(name, registry, github, today):
+    fails, warns = [], []
+    latest_version = registry.get("dist-tags", {}).get("latest")
+    times = registry.get("time", {})
+    facts = {"latest": latest_version}
+    if latest_version and times.get(latest_version):
+        published = datetime.date.fromisoformat(times[latest_version][:10])
+        facts["last_release"] = published.isoformat()
+        age = months_between(published, today)
+        if age > 18:
+            fails.append(f"latest release {latest_version} is {age:.0f} months old (SG-DEP-02)")
+        elif age > 12:
+            warns.append(f"latest release {latest_version} is {age:.0f} months old (SG-DEP-03)")
+    licence = registry.get("license") or (registry.get("versions", {}).get(latest_version, {}) or {}).get("license", "")
+    facts["licence"] = licence or "unknown"
+    if licence and licence not in PERMISSIVE:
+        fails.append(f"licence {licence} is not MIT/Apache-2.0/BSD (SG-FE-DEP-01)")
+    elif not licence:
+        warns.append("no licence in registry metadata (SG-DEP-03)")
+    grade_github(github, today, fails, warns, facts)
+    verdict = "FAIL" if fails else ("WARN" if warns else "PASS")
+    return verdict, fails + warns, facts
+
+
+def parse_props(text):
+    pins = []
+    for m in re.finditer(r'<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"', text):
+        pins.append((m.group(1), m.group(2)))
+    return pins
+
+
+def write_evidence(props_path, results, today):
+    text = pathlib.Path(props_path).read_text(encoding="utf-8")
+    for package_id, version, verdict, facts in results:
+        comment = (f"<!-- checked {today.isoformat()} | last release {facts.get('last_release', '?')} "
+                   f"| last commit {facts.get('last_commit', '?')} | licence {facts.get('licence', '?')} "
+                   f"| verdict {verdict} -->")
+        pattern = re.compile(
+            r'(?P<indent>[ \t]*)(<!-- checked [^>]*-->\n[ \t]*)?(?P<tag><PackageVersion\s+Include="'
+            + re.escape(package_id) + r'"\s+Version="[^"]+"\s*/>)')
+        text, n = pattern.subn(lambda m: f"{m.group('indent')}{comment}\n{m.group('indent')}{m.group('tag')}", text, count=1)
+        if n == 0:
+            print(f"WARN: could not place evidence comment for {package_id}", file=sys.stderr)
+    pathlib.Path(props_path).write_text(text, encoding="utf-8")
+
+
+def load_exemptions(props_path):
+    base = pathlib.Path(props_path).expanduser().parent if props_path else pathlib.Path.cwd()
+    candidate = base / "health-gate.json"
+    if candidate.is_file():
+        return json.loads(candidate.read_text(encoding="utf-8")).get("exemptions", {})
+    return {}
+
+
+def apply_bypass(package_id, verdict, reasons, exemptions, today):
+    """A recorded SG-DEP-02 bypass (approver + unexpired review date) downgrades FAIL to WARN."""
+    entry = exemptions.get(package_id, {})
+    bypass = entry.get("bypass")
+    if verdict != "FAIL" or not bypass:
+        return verdict, reasons
+    review = bypass.get("review", "")
+    approver = bypass.get("approved", "")
+    try:
+        review_date = datetime.date.fromisoformat(review)
+    except ValueError:
+        return verdict, reasons + [f"bypass for {package_id} has no valid review date; FAIL stands"]
+    if not approver:
+        return verdict, reasons + [f"bypass for {package_id} has no approver; FAIL stands"]
+    if review_date < today:
+        return verdict, reasons + [f"bypass for {package_id} expired {review}; FAIL stands"]
+    return "WARN", reasons + [f"FAIL downgraded by recorded bypass (approved: {approver}, review: {review})"]
+
+
+def fetch_nuspec_facts(package_id, version):
+    """Repository URL and licence from the nuspec (catalog often lacks both)."""
+    url = f"https://api.nuget.org/v3-flatcontainer/{package_id.lower()}/{version.lower()}/{package_id.lower()}.nuspec"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "health-gate-checker/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            xml = resp.read().decode("utf-8", "replace")
+    except Exception:
+        return {}
+    facts = {}
+    m = re.search(r'<repository[^>]*url="([^"]+)"', xml)
+    if m:
+        facts["repository"] = m.group(1)
+    m = re.search(r'<license type="expression">([^<]+)</license>', xml)
+    if m:
+        facts["licence"] = m.group(1).strip()
+    elif "<license type=" in xml:
+        facts["licence"] = "file"
+    return facts
+
+
+def check_nuget_package(package_id, version, today, exemptions):
+    entries = fetch_nuget(package_id)
+    latest = [e for e in entries if is_stable(e["version"])][-1]
+    nuspec = fetch_nuspec_facts(package_id, latest["version"])
+    if nuspec.get("licence") and not latest.get("licenseExpression"):
+        latest["licenseExpression"] = "" if nuspec["licence"] == "file" else nuspec["licence"]
+    repo = parse_github_repo(nuspec.get("repository") or (latest.get("repository") or {}).get("url") or latest.get("projectUrl"))
+    github = fetch_github(*repo) if repo else None
+    build_only = bool(exemptions.get(package_id, {}).get("buildOnly"))
+    verdict, reasons, facts = grade_nuget(package_id, version, entries, github, today, build_only)
+    verdict, reasons = apply_bypass(package_id, verdict, reasons, exemptions, today)
+    return package_id, version or facts.get("latest"), verdict, reasons, facts
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Grade packages against the style-guide health gate.")
+    ap.add_argument("--props", help="Directory.Packages.props to check")
+    ap.add_argument("--package", action="append", default=[], help="NuGet package, optionally Name@Version")
+    ap.add_argument("--npm", help="package.json to check")
+    ap.add_argument("--write-evidence", action="store_true", help="write checked-date evidence comments into the props file")
+    ap.add_argument("--today", help="override today's date (YYYY-MM-DD)")
+    args = ap.parse_args(argv)
+    today = datetime.date.fromisoformat(args.today) if args.today else datetime.date.today()
+    exemptions = load_exemptions(args.props or args.npm)
+
+    results = []
+    if args.props:
+        text = pathlib.Path(args.props).expanduser().read_text(encoding="utf-8")
+        for package_id, version in parse_props(text):
+            if package_id.startswith("ZhEaIsNsAaBn."):
+                print(f"SKIP {package_id} (house package)")
+                continue
+            results.append(check_nuget_package(package_id, version, today, exemptions))
+    for spec in args.package:
+        package_id, _, version = spec.partition("@")
+        results.append(check_nuget_package(package_id, version or None, today, exemptions))
+    if args.npm:
+        pkg = json.loads(pathlib.Path(args.npm).expanduser().read_text(encoding="utf-8"))
+        deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+        for name in deps:
+            registry, _ = http_json(f"https://registry.npmjs.org/{name.replace('/', '%2F')}")
+            repo = parse_github_repo((registry.get("repository") or {}).get("url", ""))
+            github = fetch_github(*repo) if repo else None
+            verdict, reasons, facts = grade_npm(name, registry, github, today)
+            verdict, reasons = apply_bypass(name, verdict, reasons, exemptions, today)
+            results.append((name, facts.get("latest"), verdict, reasons, facts))
+
+    any_fail = False
+    evidence = []
+    for package_id, version, verdict, reasons, facts in results:
+        any_fail = any_fail or verdict == "FAIL"
+        print(f"{verdict:4} {package_id} {version} (latest {facts.get('latest')}, released {facts.get('last_release')}, "
+              f"last commit {facts.get('last_commit', '?')}, licence {facts.get('licence')})")
+        for reason in reasons:
+            print(f"     - {reason}")
+        evidence.append((package_id, version, verdict, facts))
+    if args.write_evidence and args.props:
+        write_evidence(args.props, evidence, today)
+        print(f"Evidence comments written to {args.props}")
+    return 1 if any_fail else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

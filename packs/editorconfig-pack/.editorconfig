@@ -1,0 +1,194 @@
+# Generalized Style Guide v1.1 — root .editorconfig
+# Pre-empts the repeated SonarQube findings mined 2026-12-02 (see README.md).
+# Severities: REQUIRED guide rules -> error/warning (build fails under
+# TreatWarningsAsErrors); DEFAULT rules -> warning/suggestion.
+# ReSharper/Rider-only profile items live at the bottom; Visual Studio
+# ignores those keys.
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+tab_width = 4
+
+[*.{yml,yaml,json,md}]
+indent_size = 2
+
+[*.{ts,html,scss,css,mjs}]
+indent_size = 2
+
+[*.cs]
+# ---- Naming (SG-NAME) ----
+dotnet_naming_rule.private_fields.symbols = private_fields
+dotnet_naming_rule.private_fields.style = private_fields_style
+dotnet_naming_rule.private_fields.severity = warning
+dotnet_naming_symbols.private_fields.applicable_kinds = field
+dotnet_naming_symbols.private_fields.applicable_accessibilities = private
+dotnet_naming_style.private_fields_style.capitalization = camel_case
+dotnet_naming_style.private_fields_style.required_prefix = _
+
+dotnet_naming_rule.constants.symbols = constants
+dotnet_naming_rule.constants.style = pascal_case_style
+dotnet_naming_rule.constants.severity = warning
+dotnet_naming_symbols.constants.applicable_kinds = field, property
+dotnet_naming_symbols.constants.required_modifiers = const
+
+dotnet_naming_rule.types.symbols = types
+dotnet_naming_rule.types.style = pascal_case_style
+dotnet_naming_rule.types.severity = warning
+dotnet_naming_symbols.types.applicable_kinds = class, struct, enum, delegate
+
+dotnet_naming_rule.interfaces.symbols = interfaces
+dotnet_naming_rule.interfaces.style = interface_style
+dotnet_naming_rule.interfaces.severity = warning
+dotnet_naming_symbols.interfaces.applicable_kinds = interface
+dotnet_naming_style.interface_style.capitalization = pascal_case
+dotnet_naming_style.interface_style.required_prefix = I
+
+dotnet_naming_rule.public_members.symbols = public_members
+dotnet_naming_rule.public_members.style = pascal_case_style
+dotnet_naming_rule.public_members.severity = warning
+dotnet_naming_symbols.public_members.applicable_kinds = method, property, event
+dotnet_naming_symbols.public_members.applicable_accessibilities = public, internal, protected, protected_internal, private_protected
+
+dotnet_naming_rule.parameters_locals.symbols = parameters_locals
+dotnet_naming_rule.parameters_locals.style = camel_case_style
+dotnet_naming_rule.parameters_locals.severity = warning
+dotnet_naming_symbols.parameters_locals.applicable_kinds = parameter, local
+dotnet_naming_style.camel_case_style.capitalization = camel_case
+dotnet_naming_style.pascal_case_style.capitalization = pascal_case
+
+# ---- Style preferences (SG-FMT; Sonar repeats IDE0022/IDE0028/IDE0007) ----
+dotnet_style_prefer_collection_expression = true:warning
+csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+csharp_style_var_for_built_in_types = true:warning
+csharp_style_var_when_type_is_apparent = true:warning
+csharp_style_var_elsewhere = true:warning
+dotnet_style_prefer_is_null_check_over_reference_equality_method = true:warning
+csharp_style_pattern_matching_over_is_with_cast_check = true:warning
+csharp_style_pattern_matching_over_as_with_null_check = true:warning
+dotnet_style_prefer_auto_properties = true:warning
+dotnet_style_prefer_simplified_boolean_expressions = true:warning
+dotnet_style_prefer_simplified_interpolation = true:warning
+csharp_style_prefer_switch_expression = true:suggestion
+dotnet_style_prefer_conditional_expression_over_assignment = true:suggestion
+csharp_style_throw_expression = true:suggestion
+dotnet_style_object_initializer = true:suggestion
+dotnet_style_collection_initializer = true:suggestion
+dotnet_style_prefer_compound_assignment = true:suggestion
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_style_prefer_primary_constructors = false:warning
+csharp_using_directive_placement = outside_namespace:warning
+dotnet_sort_system_directives_first = true
+dotnet_separate_import_directive_groups = false
+
+# ---- Formatting ----
+csharp_new_line_before_open_brace = all
+csharp_new_line_before_else = true
+csharp_new_line_before_catch = true
+csharp_new_line_before_finally = true
+csharp_new_line_before_members_in_object_initializers = true
+csharp_new_line_before_members_in_anonymous_types = true
+csharp_new_line_between_query_expression_clauses = true
+csharp_indent_case_contents = true
+csharp_indent_switch_labels = true
+csharp_indent_labels = flush_left
+csharp_space_after_cast = false
+csharp_space_after_keywords_in_control_flow_statements = true
+csharp_space_between_method_call_parameter_list_parentheses = false
+csharp_space_between_method_declaration_parameter_list_parentheses = false
+csharp_space_between_method_declaration_name_and_open_parenthesis = false
+csharp_space_between_method_call_name_and_opening_parenthesis = false
+csharp_space_after_comma = true
+csharp_space_before_comma = false
+csharp_space_after_semicolon_in_for_statement = true
+csharp_space_before_semicolon_in_for_statement = false
+csharp_space_around_binary_operators = before_and_after
+csharp_space_around_declaration_statements = false
+csharp_space_before_open_square_brackets = false
+csharp_space_between_empty_square_brackets = false
+csharp_space_between_square_brackets = false
+
+# ---- Roslyn diagnostics (guide REQUIRED mappings + Sonar repeats) ----
+dotnet_diagnostic.IDE0005.severity = warning
+dotnet_diagnostic.IDE0051.severity = warning
+dotnet_diagnostic.IDE0052.severity = warning
+dotnet_diagnostic.IDE0060.severity = suggestion
+dotnet_diagnostic.CA1031.severity = warning
+dotnet_diagnostic.CA1849.severity = warning
+dotnet_diagnostic.CA1861.severity = warning
+dotnet_diagnostic.CA2000.severity = warning
+dotnet_diagnostic.CA2007.severity = warning
+dotnet_diagnostic.CA2200.severity = error
+dotnet_diagnostic.CA2254.severity = warning
+dotnet_diagnostic.CA1848.severity = suggestion
+dotnet_diagnostic.CA5394.severity = warning
+dotnet_diagnostic.CA1716.severity = warning
+dotnet_diagnostic.CA1304.severity = warning
+dotnet_diagnostic.CA1051.severity = warning
+dotnet_diagnostic.CA1707.severity = warning
+dotnet_diagnostic.CA1822.severity = suggestion
+dotnet_diagnostic.CA1001.severity = warning
+dotnet_diagnostic.CA1816.severity = warning
+dotnet_diagnostic.CA2213.severity = warning
+dotnet_diagnostic.SYSLIB1045.severity = warning
+dotnet_diagnostic.CS1591.severity = warning
+
+# ---- SonarAnalyzer rules (run in build; mined repeats, see README) ----
+dotnet_diagnostic.S2306.severity = error
+dotnet_diagnostic.S6966.severity = warning
+dotnet_diagnostic.S3776.severity = warning
+dotnet_diagnostic.S3358.severity = warning
+dotnet_diagnostic.S107.severity = warning
+dotnet_diagnostic.S4136.severity = suggestion
+dotnet_diagnostic.S2326.severity = warning
+dotnet_diagnostic.S1192.severity = suggestion
+dotnet_diagnostic.S3267.severity = suggestion
+dotnet_diagnostic.S2743.severity = warning
+dotnet_diagnostic.S8969.severity = warning
+dotnet_diagnostic.S2365.severity = warning
+dotnet_diagnostic.S3871.severity = warning
+dotnet_diagnostic.S3011.severity = warning
+dotnet_diagnostic.S2436.severity = suggestion
+dotnet_diagnostic.S6562.severity = warning
+dotnet_diagnostic.S6444.severity = warning
+dotnet_diagnostic.S6672.severity = warning
+dotnet_diagnostic.S3604.severity = suggestion
+dotnet_diagnostic.S3220.severity = suggestion
+dotnet_diagnostic.S127.severity = warning
+dotnet_diagnostic.S2583.severity = warning
+dotnet_diagnostic.S2589.severity = warning
+dotnet_diagnostic.S1481.severity = warning
+dotnet_diagnostic.S3398.severity = suggestion
+dotnet_diagnostic.S1751.severity = warning
+dotnet_diagnostic.S2178.severity = warning
+dotnet_diagnostic.S3218.severity = warning
+dotnet_diagnostic.S3875.severity = warning
+dotnet_diagnostic.S4035.severity = suggestion
+dotnet_diagnostic.S3878.severity = suggestion
+dotnet_diagnostic.S125.severity = warning
+dotnet_diagnostic.S2245.severity = warning
+dotnet_diagnostic.S1135.severity = suggestion
+dotnet_diagnostic.S101.severity = warning
+
+# ---- Meziantou (MA0004 duplicates CA2007; keep one) ----
+dotnet_diagnostic.MA0004.severity = none
+dotnet_diagnostic.MA0051.severity = suggestion
+
+# ---- ReSharper/Rider-only profile (SG-FMT-01/02; VS ignores these) ----
+resharper_space_within_parentheses_of_control_flow_statements = true
+resharper_space_within_parentheses_of_method_declaration = true
+resharper_space_within_parentheses_of_method_call = true
+resharper_space_within_attribute_brackets = true
+resharper_align_assignments = true

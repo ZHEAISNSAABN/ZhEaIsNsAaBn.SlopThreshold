@@ -1,0 +1,2 @@
+name: stack_code_review
+description: Review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code with a tiered style guide (REQUIRED/DEFAULT rules, OVERRIDE/BYPASS tags), a third-party health gate, and judgment-only findings that never re-report what analyzers and linters already catch.

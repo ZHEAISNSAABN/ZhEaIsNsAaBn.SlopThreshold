@@ -1,0 +1,20 @@
+# sample editorconfig for parser tests
+root = true
+
+[*]
+charset = utf-8
+
+[*.cs]
+dotnet_diagnostic.S2306.severity = error
+dotnet_diagnostic.S6966.severity = warning
+  dotnet_diagnostic.s3776.severity=WARNING
+dotnet_diagnostic.S1192.severity = suggestion
+dotnet_diagnostic.S9999.severity = none
+dotnet_diagnostic.S8888.severity = silent
+dotnet_diagnostic.S7777.severity = default
+dotnet_diagnostic.S6666.severity = bogus
+dotnet_diagnostic.CA1031.severity = warning
+dotnet_diagnostic.IDE0005.severity = warning
+dotnet_style_prefer_auto_properties = true:warning
+; dotnet_diagnostic.S1111.severity = error
+dotnet_diagnostic.S2306.severity = warning

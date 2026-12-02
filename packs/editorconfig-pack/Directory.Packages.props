@@ -1,0 +1,29 @@
+<Project>
+
+  <!-- Central Package Management (SG-BUILD-01). One version per package.
+       Every third-party pin carries its health-gate evidence (SG-DEP-04):
+       checked date, last release, last commit, licence. A warn verdict
+       adds one decision line with a review date (SG-DEP-03). -->
+
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup Label="Analyzers">
+    <!-- checked 2026-12-02 | last release 2026 | active | LGPL-3.0 (build-time only, does not ship) -->
+    <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.37.0.15768" />
+    <!-- checked 2026-12-02 | last release 2026 | active | MIT -->
+    <PackageVersion Include="Meziantou.Analyzer" Version="3.0.344" />
+    <!-- checked 2026-12-02 | last release 2026 | active | Apache-2.0 -->
+    <PackageVersion Include="Roslynator.Analyzers" Version="5.0.1" />
+  </ItemGroup>
+
+  <ItemGroup Label="House libraries (SG-LIB)">
+    <!-- checked 2026-12-02 | house package | MIT -->
+    <PackageVersion Include="ZhEaIsNsAaBn.LayerResponse" Version="0.9.0" />
+    <!-- Add the rest of the package map as the project adopts them, one
+         evidence comment per pin. -->
+  </ItemGroup>
+
+</Project>

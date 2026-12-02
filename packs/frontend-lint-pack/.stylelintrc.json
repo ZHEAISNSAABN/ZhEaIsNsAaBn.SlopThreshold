@@ -1,0 +1,64 @@
+{
+  "extends": [
+    "stylelint-config-standard-scss"
+  ],
+  "rules": {
+    "property-disallowed-list": [
+      "margin-left",
+      "margin-right",
+      "padding-left",
+      "padding-right",
+      "left",
+      "right",
+      "border-left",
+      "border-right",
+      "border-left-width",
+      "border-right-width",
+      "border-left-color",
+      "border-right-color",
+      "border-left-style",
+      "border-right-style",
+      "border-top-left-radius",
+      "border-top-right-radius",
+      "border-bottom-left-radius",
+      "border-bottom-right-radius"
+    ],
+    "declaration-property-value-disallowed-list": {
+      "text-align": [
+        "left",
+        "right"
+      ],
+      "float": [
+        "left",
+        "right"
+      ],
+      "clear": [
+        "left",
+        "right"
+      ]
+    },
+    "declaration-no-important": true,
+    "color-no-hex": true,
+    "selector-class-pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+    "custom-property-pattern": "^zh-[a-z0-9-]+$",
+    "declaration-property-unit-disallowed-list": {
+      "/^font-size$/": [
+        "px"
+      ]
+    }
+  },
+  "overrides": [
+    {
+      "files": [
+        "**/tokens/**/*.scss",
+        "**/styles/_tokens*.scss",
+        "**/theme/**/*.scss"
+      ],
+      "rules": {
+        "color-no-hex": null,
+        "declaration-property-unit-disallowed-list": null,
+        "color-hex-length": null
+      }
+    }
+  ]
+}
