@@ -156,8 +156,18 @@ def verify_pins(files):
     (owner/repo/.github/workflows/x.yml@sha) resolve against the owner/repo
     commit, exactly like plain owner/repo@sha refs. Skipping them would
     leave first-party pins silently unverified.
+
+    A pin into a private repository of the same organization answers 404
+    to unauthenticated calls and to the caller-scoped GITHUB_TOKEN, which
+    cannot read other repositories. That 404 is a warning, not an error:
+    the pin is covered by the publisher repository's own CI and by the
+    Actions access gate that lets the workflow download it at all. Set
+    GH_TOKEN to a token that can read the organization repositories to
+    verify private pins fully; with GH_TOKEN set, a 404 is an error again.
     """
     import json as _json
+    import os as _os
+    import urllib.error
     import urllib.request
     findings = []
     seen = set()
@@ -185,9 +195,19 @@ def verify_pins(files):
             req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}")
             req.add_header("User-Agent", "Mozilla/5.0")
             req.add_header("Accept", "application/vnd.github+json")
+            explicit_token = _os.environ.get("GH_TOKEN", "")
+            token = explicit_token or _os.environ.get("GITHUB_TOKEN", "")
+            if token:
+                req.add_header("Authorization", f"Bearer {token}")
             try:
                 with urllib.request.urlopen(req, timeout=20) as resp:
                     _json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                same_org = _os.environ.get("GITHUB_REPOSITORY_OWNER", "").lower() == owner.lower()
+                if exc.code == 404 and same_org and not explicit_token:
+                    findings.append((str(path), lineno, f"WARN pinned action {ref} is in a private same-organization repository and cannot be verified from here (SG-CI-01); set GH_TOKEN to verify it fully"))
+                else:
+                    findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (SG-CI-01)"))
             except Exception:
                 findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (SG-CI-01)"))
     return findings
