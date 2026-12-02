@@ -126,6 +126,12 @@ jobs:
       # Sonar-backed drift/metrics reports when SONAR_TOKEN is configured.
       # tools/build_reports_site.py writes the manifest; the shared publisher
       # renders the site (coverage, Allure, static SonarQube summary, badges).
+      - name: Set up Java for the Sonar scanner
+        if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
       - name: SonarQube scan (Python)
         if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
         env:
@@ -135,6 +141,7 @@ jobs:
           args: >
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
             -Dsonar.qualitygate.wait=false
+            -Dsonar.scanner.skipJreProvisioning=true
       - name: Test coverage and Allure results
         id: coverage
         run: |
