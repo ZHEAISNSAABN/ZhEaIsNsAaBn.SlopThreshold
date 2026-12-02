@@ -1,6 +1,6 @@
 # Generalized Style Guide — .NET and Frontend
 
-**Version:** 1.1 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID.
+**Version:** 1.2 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID.
 
 This guide is project-agnostic. It carries the shared house rules for .NET backends, libraries and frontends, plus the shared-library map. A project adopts it by referencing it from the project's own `STYLE_GUIDE.md`; project rules then add to it, override its defaults, or bypass its required rules with explicit tags (next section). If project code and this guide disagree and no valid tag covers the difference, the guide wins.
 
@@ -11,7 +11,7 @@ The project guide starts with an adoption line and an overrides section:
 ```markdown
 # <Project> — Style Guide
 
-This project adopts the Generalized Style Guide v1.1. Project rules below add
+This project adopts the Generalized Style Guide v1.2. Project rules below add
 to it. Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
 
@@ -102,6 +102,12 @@ Prefer libraries the project already references over adding a second package for
 - **SG-PAT-06 [REQUIRED]** Every outbound call (HTTP, database, broker) has a timeout, and retries use bounded backoff with jitter through resilience pipelines (`Microsoft.Extensions.Resilience`/Polly). Retrying non-idempotent operations without an idempotency key is forbidden.
 - **SG-PAT-07 [DEFAULT]** Caching defaults to `HybridCache` (in-process plus distributed, stampede-protected). Cache keys, TTLs and invalidation triggers are decided per feature and recorded; a cache without an invalidation story is a finding.
 - **SG-PAT-08 [DEFAULT]** EF Core 10 features are used where the provider supports them: `LeftJoin`/`RightJoin` instead of `GroupJoin`/`DefaultIfEmpty` workarounds, named query filters instead of disabling all filters, vector/JSON types only through the health gate.
+
+- **SG-PAT-09 [REQUIRED]** Single responsibility, functions: a method does one thing at one level of abstraction. If describing it needs "and", split it. Orchestration methods only sequence steps; step methods only do the work — never both in one body. A 200-line method is never acceptable, generated code excepted (SG-PAT-13).
+- **SG-PAT-10 [REQUIRED]** Single responsibility, classes: one reason to change. A class mixing concerns — persistence with formatting, transport with domain rules, validation with orchestration — is split before it grows. God classes are forbidden; a class whose name needs "Manager", "Helper" or "Util" to cover what it does is a smell to resolve, not a name to keep.
+- **SG-PAT-11 [REQUIRED]** Size thresholds are hard caps, enforced by the packs, not advice: method at most 50 lines (target 30); class at most 500 lines; file at most 1000 lines; cognitive complexity at most 15; cyclomatic complexity at most 10; at most 7 parameters (more means a `*Request` or private record). Test code follows the same caps with the test `.editorconfig` relaxations.
+- **SG-PAT-12 [DEFAULT]** Nesting depth at most 3. Guard clauses and early returns replace nested `if` pyramids; a method that needs deeper nesting is decomposed (SG-PAT-09), not indented further.
+- **SG-PAT-13 [DEFAULT]** A threshold breach is fixed by extraction, never by raising the cap in the same change. Caps change only through a project-guide `OVERRIDE` with a reason. Generated code (source generators, scaffolding, designer files) is exempt by path, recorded in the project guide.
 
 ## 4. Dependency injection
 
@@ -201,7 +207,7 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **SG-TEST-05 [DEFAULT]** Test names: `Method_Scenario_ExpectedResult` (backend); `does X when Y` in `describe` blocks (frontend).
 - **SG-TEST-06 [REQUIRED]** Coverage on new code is at least 80% as a floor, not the goal. A bug fix ships with the test that failed before the fix. Branch coverage is reported for branching code; an untested branch is a gap.
 - **SG-TEST-07 [REQUIRED]** Behaviour-preserving refactors follow the protocol, in order: read line and branch coverage and list uncovered branches; characterization tests per uncovered branch asserting today's behaviour (fix the test, not the code; commit tests alone, green); mutation check (every mutant must fail a test); one extraction per commit with zero warnings and tests green after each; repeat the mutation check; confirm the quality gate after push.
-- **SG-TEST-08 [DEFAULT]** Targets: cognitive complexity at most 15 per method; at most 7 parameters (more means a `*Request` or private record).
+- **SG-TEST-08 [DEFAULT]** Test methods obey the same size thresholds as production code (SG-PAT-11); long arrange blocks move into builders or fixtures instead of growing the test.
 - **SG-TEST-09 [REQUIRED]** Unreachable branches are never deleted silently: throw `UnreachableException` naming the invariant, in its own commit, linked to an issue.
 - **SG-TEST-10 [DEFAULT]** Test projects relax library rules by test `.editorconfig` only: no `Async` suffix requirement and no XML docs in tests.
 
@@ -322,6 +328,7 @@ Logging rules live in section 7; this section covers traces, metrics and health.
 - **SG-FE-TS-07 [DEFAULT]** `readonly` on properties and arrays callers must not change.
 - **SG-FE-TS-08 [DEFAULT]** Files are `kebab-case`, one exported concept per file. A package's public API is its entry point only. No default exports.
 - **SG-FE-TS-09 [DEFAULT]** Package or brand prefix lives in the package scope only, never in type, function, component, selector or CSS class names.
+- **SG-FE-TS-10 [REQUIRED]** The backend size thresholds apply unchanged (SG-PAT-09 to SG-PAT-13): function at most 50 lines, component or service class at most 500 lines, file at most 1000 lines, complexity at most 10, nesting at most 3, parameters at most 7. A component renders and binds; data shaping and business rules live in services or pure functions.
 
 ## 26. API contract and results
 
@@ -434,3 +441,4 @@ Copy this into the project guide and keep every tag in this one section:
 3. Check §0 before judging infrastructure code: a covering maintained package must be used unless a valid `BYPASS-LIB` covers it.
 4. Judge conventions against project rules first, then REQUIRED rules, then DEFAULT rules. Framework correctness and security also follow the stack references.
 5. Cite the rule ID (and the tag, when one applies) in every guide finding's `Ref`.
+6. Judge responsibility, not just size: a method under the line cap can still break SG-PAT-09 by mixing orchestration with work, and a small class can still break SG-PAT-10 by mixing concerns. Analyzers enforce the caps; the reviewer enforces the responsibility.

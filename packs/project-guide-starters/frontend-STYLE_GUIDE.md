@@ -1,6 +1,6 @@
 # <Project> Frontend — Style Guide
 
-This project adopts the Generalized Style Guide v1.1 (Part 2, plus the
+This project adopts the Generalized Style Guide v1.2 (Part 2, plus the
 Angular addendum where Angular is used). Project rules below add to it.
 Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.

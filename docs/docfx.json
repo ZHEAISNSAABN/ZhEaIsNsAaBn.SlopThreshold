@@ -8,12 +8,12 @@
     ],
     "dest": "_site",
     "globalMetadata": {
-      "_appTitle": "ZhEaIsNsAaBn Style Guide",
+      "_appTitle": "ZhEaIsNsAaBn SlopThreshold",
       "_appLogoPath": "images/ribbon-64.png",
       "_appFaviconPath": "images/favicon.ico",
       "_enableSearch": true
     },
     "template": ["default", "templates/zheaisnsaabn"],
-    "sitemap": { "baseUrl": "https://hassanragai.dev/Documentations/StyleGuide" }
+    "sitemap": { "baseUrl": "https://hassanragai.dev/Documentations/SlopThreshold" }
   }
 }

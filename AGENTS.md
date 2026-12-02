@@ -1,14 +1,14 @@
-# AGENTS.md — ZhEaIsNsAaBn.StyleGuide
+# AGENTS.md — ZhEaIsNsAaBn.SlopThreshold
 
 This repository holds the Generalized Style Guide, its enforcement packs
 and tools, and the stack code review skill in three editions.
 
-- Guide: `docs/style-guide.md` (232 rules, SG- IDs, OVERRIDE/BYPASS tags).
+- Guide: `docs/style-guide.md` (247 rules, SG- IDs, OVERRIDE/BYPASS tags).
 - Review skill (Agent Skills standard format, works in Claude Code,
   Codex, Cursor, Copilot, Gemini CLI and other compatible tools):
   `skills/stack-code-review/` (generic), `skills/stack-code-review-sonar/`
   (adds SonarQube), `skills/stack-code-review-full/` (house edition).
-  Install with `npx skills add ZHEAISNSAABN/ZhEaIsNsAaBn.StyleGuide` or copy
+  Install with `npx skills add ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold` or copy
   a folder into your tool's skills directory.
 - Muse edition: `skill/stack_code_review/` (skill.yaml manifest; copy
   `dist/v3-full/stack_code_review_full` or a variant into

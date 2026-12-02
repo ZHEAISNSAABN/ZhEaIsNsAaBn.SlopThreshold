@@ -1,9 +1,9 @@
-# ZhEaIsNsAaBn.StyleGuide CI — this repo publishes its own documentation, the same way
+# ZhEaIsNsAaBn.SlopThreshold CI — this repo publishes its own documentation, the same way
 # ZhEaIsNsAaBn.Essentials publishes LayerResponse's docs: build the DocFX site from this
 # repo's own source, deploy it to this repo's own Cloudflare Pages project
-# (zheaisnsaabn-docs-styleguide), and register it in the DOCS KV registry as
-# docs:pkg:styleguide:<branch> (+ prod:<version> snapshots from the VERSION file).
-# Served at https://hassanragai.dev/Documentations/StyleGuide/ by the
+# (zheaisnsaabn-docs-slopthreshold), and register it in the DOCS KV registry as
+# docs:pkg:slopthreshold:<branch> (+ prod:<version> snapshots from the VERSION file).
+# Served at https://hassanragai.dev/Documentations/SlopThreshold/ by the
 # documentations-proxy Worker. No repo reads another repo; the Sunset template is a copy.
 #
 # Repo settings (owner, one-time):
@@ -51,7 +51,7 @@ jobs:
         run: |
           VERSION=$(tr -d '[:space:]' < VERSION)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "docs_version_branch=v-styleguide-$(echo "$VERSION" | tr '.' '-')" >> "$GITHUB_OUTPUT"
+          echo "docs_version_branch=v-slopthreshold-$(echo "$VERSION" | tr '.' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Tool unit tests
         shell: bash
@@ -114,9 +114,9 @@ jobs:
     permissions:
       contents: read
     env:
-      DOCS_PAGES_PROJECT: zheaisnsaabn-docs-styleguide
-      DOCS_PKG: styleguide
-      DOCS_PKG_NAME: StyleGuide
+      DOCS_PAGES_PROJECT: zheaisnsaabn-docs-slopthreshold
+      DOCS_PKG: slopthreshold
+      DOCS_PKG_NAME: SlopThreshold
     steps:
       - name: Facts
         id: facts
@@ -173,7 +173,7 @@ jobs:
           accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy artifacts/docs --project-name=${{ env.DOCS_PAGES_PROJECT }} --branch=${{ github.ref_name }}
 
-      # Prod only: versioned snapshot, so /Documentations/StyleGuide/prod/<version>/
+      # Prod only: versioned snapshot, so /Documentations/SlopThreshold/prod/<version>/
       # serves this guide version forever. Only on a green build.
       - name: Deploy docs version snapshot
         if: ${{ needs.build.outputs.docs == 'true' && needs.build.result == 'success' && github.ref_name == 'Prod' }}

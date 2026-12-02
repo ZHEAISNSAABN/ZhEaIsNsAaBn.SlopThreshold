@@ -82,7 +82,7 @@ VARIANTS = {
     },
     "v3-full": {
         "name": "stack_code_review_full",
-        "description": "Full house edition: review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings.",
+        "description": "Full house edition (ZhEaIsNsAaBn SlopThreshold): review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings.",
         "modules": ["sonar.md", "house-libraries.md"],
         "guide": "full",
     },
@@ -109,7 +109,7 @@ STANDARD_NAMES = {
 STANDARD_DESCRIPTIONS = {
     "v1-public": "Senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro. Use when reviewing code, diffs or pull requests: applies a tiered style guide with REQUIRED/DEFAULT rules and OVERRIDE/BYPASS tags, a third-party package health gate, and judgment-only findings that never re-report what analyzers and linters already catch.",
     "v2-sonar": "Senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro, with SonarQube awareness. Use when reviewing code, diffs or pull requests in a repo that uses SonarQube: tiered style guide with OVERRIDE/BYPASS tags, package health gate, Sonar gate reading, repeat mining into local enforcement, and severity-drift checks.",
-    "v3-full": "Full house edition of the stack code review skill: .NET (including .NET MAUI), Angular, React, React Native and Astro reviews against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. Use when reviewing code in ZhEaIsNsAaBn-adopting repositories.",
+    "v3-full": "Full house edition of the stack code review skill, part of ZhEaIsNsAaBn SlopThreshold: .NET (including .NET MAUI), Angular, React, React Native and Astro reviews against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. Use when reviewing code in ZhEaIsNsAaBn-adopting repositories.",
 }
 
 

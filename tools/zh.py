@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""zh — one entry point for the house enforcement tools.
+"""zh — the SlopThreshold command line: one entry point for the house enforcement tools.
 
 Granular commands (one concern each; CI runs these in parallel jobs):
   zh tags        validate style-guide OVERRIDE/BYPASS tags
@@ -37,7 +37,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 def find_tool(*relative_candidates):
     """Locate a house script: beside zh.py, in tools/, or in the staging layout."""
-    roots = [HERE, pathlib.Path.cwd() / "tools", HERE.parent]
+    roots = [HERE, HERE / "tools", pathlib.Path.cwd() / "tools", HERE.parent]
     for root in roots:
         for rel in relative_candidates:
             candidate = root / rel
@@ -253,7 +253,7 @@ def emit(results, as_json):
 
 def pack_source():
     """Locate the pack folders: staging layout or Documentations repo layout."""
-    for root in [HERE.parent, HERE.parent / "packs", HERE.parent / "style-guide", pathlib.Path.cwd() / "style-guide"]:
+    for root in [HERE / "packs", HERE.parent, HERE.parent / "packs", HERE.parent / "style-guide", pathlib.Path.cwd() / "style-guide"]:
         if (root / "editorconfig-pack").is_dir():
             return root
     return None
@@ -286,7 +286,7 @@ def adopt(args):
     tool_sources = [
         ("validate_guide_tags.py", ["bypass-tag-validator/validate_guide_tags.py", "tools/validate_guide_tags.py", "../tools/validate_guide_tags.py"]),
         ("check_package_health.py", ["health-gate-checker/check_package_health.py", "tools/check_package_health.py", "../tools/check_package_health.py"]),
-        ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md"]),
+        ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
     ]
     for name, candidates in tool_sources:
         for rel in candidates:
