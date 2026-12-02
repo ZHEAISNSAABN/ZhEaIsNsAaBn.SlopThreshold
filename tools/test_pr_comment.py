@@ -21,7 +21,7 @@ def test_render_failing_gate():
                                      reports_url="https://example.test/reports/")
     assert pr_comment.MARKER in body
     assert "Gate failing" in body
-    assert "❌ FAIL" in body and "✅ PASS" in body
+    assert "\u274c FAIL" in body and "\u2705 PASS" in body
     assert "74.0%" in body
     assert "not fetched" in body
     assert "https://example.test/reports/" in body
@@ -35,9 +35,9 @@ def test_render_passing_with_sonar_and_codeql():
     body = pr_comment.render_comment(manifest, sonar=sonar,
                                      codeql=("0 errors, 1 warning", [{"level": "warning"}]))
     assert "Gate passing" in body
-    assert "SonarQube gate:** ✅ passing" in body
+    assert "SonarQube gate:** \u2705 passing" in body
     assert "vulnerabilities 2" in body
-    assert "CodeQL (ST-SEC-16):** ✅ 0 errors, 1 warning" in body
+    assert "CodeQL (ST-SEC-16):** \u2705 0 errors, 1 warning" in body
 
 
 def test_upsert_updates_existing_marker_comment():

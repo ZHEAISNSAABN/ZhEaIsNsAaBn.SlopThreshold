@@ -28,7 +28,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "artifacts" / "reports-input" / "manifest.json"
 SARIF = ROOT / "artifacts" / "codeql.sarif"
 
-STATUS_ICON = {"pass": "✅", "fail": "❌", "skip": "⏭️", "info": "ℹ️"}
+# Emoji via escapes: code files stay printable-ASCII (ST-FMT-13).
+STATUS_ICON = {"pass": "\u2705", "fail": "\u274c", "skip": "\u23ed\ufe0f", "info": "\u2139\ufe0f"}
 
 
 def _sonar_measures(env):
@@ -76,29 +77,31 @@ def render_comment(manifest, sonar=None, codeql=None, reports_url=None):
     failed = [r for r in reports if (r.get("status") or "").lower() == "fail"]
     gate_pass = not failed
     lines = [MARKER, "## SlopThreshold gate", ""]
-    verdict = "✅ **Gate passing**" if gate_pass else "❌ **Gate failing**"
-    lines.append(f"{verdict} — commit `{str(project.get('commit') or '')[:10]}`"
-                 f" · guide v{project.get('version') or '?'}")
+    verdict = "\u2705 **Gate passing**" if gate_pass else "\u274c **Gate failing**"
+    lines.append(f"{verdict} \u2014 commit `{str(project.get('commit') or '')[:10]}`"
+                 f" \u00b7 guide v{project.get('version') or '?'}")
     lines.append("")
     lines.append("| Check | Result |")
     lines.append("|---|---|")
     for report in reports:
         status = (report.get("status") or "info").lower()
-        icon = STATUS_ICON.get(status, "ℹ️")
+        icon = STATUS_ICON.get(status, STATUS_ICON["info"])
         summary = str(report.get("summary") or "").replace("|", "\\|")
         lines.append(f"| {report.get('title') or report.get('slug')} | {icon} {status.upper()}"
-                     + (f" — {summary}" if summary else "") + " |")
+                     + (f" \u2014 {summary}" if summary else "") + " |")
     coverage = manifest.get("coverage") or {}
     if coverage.get("percent") is not None:
         lines.append(f"| Coverage | {coverage['percent']}% (threshold {coverage.get('threshold', 80)}%) |")
     lines.append("")
     if sonar:
-        gate = {"OK": "✅ passing", "ERROR": "❌ failing"}.get(sonar.get("alert_status"), sonar.get("alert_status") or "?")
-        lines.append(f"**SonarQube gate:** {gate} · bugs {sonar.get('bugs', '?')} · "
-                     f"vulnerabilities {sonar.get('vulnerabilities', '?')} · "
-                     f"code smells {sonar.get('code_smells', '?')} · "
-                     f"coverage {sonar.get('coverage', '?')}% · "
-                     f"new violations {sonar.get('new_violations', '?')}")
+        gate = {"OK": "\u2705 passing", "ERROR": "\u274c failing"}.get(sonar.get("alert_status"), sonar.get("alert_status") or "?")
+        parts = [f"**SonarQube gate:** {gate}"]
+        for label, key, suffix in [("bugs", "bugs", ""), ("vulnerabilities", "vulnerabilities", ""),
+                                   ("code smells", "code_smells", ""), ("coverage", "coverage", "%"),
+                                   ("new violations", "new_violations", "")]:
+            if sonar.get(key) is not None:
+                parts.append(f"{label} {sonar[key]}{suffix}")
+        lines.append(" \u00b7 ".join(parts))
         lines.append("")
     else:
         lines.append("**SonarQube:** not fetched for this run (scan runs on the home runner; "
@@ -107,13 +110,13 @@ def render_comment(manifest, sonar=None, codeql=None, reports_url=None):
     if codeql:
         line, results = codeql
         errors = sum(1 for r in results if r.get("level") == "error")
-        icon = "❌" if errors else "✅"
+        icon = "\u274c" if errors else "\u2705"
         lines.append(f"**CodeQL (ST-SEC-16):** {icon} {line}")
         lines.append("")
     if reports_url:
         lines.append(f"Full reports: {reports_url}")
     lines.append("")
-    lines.append("_Posted by SlopThreshold CI — this comment updates in place on every push._")
+    lines.append("_Posted by SlopThreshold CI \u2014 this comment updates in place on every push._")
     return "\n".join(lines)
 
 
