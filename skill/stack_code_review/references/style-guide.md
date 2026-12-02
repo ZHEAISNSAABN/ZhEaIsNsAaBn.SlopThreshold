@@ -264,6 +264,7 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **SG-GATE-03 [REQUIRED]** Suppressions live in code with justification, or as `.editorconfig` severity `none` with a comment when a rule conflicts everywhere. Never UI-only accepted or false-positive marks; a line edit re-raises them.
 - **SG-GATE-04 [DEFAULT]** Fix in order: vulnerabilities, bugs, security hotspots, code smells.
 - **SG-GATE-05 [DEFAULT]** The gate judges new work only (new-code definition: previous version). Clean old issues while touching them, not in one sweep.
+- **SG-GATE-06 [DEFAULT]** AI agents working in the repo run the edit hook (`zh hook`): deterministic findings block the agent in the same turn, and the full check runs before the session ends. Layer 1 applies to agents exactly as it applies to humans.
 
 ## 14. Git
 

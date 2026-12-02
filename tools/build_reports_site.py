@@ -39,6 +39,32 @@ def report_page(title, code, output):
                        f"<pre>{html.escape(output[-20000:])}</pre>")
 
 
+BADGE_COLORS = {"pass": "#2ea44f", "fail": "#cf222e", "skip": "#6e7781", "info": "#1f6feb"}
+
+
+def badge_svg(label, message, color):
+    label_w = 7 * len(label) + 12
+    msg_w = 7 * len(message) + 12
+    total = label_w + msg_w
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{total}" height="20" role="img" aria-label="{html.escape(label)}: {html.escape(message)}">
+<title>{html.escape(label)}: {html.escape(message)}</title>
+<rect width="{label_w}" height="20" fill="#24292f"/>
+<rect x="{label_w}" width="{msg_w}" height="20" fill="{color}"/>
+<text x="{label_w // 2}" y="14" fill="#fff" font-family="Verdana,sans-serif" font-size="11" text-anchor="middle">{html.escape(label)}</text>
+<text x="{label_w + msg_w // 2}" y="14" fill="#fff" font-family="Verdana,sans-serif" font-size="11" text-anchor="middle">{html.escape(message)}</text>
+</svg>"""
+
+
+def write_badge(slug, label, message, status):
+    import json
+    color = BADGE_COLORS[status]
+    out = OUT / "badges"
+    out.mkdir(exist_ok=True)
+    (out / f"{slug}.svg").write_text(badge_svg(label, message, color))
+    (out / f"{slug}.json").write_text(json.dumps(
+        {"schemaVersion": 1, "label": label, "message": message, "color": color}))
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     reports = []
@@ -78,6 +104,12 @@ def main():
                 page(title, '<p class="skip">SKIP - SONAR_TOKEN not configured for this run.</p>'))
             reports.append((slug, title, 0))
 
+    code, out = run([sys.executable, "tools/check_characters.py", "."])
+    add("characters", "Human characters (SG-FMT-13/14/15)", code, out)
+
+    code, out = run([sys.executable, "tools/check_ci_config.py", "."])
+    add("ci-config", "CI config (SG-SEC-15, SG-CI-01..05)", code, out)
+
     version = (ROOT / "VERSION").read_text().strip()
     rows = "\n".join(
         f'<li><a href="{slug}/">{html.escape(title)}</a> - '
@@ -87,6 +119,21 @@ def main():
         "SlopThreshold BuildReports",
         f"<p>Version {html.escape(version)} - branch {html.escape(os.environ.get('GITHUB_REF_NAME', 'local'))} - "
         f"commit {html.escape(os.environ.get('GITHUB_SHA', 'local')[:10])}</p><ul>{rows}</ul>"))
+    failed = [r for r in reports if r[2] != 0]
+    write_badge("gate", "SlopThreshold gate", "failing" if failed else "passing",
+                "fail" if failed else "pass")
+    import re as _re
+    rules = len(set(_re.findall(r"SG-[A-Z0-9-]+-\d+", (ROOT / "docs/style-guide.md").read_text())))
+    write_badge("rules", "style guide", f"{rules} rules", "info")
+    write_badge("version", "version", f"v{version}", "info")
+    health = next((r for r in reports if r[0] == "health"), None)
+    if health:
+        write_badge("health", "package health", "passing" if health[2] == 0 else "failing",
+                    "pass" if health[2] == 0 else "fail")
+    if os.environ.get("SONAR_TOKEN"):
+        write_badge("sonar", "SonarQube", "analysed", "pass")
+    else:
+        write_badge("sonar", "SonarQube", "not configured", "skip")
     print(f"reports site -> {OUT} ({len(reports)} reports)")
     return 0
 

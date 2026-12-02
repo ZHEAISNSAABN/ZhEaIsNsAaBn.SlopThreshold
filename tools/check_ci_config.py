@@ -40,6 +40,30 @@ def check_file(path):
     except OSError as exc:
         return [(str(path), 0, f"unreadable: {exc}")]
     text = "\n".join(lines)
+    # duplicate keys within one mapping (GitHub rejects the workflow).
+    # Track mapping contexts by indent; list items start a fresh context.
+    stack = []  # (indent, {key: first_line})
+    for lineno, line in enumerate(lines, 1):
+        if not line.strip() or line.strip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            indent += 2
+            stripped = stripped[2:]
+            stack = [(i, s) for i, s in stack if i < indent]
+            stack.append((indent, {}))
+        m = re.match(r"^([A-Za-z0-9_-]+):", stripped)
+        if not m:
+            continue
+        stack = [(i, s) for i, s in stack if i <= indent]
+        if not stack or stack[-1][0] < indent:
+            stack.append((indent, {}))
+        ctx = stack[-1][1]
+        key = m.group(1)
+        if key in ctx:
+            findings.append((str(path), lineno, f"ERROR duplicate YAML key '{key}' (first at line {ctx[key]}) - GitHub rejects the workflow"))
+        ctx[key] = lineno
     if "permissions:" not in text:
         findings.append((str(path), 1, "ERROR SG-CI-02: no top-level permissions declared (least-privilege token)"))
     if "write-all" in text:

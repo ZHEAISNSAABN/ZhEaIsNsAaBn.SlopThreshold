@@ -56,6 +56,10 @@ class TestCiConfig(unittest.TestCase):
         p = self._file("permissions: {}\non: pull_request_target\nref: ${{ github.event.pull_request.head.sha }}\n")
         self.assertTrue(any("SG-CI-03" in m for _, _, m in check_file(p)))
 
+    def test_duplicate_key_fails(self):
+        p = self._file("permissions: {}\njobs:\n  a:\n    timeout-minutes: 20\n    timeout-minutes: 30\n")
+        self.assertTrue(any("duplicate" in m for _, _, m in check_file(p)))
+
     def test_main_exit_codes(self):
         good = self._file("name: CI\npermissions: {}\n")
         self.assertEqual(main([str(good)]), 0)

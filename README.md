@@ -1,5 +1,12 @@
 # ZhEaIsNsAaBn.SlopThreshold
 
+[![SlopThreshold gate](https://hassanragai.dev/BuildReports/slopthreshold/badges/gate.svg)](https://hassanragai.dev/BuildReports/slopthreshold/)
+[![Style guide](https://hassanragai.dev/BuildReports/slopthreshold/badges/rules.svg)](https://hassanragai.dev/Documentations/SlopThreshold/)
+[![Version](https://hassanragai.dev/BuildReports/slopthreshold/badges/version.svg)](https://pypi.org/project/slopthreshold/)
+[![Package health](https://hassanragai.dev/BuildReports/slopthreshold/badges/health.svg)](https://hassanragai.dev/BuildReports/slopthreshold/health/)
+[![SonarQube](https://hassanragai.dev/BuildReports/slopthreshold/badges/sonar.svg)](https://sonar.hassanragai.dev/dashboard?id=ZHEAISNSAABN_ZhEaIsNsAaBn.SlopThreshold_760b21a8-586b-4ab6-ad71-ef03efbb0272)
+
+
 SlopThreshold — the threshold slop doesn't cross. The Generalized Style
 Guide (258 rules), its enforcement packs, hooks and tools, and the
 `stack_code_review` AI review skill. This repository is the single
@@ -10,6 +17,12 @@ registry as `docs:pkg:slopthreshold:*`, served at
 https://hassanragai.dev/Documentations/SlopThreshold/ by the
 documentations-proxy Worker. Prod runs also deploy a versioned snapshot
 (`v-slopthreshold-<version>`) from the `VERSION` file.
+
+## AI hooks
+
+`zh hook` enforces the deterministic rules at the moment an AI agent edits
+code (Claude Code, Codex, Cursor configs in `packs/ai-hooks-pack`, copied by
+`zh adopt`). Findings are rule-tagged and block the agent until fixed.
 
 ## Installing the review skill
 
