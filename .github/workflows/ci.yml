@@ -107,12 +107,13 @@ jobs:
       # BuildReports site: unit tests, starter validation, health gate, and the
       # Sonar-backed drift/metrics reports when SONAR_TOKEN is configured.
       - name: SonarQube scan (Python)
-        if: env.SONAR_TOKEN != ''
+        if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
         env:
-          SONAR_HOST_URL: https://sonar.hassanragai.dev
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
         uses: sonarsource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         with:
           args: >
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
             -Dsonar.qualitygate.wait=false
       - name: Build reports site
         id: reports

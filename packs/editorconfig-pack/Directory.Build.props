@@ -1,6 +1,6 @@
 <Project>
 
-  <!-- Generalized Style Guide v1.1 — shared build settings (SG-BUILD, SG-DEP).
+  <!-- Generalized Style Guide v1.1 - shared build settings (SG-BUILD, SG-DEP).
        Copy to the repository root. Project files override single values
        where the project guide records an OVERRIDE/BYPASS tag. -->
 

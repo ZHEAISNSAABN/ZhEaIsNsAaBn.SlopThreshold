@@ -1,7 +1,7 @@
 # ZhEaIsNsAaBn.SlopThreshold
 
 SlopThreshold — the threshold slop doesn't cross. The Generalized Style
-Guide (247 rules), its enforcement packs, hooks and tools, and the
+Guide (250 rules), its enforcement packs, hooks and tools, and the
 `stack_code_review` AI review skill. This repository is the single
 source of truth for the guide and **publishes its own documentation**:
 CI builds the DocFX site in `docs/` and deploys it to its own Cloudflare

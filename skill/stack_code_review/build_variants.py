@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assemble the three installable variants of the stack_code_review skill.
 
-One source tree, three distributions — no hand-maintained copies:
+One source tree, three distributions - no hand-maintained copies:
 
   dist/v1-public/  Core only: stack references + generic guide (no SonarQube
                    module, no house library checks). For any .NET/frontend repo.
@@ -9,7 +9,7 @@ One source tree, three distributions — no hand-maintained copies:
   dist/v3-full/    Core + SonarQube module + house libraries module + the
                    full guide with the ZhEaIsNsAaBn package map.
 
-The generic guide is generated from the full guide: §0 (house package map)
+The generic guide is generated from the full guide: \u00a70 (house package map)
 is replaced with generic library rules under the same SG-LIB IDs, and all
 house branding is scrubbed. The build fails if a scrubbed variant still
 contains house identifiers or references a file it does not ship.
@@ -22,7 +22,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 DIST = HERE / "dist"
 
-GENERIC_SECTION_0 = """## 0. Libraries — prefer maintained packages
+GENERIC_SECTION_0 = """## 0. Libraries - prefer maintained packages
 
 - **SG-LIB-01 [REQUIRED]** Before writing infrastructure code, check whether a maintained, health-gate-passing package already covers the need. If one does, use it; do not rewrite it in the project.
 - **SG-LIB-02 [REQUIRED]** Hand-rolling a duplicate of a maintained package's core feature needs a `BYPASS-LIB` tag naming the reason and the alternative. "We might need it different later" is not a reason.
@@ -48,14 +48,14 @@ SCRUB = [
     ("ZhEaIsNsAaBn.PrintPDF", "Contoso.PrintPdf"),
     ("candidate for ZhEaIsNsAaBn.<Area>", "library candidate"),
     ("duplicates an Available library", "duplicates a maintained library"),
-    ("Check the library map before judging infrastructure code: a covering Available package must be used", "Check §0 before judging infrastructure code: a covering maintained package must be used"),
+    ("Check the library map before judging infrastructure code: a covering Available package must be used", "Check \u00a70 before judging infrastructure code: a covering maintained package must be used"),
     ("ZhEaIsNsAaBn", "the project"),
     ("zheaisnsaabn", "the project"),
 ]
 
 
 def generic_guide(full: str) -> str:
-    start = full.index("## 0. Libraries — must use")
+    start = full.index("## 0. Libraries \u2014 must use")
     end = full.index("## 1. Naming")
     out = full[:start] + GENERIC_SECTION_0 + "\n" + full[end:]
     for old, new in SCRUB:
@@ -76,7 +76,7 @@ VARIANTS = {
     },
     "v2-sonar": {
         "name": "stack_code_review_sonar",
-        "description": "Review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code with a tiered style guide, a third-party health gate, and SonarQube awareness: gate reading, repeat mining into local enforcement, and severity-drift checks — without re-reporting what Sonar already owns.",
+        "description": "Review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code with a tiered style guide, a third-party health gate, and SonarQube awareness: gate reading, repeat mining into local enforcement, and severity-drift checks - without re-reporting what Sonar already owns.",
         "modules": ["sonar.md"],
         "guide": "generic",
     },

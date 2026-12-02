@@ -5,6 +5,6 @@ ZhEaIsNsAaBn name on PyPI points at the real toolset. Currently:
 slopthreshold (the `zh` CLI and enforcement packs).
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 PACKAGES = ["slopthreshold"]

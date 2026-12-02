@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "slopthreshold"
 dynamic = ["version"]
-description = "SlopThreshold — the threshold slop doesn't cross. zh CLI: style-guide tag validation, package health gate, Sonar drift and metrics for the ZhEaIsNsAaBn house rules."
+description = "SlopThreshold - the threshold slop doesn't cross. zh CLI: style-guide tag validation, package health gate, Sonar drift and metrics for the ZhEaIsNsAaBn house rules."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

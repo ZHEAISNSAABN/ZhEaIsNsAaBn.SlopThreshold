@@ -169,7 +169,7 @@ def strip_ignored(text):
 
 def split_reason(body):
     """Return (before, after) split on an em dash or double hyphen."""
-    for sep in ("—", "--"):
+    for sep in ("\u2014", "--"):
         if sep in body:
             before, _, after = body.partition(sep)
             return before.strip(), after.strip()
@@ -411,7 +411,7 @@ def validate(project_text, rules, packages, today, *,
                 findings.append(("ERROR", idx, f"OVERRIDE {target}: rule is REQUIRED; use BYPASS with approver and review date"))
             replacement, reason = split_reason(body)
             if not replacement or not reason:
-                findings.append(("ERROR", idx, f"OVERRIDE {target}: needs '<replacement> — <reason>'"))
+                findings.append(("ERROR", idx, f"OVERRIDE {target}: needs '<replacement> - <reason>'"))
         elif kind == "BYPASS":
             if target not in rules:
                 findings.append(("ERROR", idx, f"BYPASS {target}: unknown rule ID"))
@@ -451,7 +451,7 @@ def validate(project_text, rules, packages, today, *,
                 findings.append(("ERROR", idx, f"BYPASS-LIB {target}: missing 'alternative: <what replaces it>'"))
             else:
                 reason_part, _, alt_part = body.lower().partition("alternative:")
-                reason = reason_part.strip().rstrip("—-").strip()
+                reason = reason_part.strip().rstrip("\u2014-").strip()
                 if not reason:
                     findings.append(("ERROR", idx, f"BYPASS-LIB {target}: missing reason"))
                 if not alt_part.strip():
@@ -519,7 +519,7 @@ def main(argv=None):
         for level, line_no, message in findings:
             print(f"{level} line {line_no}: {message}")
         print(f"{len(errors)} error(s), {len(warnings)} warning(s), "
-              f"{len([f for f in findings if f[0] == 'INFO'])} info — "
+              f"{len([f for f in findings if f[0] == 'INFO'])} info - "
               f"checked against {len(rules)} rules, {len(packages)} packages")
     if errors or (args.strict and warnings):
         return 1

@@ -75,7 +75,7 @@ jobs:
               bom = json.load(f)
           assert bom.get("bomFormat") == "CycloneDX", "bomFormat is not CycloneDX"
           components = bom.get("components") or []
-          assert components, "SBOM has zero components — refusing to ship an empty SBOM"
+          assert components, "SBOM has zero components - refusing to ship an empty SBOM"
           print(f"specVersion={bom.get('specVersion')} components={len(components)}")
           PY
       - name: Name SBOM with version
@@ -111,6 +111,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           SBOM_FILE: ${{ needs.sbom.outputs.sbom-file }}
-        # gh is preinstalled on GitHub-hosted runners — no third-party
+        # gh is preinstalled on GitHub-hosted runners - no third-party
         # release action needed. --clobber makes re-runs idempotent.
         run: gh release upload "$RELEASE_TAG" "sbom/$SBOM_FILE" --clobber

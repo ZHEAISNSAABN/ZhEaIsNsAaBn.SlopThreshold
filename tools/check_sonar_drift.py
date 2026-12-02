@@ -773,13 +773,13 @@ def _fmt_rule_line(entry: dict) -> str:
         params = " params=" + ",".join(f"{p.get('key')}={p.get('value')}" for p in entry["params"])
     return (
         f"  {entry['id']:<8} {entry.get('sonar_severity', ''):<9} "
-        f"{entry.get('type', ''):<14} {entry.get('key', '')} — {entry.get('name', '')}{params}"
+        f"{entry.get('type', ''):<14} {entry.get('key', '')} - {entry.get('name', '')}{params}"
     )
 
 
 def render_text(report: dict, summary_only: bool = False) -> str:
     lines: list[str] = []
-    lines.append("Sonar drift check — quality profile vs editorconfig pack")
+    lines.append("Sonar drift check - quality profile vs editorconfig pack")
     lines.append(f"Generated: {report['generated_at']}")
     lines.append(f"Sonar: {report['sonar_url']}  Language: {report['language']}")
     lines.append(f"Editorconfig: {report['editorconfig']}")
@@ -838,7 +838,7 @@ def render_text(report: dict, summary_only: bool = False) -> str:
                 material = "material" if e["material"] else "non-material (same build-gate class)"
                 lines.append(
                     f"  {e['id']:<8} sonar={e['sonar_severity']:<9} expected={e['expected_local']:<11} "
-                    f"actual={e['actual_local']:<11} {e['direction']:<16} {material} — {e['name']}"
+                    f"actual={e['actual_local']:<11} {e['direction']:<16} {material} - {e['name']}"
                 )
         if prof["server_only_active"]:
             lines.append(
