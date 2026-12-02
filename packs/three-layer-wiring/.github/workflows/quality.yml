@@ -129,3 +129,36 @@ jobs:
           name: codeql-sarif
           path: artifacts/codeql/*.sarif
           if-no-files-found: ignore
+
+  # The agreed PR feedback loop: one gate summary comment per PR, updated
+  # in place on every push. Same-repo PRs only (fork tokens are read-only).
+  pr-comment:
+    name: PR gate comment
+    needs: [backend, frontend, security]
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+      SONAR_BRANCH: ${{ github.base_ref }}
+      SONAR_PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the reports manifest and post the gate comment
+        shell: bash
+        run: |
+          python3 tools/build_reports_site.py
+          python3 tools/pr_comment.py \
+            --repo "${{ github.repository }}" \
+            --pr "${{ github.event.pull_request.number }}"
