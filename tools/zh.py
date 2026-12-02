@@ -4,6 +4,7 @@
 Granular commands (one concern each; CI runs these in parallel jobs):
   zh tags        validate style-guide OVERRIDE/BYPASS tags
   zh chars       human-characters check (SG-FMT-13/14/15)
+  zh ci          CI config check (SG-SEC-15: no inline keys/hosts/tokens)
   zh health      grade package pins against the SG-DEP health gate
   zh drift       Sonar profile vs editorconfig severity drift
   zh metrics     Sonar repeat-mining report
@@ -237,6 +238,7 @@ def check_msg(args):
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
+    "ci": lambda a: check_script("ci", ["check_ci_config.py", "ci-config-check/check_ci_config.py"]),
     "health": check_health,
     "drift": lambda a: check_script("drift", ["check_sonar_drift.py", "sonar-drift-check/check_sonar_drift.py"]),
     "metrics": lambda a: check_script("metrics", ["mine_sonar_metrics.py", "sonar_metrics.py", "metrics-loop/mine_sonar_metrics.py"]),
@@ -249,9 +251,9 @@ GRANULAR = {
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "health", "format", "lint", "secrets", "drift"],
-    "pr": ["tags", "chars", "health", "format", "lint", "secrets", "drift", "build", "test"],
-    "release": ["tags", "chars", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
+    "check": ["tags", "chars", "ci", "health", "format", "lint", "secrets", "drift"],
+    "pr": ["tags", "chars", "ci", "health", "format", "lint", "secrets", "drift", "build", "test"],
+    "release": ["tags", "chars", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
 }
 
 
@@ -304,6 +306,7 @@ def adopt(args):
         ("validate_guide_tags.py", ["bypass-tag-validator/validate_guide_tags.py", "tools/validate_guide_tags.py", "../tools/validate_guide_tags.py"]),
         ("check_package_health.py", ["health-gate-checker/check_package_health.py", "tools/check_package_health.py", "../tools/check_package_health.py"]),
         ("check_characters.py", ["human-characters/check_characters.py", "tools/check_characters.py", "../tools/check_characters.py"]),
+        ("check_ci_config.py", ["ci-config-check/check_ci_config.py", "tools/check_ci_config.py", "../tools/check_ci_config.py"]),
         ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
     ]
     for name, candidates in tool_sources:

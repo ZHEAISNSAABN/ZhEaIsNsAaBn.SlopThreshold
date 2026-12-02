@@ -82,6 +82,8 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: CI config check (SG-SEC-15)
+        run: python3 tools/check_ci_config.py .
       - name: Stage downloadable files into the site
         shell: bash
         run: |
