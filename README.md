@@ -4,7 +4,7 @@
 [![Style guide](https://hassanragai.dev/BuildReports/slopthreshold/badges/rules.svg)](https://hassanragai.dev/Documentations/SlopThreshold/)
 [![Version](https://hassanragai.dev/BuildReports/slopthreshold/badges/version.svg)](https://pypi.org/project/slopthreshold/)
 [![Package health](https://hassanragai.dev/BuildReports/slopthreshold/badges/health.svg)](https://hassanragai.dev/BuildReports/slopthreshold/health/)
-[![SonarQube](https://hassanragai.dev/BuildReports/slopthreshold/badges/sonar.svg)](https://sonar.hassanragai.dev/dashboard?id=ZHEAISNSAABN_ZhEaIsNsAaBn.SlopThreshold_760b21a8-586b-4ab6-ad71-ef03efbb0272)
+[![Coverage](https://hassanragai.dev/BuildReports/slopthreshold/badges/coverage.svg)](https://hassanragai.dev/BuildReports/slopthreshold/coverage/) [![SonarQube](https://hassanragai.dev/BuildReports/slopthreshold/badges/sonar.svg)](https://sonar.hassanragai.dev/dashboard?id=ZHEAISNSAABN_ZhEaIsNsAaBn.SlopThreshold_760b21a8-586b-4ab6-ad71-ef03efbb0272)
 
 
 SlopThreshold — the threshold slop doesn't cross. The Generalized Style

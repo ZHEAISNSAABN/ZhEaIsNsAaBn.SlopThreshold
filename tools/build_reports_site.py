@@ -25,17 +25,29 @@ def run(cmd, cwd=ROOT):
 def page(title, body):
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)} - SlopThreshold BuildReports</title>
-<style>body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:56rem;padding:0 1rem;background:#0d0f14;color:#e8e6e3}}
-a{{color:#f0a35e}} pre{{background:#161a22;padding:1rem;overflow:auto;border-radius:.5rem;white-space:pre-wrap}}
-.pass{{color:#7ee2a0}} .fail{{color:#ff8a8a}} .skip{{color:#9aa3b2}}</style></head>
-<body><p><a href="../">SlopThreshold BuildReports</a></p><h1>{html.escape(title)}</h1>{body}</body></html>
+<link rel="stylesheet" href="https://hassanragai.dev/uikit/themes/sunset.css">
+<style>
+body{{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:var(--zh-bg);color:var(--zh-text)}}
+.navbar{{background:var(--zh-gradient);color:var(--zh-on-accent);padding:.7rem 1rem;font-weight:700}}
+.navbar a{{color:var(--zh-on-accent);text-decoration:none}}
+.wrap{{max-width:64rem;margin:0 auto;padding:1.2rem 1rem 3rem}}
+.card{{background:var(--zh-surface);border:1px solid var(--zh-line);border-radius:.8rem;padding:1rem 1.2rem;margin:.7rem 0;box-shadow:var(--zh-shadow)}}
+.card h3{{margin:.1rem 0 .4rem}} .meta{{color:var(--zh-muted);font-size:.9rem}}
+.pill{{display:inline-block;padding:.1rem .6rem;border-radius:999px;font-size:.78rem;font-weight:700}}
+.pill.pass{{background:#2ea44f;color:#fff}} .pill.fail{{background:#cf222e;color:#fff}} .pill.skip{{background:#6e7781;color:#fff}}
+a{{color:var(--zh-rose-soft)}} pre{{background:var(--zh-surface-muted);border:1px solid var(--zh-line);padding:1rem;overflow:auto;border-radius:.6rem;white-space:pre-wrap;font-size:.82rem}}
+.badges img{{margin-right:.4rem;vertical-align:middle}}
+</style></head>
+<body><div class="navbar"><a href="../">ZhEaIsNsAaBn.SlopThreshold</a> &middot; BuildReports</div>
+<div class="wrap"><h1>{html.escape(title)}</h1>{body}</div></body></html>
 """
 
 
 def report_page(title, code, output):
     status = "pass" if code == 0 else "fail"
-    return page(title, f'<p class="{status}">{"PASS" if code == 0 else "FAIL"} (exit {code})</p>'
+    return page(title, f'<p><span class="pill {status}">{"PASS" if code == 0 else "FAIL"} (exit {code})</span></p>'
                        f"<pre>{html.escape(output[-20000:])}</pre>")
 
 
@@ -92,7 +104,7 @@ def main():
     add("health", "Package health gate (own pins)", code, out)
 
     if os.environ.get("SONAR_TOKEN"):
-        code, out = run([sys.executable, "tools/check_sonar_drift.py"])
+        code, out = run([sys.executable, "tools/check_sonar_drift.py", "--editorconfig", "packs/editorconfig-pack/.editorconfig"])
         add("drift", "Sonar profile drift vs pack", code, out)
         code, out = run([sys.executable, "tools/mine_sonar_metrics.py"])
         add("metrics", "Sonar repeat-mining metrics", code, out)
@@ -101,7 +113,7 @@ def main():
                             ("metrics", "Sonar repeat-mining metrics")]:
             (OUT / slug).mkdir(exist_ok=True)
             (OUT / slug / "index.html").write_text(
-                page(title, '<p class="skip">SKIP - SONAR_TOKEN not configured for this run.</p>'))
+                page(title, '<p><span class="pill skip">SKIP</span> SONAR_TOKEN not configured for this run.</p>'))
             reports.append((slug, title, 0))
 
     code, out = run([sys.executable, "tools/check_characters.py", "."])
@@ -111,14 +123,31 @@ def main():
     add("ci-config", "CI config (SG-SEC-15, SG-CI-01..05)", code, out)
 
     version = (ROOT / "VERSION").read_text().strip()
-    rows = "\n".join(
-        f'<li><a href="{slug}/">{html.escape(title)}</a> - '
-        f'<span class="{"pass" if code == 0 else "fail"}">{"PASS" if code == 0 else "FAIL"}</span></li>'
-        for slug, title, code in reports)
+    cards = ""
+    for slug, title, code in reports:
+        status = "pass" if code == 0 else "fail"
+        cards += (f'<div class="card"><h3><a href="{slug}/">{html.escape(title)}</a> '
+                  f'<span class="pill {status}">{status.upper()}</span></h3></div>\n')
+    import json as _json
+    cov_file = ROOT / "artifacts" / "coverage-summary.json"
+    if cov_file.exists():
+        cov = _json.loads(cov_file.read_text())
+        pct = cov.get("totals", {}).get("percent_covered", 0)
+        cards += (f'<div class="card"><h3><a href="coverage/">Code coverage</a> '
+                  f'<span class="pill {"pass" if pct >= 80 else "fail"}">{pct:.1f}%</span></h3>'
+                  '<p class="meta">coverage.py over tools/; also fed to SonarQube via sonar.python.coverage.reportPaths.</p></div>\n')
+        write_badge("coverage", "coverage", f"{pct:.0f}%", "pass" if pct >= 80 else "fail")
+    else:
+        write_badge("coverage", "coverage", "not run", "skip")
+    if (ROOT / "artifacts" / "allure-results").exists():
+        cards += ('<div class="card"><h3><a href="allure/">Allure test report</a></h3>'
+                  '<p class="meta">pytest + allure-pytest, generated by the Allure CLI in CI - the same report style as the .NET libraries.</p></div>\n')
+    badge_row = "".join(f'<img alt="{s}" src="badges/{s}.svg">' for s in ["gate", "rules", "version", "health", "sonar", "coverage"])
     (OUT / "index.html").write_text(page(
         "SlopThreshold BuildReports",
-        f"<p>Version {html.escape(version)} - branch {html.escape(os.environ.get('GITHUB_REF_NAME', 'local'))} - "
-        f"commit {html.escape(os.environ.get('GITHUB_SHA', 'local')[:10])}</p><ul>{rows}</ul>"))
+        f'<p class="badges">{badge_row}</p>'
+        f'<p class="meta">Version {html.escape(version)} - branch {html.escape(os.environ.get("GITHUB_REF_NAME", "local"))} - '
+        f'commit {html.escape(os.environ.get("GITHUB_SHA", "local")[:10])}</p>{cards}'))
     failed = [r for r in reports if r[2] != 0]
     write_badge("gate", "SlopThreshold gate", "failing" if failed else "passing",
                 "fail" if failed else "pass")

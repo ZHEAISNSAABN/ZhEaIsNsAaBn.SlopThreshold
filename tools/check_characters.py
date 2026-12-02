@@ -25,7 +25,7 @@ CODE_EXTS = {
     ".scss", ".html", ".xml", ".sh", ".ps1", ".editorconfig", ".toml",
 }
 TEXT_EXTS = CODE_EXTS | {".md", ".txt", ".rst"}
-SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "__pycache__", ".venv"}
+SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "__pycache__", ".venv", "artifacts", "htmlcov"}
 
 INVISIBLE = (
     set(range(0x200B, 0x2010))          # zero-width + directional marks
