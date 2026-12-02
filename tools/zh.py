@@ -83,10 +83,13 @@ def check_health(args):
     if not script:
         return result("health", "skip", "health checker not found")
     targets = []
-    if pathlib.Path("Directory.Packages.props").is_file():
+    staged = staged_files() if args.staged else []
+    if pathlib.Path("Directory.Packages.props").is_file() and (not args.staged or "Directory.Packages.props" in staged):
         targets.append(["--props", "Directory.Packages.props"])
-    if pathlib.Path("package.json").is_file():
+    if pathlib.Path("package.json").is_file() and (not args.staged or "package.json" in staged):
         targets.append(["--npm", "package.json"])
+    if args.staged and not targets:
+        return result("health", "skip", "pins unchanged")
     if not targets:
         return result("health", "skip", "no Directory.Packages.props or package.json")
     worst = "pass"
@@ -171,6 +174,8 @@ def check_build(args):
         code, _ = run(["dotnet", "build"])
         return result("build", "pass" if code == 0 else "fail", "dotnet build")
     if pathlib.Path("package.json").is_file():
+        if not pathlib.Path("node_modules").is_dir():
+            return result("build", "skip", "run npm ci first")
         code, _ = run(["npm", "run", "typecheck"])
         return result("build", "pass" if code == 0 else "fail", "npm typecheck")
     return result("build", "skip", "nothing to build")
@@ -183,6 +188,36 @@ def check_test(args):
     return result("test", "skip", "no test runner detected")
 
 
+def check_msg(args):
+    """SG-GIT-02: Conventional Commits. Malformed = fail; style nits = detail."""
+    import re as _re
+    path = args.msg_file
+    if not path or not pathlib.Path(path).is_file():
+        return result("msg", "skip", "no commit message file")
+    lines = [ln for ln in pathlib.Path(path).read_text(encoding="utf-8", errors="ignore").splitlines() if not ln.startswith("#")]
+    subject = lines[0].strip() if lines else ""
+    if subject.startswith(("Merge ", "Revert ", "fixup!", "squash!")):
+        return result("msg", "pass", "merge/revert/fixup subject exempt")
+    problems = []
+    m = _re.match(r"^(feat|fix|refactor|docs|test|chore|perf|build|ci|style|revert)(\([a-z0-9._/-]+\))?(!)?: (.+)$", subject)
+    if not m:
+        problems.append("subject must start with a Conventional Commits type (feat:, fix:, refactor:, docs:, test:, chore:)")
+    else:
+        text = m.group(4)
+        if len(subject) > 72:
+            problems.append(f"subject is {len(subject)} chars (max 72)")
+        if text.endswith("."):
+            problems.append("subject ends with a period")
+        if len(text) < 10:
+            problems.append("subject too short to say what changed")
+    long_lines = [ln for ln in lines[1:] if len(ln) > 100]
+    if long_lines:
+        problems.append(f"{len(long_lines)} body line(s) over 100 chars")
+    if problems:
+        return result("msg", "fail", "; ".join(problems))
+    return result("msg", "pass", "conventional subject")
+
+
 GRANULAR = {
     "tags": check_tags,
     "health": check_health,
@@ -193,6 +228,7 @@ GRANULAR = {
     "secrets": check_secrets,
     "build": check_build,
     "test": check_test,
+    "msg": check_msg,
 }
 
 COMPOSITES = {
@@ -259,9 +295,11 @@ def adopt(args):
                 copy(src, tools / name)
                 break
     copy(HERE / "zh.py", tools / "zh.py")
-    hook = source / "three-layer-wiring" / ".githooks" / "pre-commit"
-    if hook.is_file():
-        copy(hook, target / ".githooks" / "pre-commit")
+    hooks_dir = source / "three-layer-wiring" / ".githooks"
+    if hooks_dir.is_dir():
+        for hook in sorted(hooks_dir.iterdir()):
+            if hook.is_file():
+                copy(hook, target / ".githooks" / hook.name)
     print(f"Adopted {kind} pack: {len(copied)} files")
     for c in copied:
         print(f"  {c}")
@@ -289,8 +327,9 @@ def doctor(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
     ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor"])
-    ap.add_argument("kind", nargs="?", choices=["app", "library", "frontend"], default="app", help="adopt kind")
+    ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend) or msg file path")
     ap.add_argument("--guide", help="project guide path (tags)")
+    ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
     ap.add_argument("--staged", action="store_true", help="scope file checks to staged files")
     ap.add_argument("--fix", action="store_true", help="format: apply fixes instead of verifying")
     ap.add_argument("--json", action="store_true", help="structured summary")
@@ -298,7 +337,12 @@ def main(argv=None):
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
     args = ap.parse_args(argv)
 
+    if args.command == "msg":
+        args.msg_file = args.kind
+        return emit([check_msg(args)], args.json)
     if args.command == "adopt":
+        if args.kind not in ("app", "library", "frontend"):
+            args.kind = "app"
         return adopt(args)
     if args.command == "doctor":
         return doctor(args)

@@ -5,6 +5,23 @@ Layer 2 (commit + CI): this folder — deterministic, zero-token checks.
 Layer 3 (PR review): SonarQube gate plus the stack_code_review skill,
 scoped by its Layer discipline section to judgment findings only.
 
+## Hooks by moment
+
+Hooks are thin dispatchers — one small script per git moment, all logic in
+`tools/zh.py` (the same granular/composite split as the commands):
+
+| Hook | Runs | Purpose |
+|---|---|---|
+| `pre-commit` | `zh check --staged` | Fast staged checks: secrets, guide tags, format/lint on staged files, health when pins change |
+| `commit-msg` | `zh msg` | SG-GIT-02 Conventional Commits (`ZH_MSG=warn` to only warn, `off` to skip) |
+| `pre-push` | `zh pr --skip test` | Full check + build before anything leaves the machine (`ZH_PREPUSH_TESTS=1` adds tests) |
+| `post-merge` | advisory | Warns when dependency files changed so restore/`npm ci` is not forgotten |
+
+`ZH_HOOKS=off` skips the blocking hooks for one command. Hooks are a local
+mirror, never the authority: `--no-verify` exists, so CI remains the hard
+gate. Install with `git config core.hooksPath .githooks` (zh adopt does
+the copying).
+
 ## Adopt
 
 1. Copy `.githooks/pre-commit`, `.gitleaks.toml`, `.hadolint.yaml`,
