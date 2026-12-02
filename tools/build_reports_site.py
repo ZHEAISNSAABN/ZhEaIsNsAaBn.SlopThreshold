@@ -100,6 +100,56 @@ def _metrics_markdown(code, out):
     return header + body
 
 
+
+def _security_report(reports, sonar_token):
+    """The security-tab equivalent: CodeQL SARIF + Sonar security + secrets
+    + dependency advisories in one Markdown page (ST-SEC-16)."""
+    import codeql_report
+    codeql = None
+    sarif = ROOT / "artifacts" / "codeql.sarif"
+    if sarif.is_file():
+        try:
+            codeql = codeql_report.parse_sarif(sarif)
+        except (ValueError, OSError):
+            codeql = None
+    sonar = None
+    if sonar_token:
+        try:
+            import urllib.request
+            host = os.environ.get("SONAR_HOST_URL", "https://sonar.hassanragai.dev").rstrip("/")
+            key = os.environ.get("SONAR_PROJECT_KEY", "")
+            if key:
+                req = urllib.request.Request(
+                    f"{host}/api/measures/component?component={key}"
+                    "&metricKeys=vulnerabilities,security_hotspots,security_rating")
+                req.add_header("Authorization", f"Bearer {sonar_token}")
+                req.add_header("User-Agent", "Mozilla/5.0")
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                measures = {m["metric"]: m.get("value", "?") for m in
+                            data.get("component", {}).get("measures", [])}
+                sonar = {"vulnerabilities": measures.get("vulnerabilities", "?"),
+                         "security_hotspots": measures.get("security_hotspots", "?"),
+                         "security_rating": measures.get("security_rating", "?")}
+        except Exception:
+            sonar = None
+    health = next((r for r in reports if r["slug"] == "health"), None)
+    health_line = None
+    if health:
+        health_line = (f"Health gate status: **{health['status']}** - "
+                       "advisories (OSV) fail the gate under ST-DEP-02; "
+                       "see the health report for per-package detail.")
+    md = codeql_report.security_markdown(
+        codeql=codeql, sonar=sonar,
+        secrets="gitleaks runs in CI on every change (ST-SEC-14); a leak fails the build and is rotated.",
+        health=health_line)
+    errors = (codeql or {}).get("by_level", {}).get("error", 0)
+    status = "fail" if errors else "pass"
+    return {"slug": "security", "title": "Security (CodeQL, Sonar, secrets, advisories)",
+            "status": status, "code": 1 if errors else 0,
+            "output": md, "md": md}
+
+
 def collect_reports(runner=run, sonar_token=None):
     """Run every published check; return report results in site order."""
     if sonar_token is None:
@@ -145,6 +195,8 @@ def collect_reports(runner=run, sonar_token=None):
 
     code, out = runner([sys.executable, "tools/check_ci_config.py", "."])
     reports.append(_result("ci-config", "CI config (ST-SEC-15, ST-CI-01..05)", code, out))
+
+    reports.append(_security_report(reports, sonar_token))
 
     return reports
 

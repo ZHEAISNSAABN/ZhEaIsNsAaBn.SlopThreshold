@@ -1,7 +1,7 @@
 # ZhEaIsNsAaBn SlopThreshold
 
 **Status: Beta.** SlopThreshold is in active development; the first stable
-release is v2.0.0. Until then, prerelease builds are on PyPI
+release is v2.1.0. Until then, prerelease builds are on PyPI
 (`pip install --pre slopthreshold`) and these docs track the Dev branch.
 
 **The threshold slop doesn't cross.** SlopThreshold is the house system
