@@ -193,6 +193,7 @@ jobs:
   # version snapshot, and write the registry entries). Caller jobs cannot
   # set timeout-minutes; the reusable workflows set their own.
   publish-reports:
+    timeout-minutes: 15
     name: Publish reports
     needs: build
     if: ${{ !cancelled() && github.event_name != 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != '' }}
@@ -214,6 +215,7 @@ jobs:
       cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
   publish-docs:
+    timeout-minutes: 15
     name: Publish docs
     needs: build
     if: ${{ !cancelled() && github.event_name != 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != '' }}
