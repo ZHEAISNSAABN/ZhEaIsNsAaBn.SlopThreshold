@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     permissions:
       contents: read
     outputs:
@@ -126,15 +126,6 @@ jobs:
       # Sonar-backed drift/metrics reports when SONAR_TOKEN is configured.
       # tools/build_reports_site.py writes the manifest; the shared publisher
       # renders the site (coverage, Allure, static SonarQube summary, badges).
-      - name: SonarQube scan (Python)
-        if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
-        env:
-          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
-        uses: sonarsource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
-        with:
-          args: >
-            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
-            -Dsonar.qualitygate.wait=false
       - name: Test coverage and Allure results
         id: coverage
         run: |
@@ -143,6 +134,16 @@ jobs:
           python3 -m coverage xml -o artifacts/coverage.xml
           python3 -m coverage json -o artifacts/coverage-summary.json
           python3 -m coverage html -d artifacts/reports-input/coverage
+
+      - name: Upload coverage for the Sonar job
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-inputs
+          path: |
+            artifacts/coverage.xml
+            artifacts/junit.xml
+          if-no-files-found: ignore
 
       - name: Build reports manifest
         id: manifest
@@ -235,3 +236,55 @@ jobs:
       runs-on-json: '"ubuntu-latest"'
     secrets:
       cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+  sonar:
+    name: SonarQube scan (home runner)
+    needs: build
+    # The scanner downloads its plugins from the Sonar server; through the
+    # Cloudflare tunnel those downloads reset (RST_STREAM) or crawl, so the
+    # scan runs on the home runner beside the server. Same-repo events only:
+    # a self-hosted runner never executes fork code.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, home]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download coverage from the build job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sonar-inputs
+          path: artifacts
+      - name: Cache Sonar scanner plugins
+        if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.sonar/cache
+          key: sonar-cache-${{ runner.os }}-${{ vars.SONAR_PROJECT_KEY }}
+          restore-keys: sonar-cache-${{ runner.os }}-
+      - name: Set up Java for the Sonar scanner
+        if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: SonarQube scan (Python)
+        if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
+        env:
+          # From the home runner the public name hairpins through the tunnel
+          # and 502s; SONAR_HOST_URL_LAN (repo variable) points straight at
+          # the server on the LAN. Falls back to the public URL when unset.
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL_LAN || vars.SONAR_HOST_URL }}
+        uses: sonarsource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        with:
+          args: >
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+            -Dsonar.qualitygate.wait=false
+            -Dsonar.scanner.skipJreProvisioning=true
