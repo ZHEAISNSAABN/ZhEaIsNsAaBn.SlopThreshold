@@ -5,11 +5,6 @@
 # docs:pkg:slopthreshold:<branch> (+ prod:<version> snapshots from the VERSION file).
 # Served at https://hassanragai.dev/Documentations/SlopThreshold/ by the
 # documentations-proxy Worker. No repo reads another repo; the Sunset template is a copy.
-#
-# Repo settings (owner, one-time):
-# - Variables: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_KV_DOCS_ID
-# - Environment "reports" (deployment branches: Dev, UAT, Prod): secret CLOUDFLARE_API_TOKEN
-# - Default branch: Dev
 name: CI
 
 on:
