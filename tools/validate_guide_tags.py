@@ -56,7 +56,7 @@ def canonical_rule_id(rule_id):
     if rule_id.startswith(LEGACY_PREFIX):
         return CANONICAL_PREFIX + rule_id[len(LEGACY_PREFIX):]
     return rule_id
-PKG_RE = re.compile(r"`(ZhEaIsNsAaBn\.[A-Za-z0-9.]+|@zheaisnsaabn/[a-z0-9-]+)`")
+PKG_RE = re.compile(r"`(ZhEaIsNsAaBn\.[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*|@zheaisnsaabn/[a-z0-9-]+)`")
 TAG_RE = re.compile(r"^\s*[-*]\s+(OVERRIDE|BYPASS-LIB|BYPASS)\s+(\S+):\s*(.*)$")
 # Linear forms: the capture's first character excludes whitespace, so it
 # cannot compete with the leading \s* for the same characters (the old

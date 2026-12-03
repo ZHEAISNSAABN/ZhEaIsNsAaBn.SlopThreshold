@@ -230,7 +230,8 @@ def _grade_nuget_vulns(vulns, pinned, fails, warns):
 
 
 def _licence_is_permissive(licence):
-    parts = [p.strip("() ") for p in re.split(r"\s+(?:AND|OR)\s+", licence)]
+    normalized = " ".join(licence.split())
+    parts = [p.strip("() ") for p in re.split(r" (?:AND|OR) ", normalized)]
     return all(p in PERMISSIVE for p in parts)
 
 
