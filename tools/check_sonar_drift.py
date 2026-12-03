@@ -34,6 +34,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from safe_paths import read_text_under, resolve_under, write_text_under  # noqa: E402
+
 DEFAULT_SONAR_URL = "https://sonar.hassanragai.dev"
 DEFAULT_LANGUAGE = "cs"
 BROWSER_UA = (
@@ -184,7 +187,7 @@ def parse_editorconfig_text(text: str) -> EditorconfigParse:
 
 
 def parse_editorconfig(path: Path) -> EditorconfigParse:
-    return parse_editorconfig_text(path.read_text(encoding="utf-8-sig"))
+    return parse_editorconfig_text(read_text_under(path, Path.cwd(), encoding="utf-8-sig"))
 
 
 # ---------------------------------------------------------------------------
@@ -412,7 +415,7 @@ def load_allowlist(path: Path | None) -> dict[str, str]:
     ``S1234 reason`` / ``S1234 # reason``. Returns id -> reason."""
     if path is None:
         return {}
-    text = path.read_text(encoding="utf-8-sig").strip()
+    text = read_text_under(path, Path.cwd(), encoding="utf-8-sig").strip()
     if not text:
         return {}
     if text.startswith("{"):
@@ -963,9 +966,9 @@ def main(argv: list[str] | None = None, client=None) -> int:
 
     text = render_text(report, summary_only=args.summary_only)
     if args.output_text:
-        Path(args.output_text).write_text(text, encoding="utf-8")
+        write_text_under(args.output_text, Path.cwd(), text)
     if args.output_json:
-        Path(args.output_json).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        write_text_under(args.output_json, Path.cwd(), json.dumps(report, indent=2) + "\n")
     if args.json:
         print(json.dumps(report, indent=2))
     else:

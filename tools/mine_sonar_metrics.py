@@ -33,6 +33,9 @@ import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from safe_paths import read_text_under, resolve_under  # noqa: E402
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 BASE_URL = "https://sonar.hassanragai.dev"
@@ -876,7 +879,7 @@ def fetch_server_status() -> Dict[str, str]:
 
 def run(args: argparse.Namespace) -> int:
     script_dir = Path(__file__).resolve().parent
-    out_dir = Path(args.out_dir) if args.out_dir else script_dir
+    out_dir = resolve_under(args.out_dir, Path.cwd()) if args.out_dir else script_dir
     snapshot_dir = out_dir / "snapshots"
     report_dir = out_dir / "reports"
     snapshot_dir.mkdir(parents=True, exist_ok=True)
@@ -892,7 +895,7 @@ def run(args: argparse.Namespace) -> int:
     severities: Dict[str, str] = {}
     if editorconfig_path.is_file():
         severities = parse_editorconfig_severities(
-            editorconfig_path.read_text(encoding="utf-8")
+            read_text_under(editorconfig_path, Path.cwd())
         )
     else:
         print(f"warning: editorconfig not found at {editorconfig_path}", file=sys.stderr)
@@ -903,7 +906,7 @@ def run(args: argparse.Namespace) -> int:
     server: Dict[str, str] = {"base_url": BASE_URL, "version": "", "status": ""}
 
     if args.offline_raw:
-        raw = json.loads(Path(args.offline_raw).read_text(encoding="utf-8"))
+        raw = json.loads(read_text_under(args.offline_raw, Path.cwd()))
         per_project = raw["per_project"]
         rule_metadata = raw.get("rule_metadata", {})
         server = raw.get("server", server)

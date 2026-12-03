@@ -212,9 +212,17 @@ def check_msg(args):
     """ST-GIT-02: Conventional Commits. Malformed = fail; style nits = detail."""
     import re as _re
     path = args.msg_file
-    if not path or not pathlib.Path(path).is_file():
+    if not path:
         return result("msg", "skip", "no commit message file")
-    lines = [ln for ln in pathlib.Path(path).read_text(encoding="utf-8", errors="ignore").splitlines() if not ln.startswith("#")]
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from safe_paths import resolve_under
+    try:
+        msg_path = resolve_under(path, pathlib.Path.cwd())
+    except ValueError:
+        return result("msg", "fail", "commit message file escapes the repository")
+    if not msg_path.is_file():
+        return result("msg", "skip", "no commit message file")
+    lines = [ln for ln in msg_path.read_text(encoding="utf-8", errors="ignore").splitlines() if not ln.startswith("#")]
     subject = lines[0].strip() if lines else ""
     if subject.startswith(("Merge ", "Revert ", "fixup!", "squash!")):
         return result("msg", "pass", "merge/revert/fixup subject exempt")

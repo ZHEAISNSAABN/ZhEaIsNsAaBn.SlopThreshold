@@ -30,6 +30,9 @@ import os
 import pathlib
 import re
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from safe_paths import read_text_under, resolve_under, write_text_under  # noqa: E402
 import urllib.request
 
 PERMISSIVE = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD"}
@@ -290,7 +293,7 @@ def parse_props(text):
 
 
 def write_evidence(props_path, results, today):
-    text = pathlib.Path(props_path).read_text(encoding="utf-8")
+    text = read_text_under(props_path, pathlib.Path.cwd())
     for package_id, version, verdict, facts in results:
         comment = (f"<!-- checked {today.isoformat()} | last release {facts.get('last_release', '?')} "
                    f"| last commit {facts.get('last_commit', '?')} | licence {facts.get('licence', '?')} "
@@ -301,12 +304,12 @@ def write_evidence(props_path, results, today):
         text, n = pattern.subn(lambda m, comment=comment: f"{m.group('indent')}{comment}\n{m.group('indent')}{m.group('tag')}", text, count=1)
         if n == 0:
             print(f"WARN: could not place evidence comment for {package_id}", file=sys.stderr)
-    pathlib.Path(props_path).write_text(text, encoding="utf-8")
+    write_text_under(props_path, pathlib.Path.cwd(), text)
 
 
 def load_exemptions(props_path):
     base = pathlib.Path(props_path).expanduser().parent if props_path else pathlib.Path.cwd()
-    candidate = base / "health-gate.json"
+    candidate = resolve_under(base / "health-gate.json", base)
     if candidate.is_file():
         return json.loads(candidate.read_text(encoding="utf-8")).get("exemptions", {})
     return {}
