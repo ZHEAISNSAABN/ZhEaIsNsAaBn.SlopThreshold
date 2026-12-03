@@ -206,10 +206,14 @@ def verify_pins(files):
                 same_org = _os.environ.get("GITHUB_REPOSITORY_OWNER", "").lower() == owner.lower()
                 if exc.code == 404 and same_org and not explicit_token:
                     findings.append((str(path), lineno, f"WARN pinned action {ref} is in a private same-organization repository and cannot be verified from here (ST-CI-01); set GH_TOKEN to verify it fully"))
-                else:
+                elif exc.code == 404:
                     findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)"))
-            except Exception:
-                findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)"))
+                else:
+                    # 403/429/5xx: the API could not answer (rate limit or
+                    # outage) - not evidence the pin is wrong. Warn only.
+                    findings.append((str(path), lineno, f"WARN could not verify pinned action {ref}: GitHub API returned HTTP {exc.code} (ST-CI-01); set GH_TOKEN to raise the rate limit"))
+            except Exception as exc:
+                findings.append((str(path), lineno, f"WARN could not verify pinned action {ref}: {type(exc).__name__} (ST-CI-01); network or API unavailable"))
     return findings
 
 def main(argv=None):
