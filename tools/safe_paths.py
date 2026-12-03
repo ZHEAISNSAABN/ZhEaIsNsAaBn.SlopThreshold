@@ -3,7 +3,7 @@
 Every CLI-supplied path that reaches a file read/write goes through
 resolve_under(): the path is fully resolved (symlinks included) and
 must stay inside an allowed root, otherwise ValueError. This is the
-single sanitizer for the S8707/S2083 taint class — tools call it at
+single sanitizer for the S8707/S2083 taint class - tools call it at
 the sink instead of open()-ing raw argument strings.
 """
 import pathlib
