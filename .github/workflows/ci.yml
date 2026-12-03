@@ -45,8 +45,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Dependency review needs the repo Dependency Graph feature; it
+      # activates when the owner enables it and sets the variable.
       - name: Dependency review (ST-CI-10)
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && vars.DEPENDENCY_REVIEW_ENABLED == 'true'
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high

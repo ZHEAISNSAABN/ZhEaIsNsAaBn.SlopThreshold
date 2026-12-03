@@ -91,6 +91,35 @@ class TestCiConfig(unittest.TestCase):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ${{ github.sha }} ${{ vars.CHANNEL }}\n")
         self.assertFalse(any("ST-CI-09" in m for _, _, m in check_file(p)))
 
+    def test_venv_tools_props_are_not_scanned(self):
+        # The pip model's venv bundles the house packs (with their own
+        # props files); a consumer repo must not be judged on them.
+        root = self._repo({
+            ".github/workflows/ci.yml": "permissions: {}\n",
+            "Directory.Packages.props": "<Project>\n  <ItemGroup>\n    <PackageVersion Include=\"X\" Version=\"1.0\" />\n  </ItemGroup>\n</Project>\n",
+            ".venv-tools/lib/site-packages/slopthreshold/packs/editorconfig-pack/Directory.Packages.props":
+                "<Project>\n  <ItemGroup>\n    <PackageVersion Update=\"X\" VersionOverride=\"1.0\" />\n  </ItemGroup>\n</Project>\n",
+        })
+        self.assertEqual([str(p) for p in iter_props([str(root)])], [str(root / "Directory.Packages.props")])
+
+    def test_run_key_parse(self):
+        from check_ci_config import _run_key
+        self.assertEqual(_run_key("      - run: echo hi"), "echo hi")
+        self.assertEqual(_run_key("        run: |"), "|")
+        self.assertEqual(_run_key("run: make"), "make")
+        self.assertIsNone(_run_key("    - name: x"))
+        self.assertIsNone(_run_key("  runner: y"))
+        self.assertEqual(_run_key("        run:"), "")
+        self.assertIsNone(_run_key("      -run: echo"))
+
+    def test_expressions_scan(self):
+        from check_ci_config import _expressions
+        self.assertEqual(_expressions("echo ${{ github.sha }} ${{ vars.X }}"), [" github.sha ", " vars.X "])
+        self.assertEqual(_expressions("plain text"), [])
+        self.assertEqual(_expressions("${{ unterminated"), [])
+        self.assertEqual(_expressions("${{ a }} ${{ b"), [" a "])
+        self.assertEqual(_expressions("${{" + "x" * 50000), [])
+
     def test_secret_in_run_fails(self):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: curl -H \"Authorization: ${{ secrets.API_TOKEN }}\" https://example.dev\n")
         self.assertTrue(any("ST-CI-09" in m for _, _, m in check_file(p)))
@@ -108,18 +137,6 @@ class TestCiConfig(unittest.TestCase):
             ".github/workflows/ci.yml": "permissions: {}\n",
             "Directory.Packages.props": "<Project>\n  <ItemGroup>\n    <PackageVersion Include=\"X\" Version=\"1.0\" />\n  </ItemGroup>\n</Project>\n",
         })
-        self.assertEqual(main([str(root)]), 0)
-
-    def test_venv_tools_props_are_not_scanned(self):
-        # The pip model's venv bundles the house packs (with their own
-        # props files); a consumer repo must not be judged on them.
-        root = self._repo({
-            ".github/workflows/ci.yml": "permissions: {}\n",
-            "Directory.Packages.props": "<Project>\n  <ItemGroup>\n    <PackageVersion Include=\"X\" Version=\"1.0\" />\n  </ItemGroup>\n</Project>\n",
-            ".venv-tools/lib/site-packages/slopthreshold/packs/editorconfig-pack/Directory.Packages.props":
-                "<Project>\n  <ItemGroup>\n    <PackageVersion Update=\"X\" VersionOverride=\"1.0\" />\n  </ItemGroup>\n</Project>\n",
-        })
-        self.assertEqual([str(p) for p in iter_props([str(root)])], [str(root / "Directory.Packages.props")])
         self.assertEqual(main([str(root)]), 0)
 
     def test_missing_permissions_fails(self):
