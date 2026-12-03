@@ -160,6 +160,33 @@ def check_health(args):
     return result("health", worst, "; ".join(details))
 
 
+def _zizmor_result():
+    """ST-CI-12: workflow security lint via zizmor when installed."""
+    if not shutil.which("zizmor"):
+        return None
+    targets = [d for d in (".github/workflows", ".github/actions") if pathlib.Path(d).is_dir()]
+    if not targets:
+        return None
+    code, out = run(["zizmor", "--offline", "--format", "plain", *targets])
+    if code != 0 and out:
+        print(out)
+    return ("zizmor", code)
+
+
+def check_ci(args):
+    """ST-CI-01..05/08/09 + ST-DEP-06 checker, plus zizmor (ST-CI-12)."""
+    base = check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT])
+    zizmor = _zizmor_result()
+    if zizmor is None:
+        detail = base["detail"]
+        if base["status"] == "pass":
+            detail = (detail + "; zizmor not installed (CI enforces)").strip("; ")
+        return result("ci", base["status"], detail)
+    if zizmor[1] != 0:
+        return result("ci", "fail", "zizmor findings (see above)")
+    return result("ci", base["status"], (base["detail"] + "; zizmor clean").strip("; "))
+
+
 def check_script(name, candidates, extra=None):
     script = find_tool(*candidates)
     if not script:
@@ -469,7 +496,7 @@ def cmd_pdf():
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
-    "ci": lambda a: check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT]),
+    "ci": check_ci,
     "health": check_health,
     "drift": lambda a: check_script("drift", ["check_sonar_drift.py", "sonar-drift-check/check_sonar_drift.py"], extra=list(ZH_CONFIG.get("drift_args", []))),
     "metrics": lambda a: check_script("metrics", ["mine_sonar_metrics.py", "sonar_metrics.py", "metrics-loop/mine_sonar_metrics.py"]),

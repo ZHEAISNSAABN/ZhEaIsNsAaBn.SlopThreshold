@@ -232,6 +232,39 @@ class FormatLintSecretsTests(ZhTestCase):
              mock.patch.object(zh, "_lint_ruff", return_value=("ruff", 0)):
             self.assertEqual(zh.check_lint(args())["status"], "pass")
 
+    def test_zizmor_result_paths(self):
+        with mock.patch.object(zh.shutil, "which", return_value=None):
+            self.assertIsNone(zh._zizmor_result())
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/zizmor"):
+            self.assertIsNone(zh._zizmor_result())  # no workflows dir
+        self.write(".github/workflows/ci.yml")
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/zizmor"), \
+             mock.patch.object(zh, "run", return_value=(0, "")) as run_mock:
+            self.assertEqual(zh._zizmor_result(), ("zizmor", 0))
+            self.assertEqual(run_mock.call_args[0][0][:3], ["zizmor", "--offline", "--format"])
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/zizmor"), \
+             mock.patch.object(zh, "run", return_value=(1, "error[template-injection]")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(zh._zizmor_result(), ("zizmor", 1))
+
+    def test_check_ci_combines_checker_and_zizmor(self):
+        with mock.patch.object(zh, "check_script", return_value={"check": "ci", "status": "pass", "detail": "checked 3 CI file(s), 0 error(s), 0 warning(s)"}), \
+             mock.patch.object(zh, "_zizmor_result", return_value=None):
+            out = zh.check_ci(args())
+            self.assertEqual(out["status"], "pass")
+            self.assertIn("zizmor not installed", out["detail"])
+        with mock.patch.object(zh, "check_script", return_value={"check": "ci", "status": "pass", "detail": "ok"}), \
+             mock.patch.object(zh, "_zizmor_result", return_value=("zizmor", 0)):
+            out = zh.check_ci(args())
+            self.assertEqual(out["status"], "pass")
+            self.assertIn("zizmor clean", out["detail"])
+        with mock.patch.object(zh, "check_script", return_value={"check": "ci", "status": "pass", "detail": "ok"}), \
+             mock.patch.object(zh, "_zizmor_result", return_value=("zizmor", 1)):
+            self.assertEqual(zh.check_ci(args())["status"], "fail")
+        with mock.patch.object(zh, "check_script", return_value={"check": "ci", "status": "fail", "detail": "1 error"}), \
+             mock.patch.object(zh, "_zizmor_result", return_value=("zizmor", 0)):
+            self.assertEqual(zh.check_ci(args())["status"], "fail")
+
     def test_check_secrets(self):
         with mock.patch.object(zh.shutil, "which", return_value=None):
             self.assertEqual(zh.check_secrets(args())["status"], "skip")

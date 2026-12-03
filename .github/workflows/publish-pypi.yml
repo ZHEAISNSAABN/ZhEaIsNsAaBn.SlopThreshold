@@ -28,17 +28,26 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Compute version (Dev = .devN, UAT = rcN, release = stable)
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           base=$(cat VERSION)
-          case "${{ github.ref_name }}" in
-            Dev) echo "SLOPTHRESHOLD_VERSION=${base}.dev${{ github.run_number }}" >> "$GITHUB_ENV" ;;
-            UAT) echo "SLOPTHRESHOLD_VERSION=${base}rc${{ github.run_number }}" >> "$GITHUB_ENV" ;;
+          case "$REF_NAME" in
+            Dev) echo "SLOPTHRESHOLD_VERSION=${base}.dev${RUN_NUMBER}" >> "$GITHUB_ENV" ;;
+            UAT) echo "SLOPTHRESHOLD_VERSION=${base}rc${RUN_NUMBER}" >> "$GITHUB_ENV" ;;
             *)   echo "SLOPTHRESHOLD_VERSION=${base}" >> "$GITHUB_ENV" ;;
           esac
       - name: Assemble packages from repo files
@@ -50,6 +59,13 @@ jobs:
           python -m pip install --upgrade build
           python -m build pypi
           python -m build pypi-prefix
+      - name: Attest build provenance (ST-CI-11)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            pypi/dist/*
+            pypi-prefix/dist/*
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
