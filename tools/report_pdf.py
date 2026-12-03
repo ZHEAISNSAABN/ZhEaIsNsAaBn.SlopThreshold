@@ -8,6 +8,8 @@ never needs it.
 import json
 import pathlib
 
+from safe_paths import read_text_under, resolve_under
+
 
 def render_pdf(manifest, security_md, out_path):
     try:
@@ -71,11 +73,13 @@ def main(argv=None):
     parser.add_argument("--security-md", default=None)
     parser.add_argument("--out", default="artifacts/build-report.pdf")
     args = parser.parse_args(argv)
-    manifest = json.loads(pathlib.Path(args.manifest).read_text(encoding="utf-8"))
+    manifest = json.loads(read_text_under(args.manifest, pathlib.Path.cwd()))
     security_md = ""
-    if args.security_md and pathlib.Path(args.security_md).is_file():
-        security_md = pathlib.Path(args.security_md).read_text(encoding="utf-8")
-    out = pathlib.Path(args.out)
+    if args.security_md:
+        security_path = resolve_under(args.security_md, pathlib.Path.cwd())
+        if security_path.is_file():
+            security_md = security_path.read_text(encoding="utf-8")
+    out = resolve_under(args.out, pathlib.Path.cwd())
     out.parent.mkdir(parents=True, exist_ok=True)
     render_pdf(manifest, security_md, out)
     print(f"PDF written: {out}")

@@ -284,12 +284,18 @@ class TestSnapshotDiscovery(unittest.TestCase):
 
 class TestOfflineRun(unittest.TestCase):
     def test_offline_raw_end_to_end_writes_snapshot_and_report(self):
+        import os
+
         with tempfile.TemporaryDirectory() as tmp:
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(tmp)
+            (Path(tmp) / "raw_counts.json").write_text(
+                (FIXTURES / "raw_counts.json").read_text(encoding="utf-8"), encoding="utf-8")
             rc = m.main(
                 [
                     "--date", "2026-12-02",
                     "--out-dir", tmp,
-                    "--offline-raw", str(FIXTURES / "raw_counts.json"),
+                    "--offline-raw", str(Path(tmp) / "raw_counts.json"),
                 ]
             )
             self.assertEqual(rc, 0)
