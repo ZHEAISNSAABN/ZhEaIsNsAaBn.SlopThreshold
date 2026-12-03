@@ -138,27 +138,27 @@ class TestCiConfig(unittest.TestCase):
     def test_verify_pins_private_same_org_404_warns(self):
         p = self._file(f"permissions: {{}}\nsteps:\n  - uses: {SUBPATH_REF}\n")
         env = {"GITHUB_REPOSITORY_OWNER": "ZHEAISNSAABN"}
-        with mock.patch.dict("os.environ", env, clear=False):
-            with mock.patch("urllib.request.urlopen", side_effect=self._http_404()):
-                findings = verify_pins([p])
+        with (mock.patch.dict("os.environ", env, clear=False),
+              mock.patch("urllib.request.urlopen", side_effect=self._http_404())):
+            findings = verify_pins([p])
         self.assertTrue(any(m.startswith("WARN") and SUBPATH_REF in m for _, _, m in findings))
         self.assertFalse(any(m.startswith("ERROR") for _, _, m in findings))
 
     def test_verify_pins_private_same_org_404_with_gh_token_fails(self):
         p = self._file(f"permissions: {{}}\nsteps:\n  - uses: {SUBPATH_REF}\n")
         env = {"GITHUB_REPOSITORY_OWNER": "ZHEAISNSAABN", "GH_TOKEN": "test-token"}
-        with mock.patch.dict("os.environ", env, clear=False):
-            with mock.patch("urllib.request.urlopen", side_effect=self._http_404()):
-                findings = verify_pins([p])
+        with (mock.patch.dict("os.environ", env, clear=False),
+              mock.patch("urllib.request.urlopen", side_effect=self._http_404())):
+            findings = verify_pins([p])
         self.assertTrue(any(m.startswith("ERROR") and SUBPATH_REF in m for _, _, m in findings))
 
     def test_verify_pins_other_org_404_fails(self):
         ref = f"actions/checkout@{SHA}"
         p = self._file(f"permissions: {{}}\nsteps:\n  - uses: {ref}\n")
         env = {"GITHUB_REPOSITORY_OWNER": "ZHEAISNSAABN"}
-        with mock.patch.dict("os.environ", env, clear=False):
-            with mock.patch("urllib.request.urlopen", side_effect=self._http_404()):
-                findings = verify_pins([p])
+        with (mock.patch.dict("os.environ", env, clear=False),
+              mock.patch("urllib.request.urlopen", side_effect=self._http_404())):
+            findings = verify_pins([p])
         self.assertTrue(any(m.startswith("ERROR") and ref in m for _, _, m in findings))
 
     def test_verify_pins_sends_token_header(self):
@@ -173,9 +173,9 @@ class TestCiConfig(unittest.TestCase):
             resp.__exit__ = mock.MagicMock(return_value=False)
             return resp
 
-        with mock.patch.dict("os.environ", {"GH_TOKEN": "test-token"}, clear=False):
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-                findings = verify_pins([p])
+        with (mock.patch.dict("os.environ", {"GH_TOKEN": "test-token"}, clear=False),
+              mock.patch("urllib.request.urlopen", side_effect=fake_urlopen)):
+            findings = verify_pins([p])
         self.assertEqual(findings, [])
         self.assertEqual(seen["auth"], "Bearer test-token")
 

@@ -23,6 +23,7 @@ SONAR_TOKEN and it is sent as a Bearer header. Use --auth to force a mode.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -36,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from safe_paths import read_text_under, resolve_under, write_text_under  # noqa: E402
+from http_util import open_https  # noqa: E402
 
 DEFAULT_SONAR_URL = "https://sonar.hassanragai.dev"
 DEFAULT_LANGUAGE = "cs"
@@ -159,9 +161,9 @@ def _validated_token(token: str, diag_id: str, lineno: int, result: Editorconfig
 
 
 def _normalize_severity(token: str) -> str | None:
-    if token == "silent":
+    if token == "silent":  # noqa: S105 - editorconfig severity word, not a credential
         return "none"
-    if token == "default":
+    if token == "default":  # noqa: S105 - editorconfig severity word, not a credential
         return None
     return token
 
@@ -328,7 +330,7 @@ class SonarClient:
         self,
         base_url: str = DEFAULT_SONAR_URL,
         auth: str = "auto",
-        token_env: str = "SONAR_TOKEN",
+        token_env: str = "SONAR_TOKEN",  # noqa: S107 - env var name, not a credential
         timeout: int = 30,
         page_size: int = 500,
     ):
@@ -362,28 +364,30 @@ class SonarClient:
         url = self.base_url + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url)
-        req.add_header("Accept", "application/json")
         # Cloudflare in front of sonar.hassanragai.dev bans the default
         # Python-urllib UA (Error 1010); send a browser UA (connector note).
-        req.add_header("User-Agent", BROWSER_UA)
+        headers = {"Accept": "application/json", "User-Agent": BROWSER_UA}
+        request_hook = None
         if self.auth_mode == "env":
-            req.add_header("Authorization", f"Bearer {self._token}")
+            headers["Authorization"] = f"Bearer {self._token}"
         elif self.auth_mode == "surrogate":
             sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
             from dynamic_credentials import add_surrogate_to_request
 
-            add_surrogate_to_request(req, "custom.sonarqube", allowed_hosts=[self.host])
+            def request_hook(req):
+                add_surrogate_to_request(req, "custom.sonarqube", allowed_hosts=[self.host])
+
         opener = urllib.request.build_opener(_NoRedirect())
         try:
-            with opener.open(req, timeout=self.timeout) as resp:
+            with open_https(url, headers=headers, timeout=self.timeout,
+                            opener=opener, request_hook=request_hook) as resp:
                 body = resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             detail = ""
-            try:
+            # Best-effort error detail; an unreadable body must not mask
+            # the HTTPError itself, so failures here are suppressed.
+            with contextlib.suppress(Exception):
                 detail = exc.read().decode("utf-8", errors="replace")[:500]
-            except Exception:
-                pass
             hint = ""
             if exc.code in (401, 403):
                 hint = " (check token/auth mode; a Cloudflare 1010 body means the UA was rejected, not the token)"
@@ -536,11 +540,8 @@ def _index_rules_by_id(rules: list[SonarRule], collisions: list[dict]) -> dict[s
 
 
 def _is_drift_relevant(rule: SonarRule, exclude_taint: bool) -> bool:
-    if rule.kind == "server_only":
-        return False
-    if exclude_taint and rule.kind == "security_taint":
-        return False
-    return True
+    return not (rule.kind == "server_only"
+                or (exclude_taint and rule.kind == "security_taint"))
 
 
 def _append_allowlisted(
@@ -776,26 +777,36 @@ def _profile_warnings(profile: dict, active_rules: list[SonarRule]) -> list[str]
     return []
 
 
+@dataclass
+class DriftOptions:
+    """Run options for run_check (one bundle instead of eight parameters)."""
+
+    projects: dict[str, str] | None = None
+    profile_key: str | None = None
+    language: str = DEFAULT_LANGUAGE
+    allowlist: dict[str, str] | None = None
+    severity_mode: str = "exact"
+    fail_on: str = "any"
+    exclude_taint: bool = False
+    sonar_url: str = DEFAULT_SONAR_URL
+
+
 def _profile_report(
     client,
     group: dict,
     all_rules: list[SonarRule],
     local: EditorconfigParse,
-    allowlist: dict[str, str] | None,
-    severity_mode: str,
-    fail_on: str,
-    exclude_taint: bool,
-    language: str,
+    options: DriftOptions,
 ) -> dict:
     profile = group["profile"]
-    active_rules = client.get_active_rules(profile["key"], language)
+    active_rules = client.get_active_rules(profile["key"], options.language)
     classified = classify_drift(
         active_rules,
         all_rules,
         local,
-        allowlist=allowlist,
-        severity_mode=severity_mode,
-        exclude_taint=exclude_taint,
+        allowlist=options.allowlist,
+        severity_mode=options.severity_mode,
+        exclude_taint=options.exclude_taint,
     )
     return {
         "profile": {
@@ -808,7 +819,7 @@ def _profile_report(
             "activeRuleCount": profile.get("activeRuleCount"),
             "projects": group["projects"],
         },
-        "drift": has_drift(classified, fail_on),
+        "drift": has_drift(classified, options.fail_on),
         "warnings": _profile_warnings(profile, active_rules),
         **classified,
     }
@@ -830,37 +841,25 @@ def _local_summary(local: EditorconfigParse) -> dict:
     }
 
 
-def run_check(
-    client,
-    editorconfig_path: Path,
-    projects: dict[str, str] | None = None,
-    profile_key: str | None = None,
-    language: str = DEFAULT_LANGUAGE,
-    allowlist: dict[str, str] | None = None,
-    severity_mode: str = "exact",
-    fail_on: str = "any",
-    exclude_taint: bool = False,
-    sonar_url: str = DEFAULT_SONAR_URL,
-) -> dict:
+def run_check(client, editorconfig_path: Path, options: DriftOptions | None = None) -> dict:
+    options = options or DriftOptions()
     local = parse_editorconfig(editorconfig_path)
-    groups = _resolve_profile_groups(client, projects, profile_key, language)
-    all_rules = client.get_all_rules(language)
+    groups = _resolve_profile_groups(client, options.projects, options.profile_key, options.language)
+    all_rules = client.get_all_rules(options.language)
     profile_reports: list[dict] = []
     any_drift = False
     for group in groups:
-        report = _profile_report(
-            client, group, all_rules, local, allowlist, severity_mode, fail_on, exclude_taint, language
-        )
+        report = _profile_report(client, group, all_rules, local, options)
         profile_reports.append(report)
         any_drift = any_drift or report["drift"]
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "sonar_url": sonar_url,
+        "sonar_url": options.sonar_url,
         "editorconfig": str(editorconfig_path),
-        "language": language,
-        "severity_mode": severity_mode,
-        "fail_on": fail_on,
-        "exclude_taint": exclude_taint,
+        "language": options.language,
+        "severity_mode": options.severity_mode,
+        "fail_on": options.fail_on,
+        "exclude_taint": options.exclude_taint,
         "mapping": SONAR_TO_LOCAL,
         "local": _local_summary(local),
         "profiles": profile_reports,
@@ -1092,14 +1091,16 @@ def main(argv: list[str] | None = None, client=None) -> int:
         report = run_check(
             client,
             editorconfig_path,
-            projects=parse_projects(args.projects),
-            profile_key=args.profile_key,
-            language=args.language,
-            allowlist=allowlist,
-            severity_mode=args.severity_mode,
-            fail_on=args.fail_on,
-            exclude_taint=args.exclude_taint,
-            sonar_url=args.sonar_url,
+            DriftOptions(
+                projects=parse_projects(args.projects),
+                profile_key=args.profile_key,
+                language=args.language,
+                allowlist=allowlist,
+                severity_mode=args.severity_mode,
+                fail_on=args.fail_on,
+                exclude_taint=args.exclude_taint,
+                sonar_url=args.sonar_url,
+            ),
         )
     except (SonarError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

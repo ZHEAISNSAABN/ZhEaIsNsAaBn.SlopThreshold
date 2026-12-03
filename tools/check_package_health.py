@@ -34,7 +34,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from safe_paths import read_text_under, resolve_under, write_text_under  # noqa: E402
-import urllib.request
+from http_util import open_https  # noqa: E402
 
 PERMISSIVE = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD"}
 COMPAT_TFMS = {"netstandard2.0", "netstandard2.1"}
@@ -47,8 +47,8 @@ def months_between(earlier, later):
 
 
 def http_json(url, headers=None):
-    req = urllib.request.Request(url, headers={"User-Agent": "health-gate-checker/1.0", **(headers or {})})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    merged = {"User-Agent": "health-gate-checker/1.0", **(headers or {})}
+    with open_https(url, headers=merged, timeout=30) as resp:
         raw = resp.read()
         if raw[:2] == b"\x1f\x8b":  # NuGet registration5-gz endpoints
             import gzip
@@ -182,13 +182,14 @@ def fetch_osv(ecosystem, name, version):
     callers can fall back instead of silently passing.
     """
     body = json.dumps({"version": version, "package": {"name": name, "ecosystem": ecosystem}}).encode()
-    req = urllib.request.Request("https://api.osv.dev/v1/query", data=body,
-                                 headers={"User-Agent": "health-gate-checker/1.1", "Content-Type": "application/json"})
+    headers = {"User-Agent": "health-gate-checker/1.1", "Content-Type": "application/json"}
     for _ in range(2):
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with open_https("https://api.osv.dev/v1/query", data=body, headers=headers, timeout=30) as resp:
                 return parse_osv_vulns(json.loads(resp.read().decode("utf-8")))
-        except Exception:
+        except Exception:  # noqa: S112 - retry-then-fallback is the documented contract
+            # One retry, then None: callers fall back to nuget.org WARN,
+            # never a silent pass, so the failure detail adds nothing here.
             continue
     return None
 
@@ -371,7 +372,7 @@ def parse_props(text):
 
 def write_evidence(props_path, results, today):
     text = read_text_under(props_path, pathlib.Path.cwd())
-    for package_id, version, verdict, facts in results:
+    for package_id, _version, verdict, facts in results:
         comment = (f"<!-- checked {today.isoformat()} | last release {facts.get('last_release', '?')} "
                    f"| last commit {facts.get('last_commit', '?')} | licence {facts.get('licence', '?')} "
                    f"| verdict {verdict} -->")
@@ -417,8 +418,7 @@ def fetch_nuspec_facts(package_id, version):
     """Repository URL and licence from the nuspec (catalog often lacks both)."""
     url = f"https://api.nuget.org/v3-flatcontainer/{package_id.lower()}/{version.lower()}/{package_id.lower()}.nuspec"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "health-gate-checker/1.0"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with open_https(url, headers={"User-Agent": "health-gate-checker/1.0"}, timeout=30) as resp:
             xml = resp.read().decode("utf-8", "replace")
     except Exception:
         return {}

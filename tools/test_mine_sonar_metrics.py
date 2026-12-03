@@ -38,14 +38,18 @@ SUGGESTION_SEVERITIES = {
 def build_current_snapshot():
     raw = json.loads((FIXTURES / "raw_counts.json").read_text(encoding="utf-8"))
     return m.build_snapshot(
-        date="2026-12-02",
-        per_project=raw["per_project"],
-        project_keys={"Alpha": "alpha-key", "Beta": "beta-key"},
-        rule_metadata=raw["rule_metadata"],
-        editorconfig_severities=SUGGESTION_SEVERITIES,
-        editorconfig_path="fixture",
-        server=raw["server"],
-        generated_at="2026-12-02T00:00:00Z",
+        "2026-12-02",
+        m.SnapshotData(
+            per_project=raw["per_project"],
+            project_keys={"Alpha": "alpha-key", "Beta": "beta-key"},
+            rule_metadata=raw["rule_metadata"],
+            editorconfig_severities=SUGGESTION_SEVERITIES,
+        ),
+        m.SnapshotMeta(
+            editorconfig_path="fixture",
+            server=raw["server"],
+            generated_at="2026-12-02T00:00:00Z",
+        ),
     )
 
 

@@ -18,7 +18,9 @@ import pathlib
 import re
 import sys
 import urllib.error
-import urllib.request
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from http_util import open_https  # noqa: E402
 
 SHA_PIN = re.compile(r"uses:\s*([^\s#]+)")
 # owner/repo[/path...]@<40-hex>: plain actions, subpath actions
@@ -288,19 +290,18 @@ def _pin_ref_from_line(line):
 
 
 def _build_pin_request(owner, repo, sha):
-    """GitHub commit request for a pin, plus the explicit GH_TOKEN value.
+    """GitHub commit URL + headers for a pin, plus the explicit GH_TOKEN.
 
     GH_TOKEN wins over GITHUB_TOKEN; the explicit value is returned
     because a same-organization 404 is an error again when it is set.
     """
-    req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}")
-    req.add_header("User-Agent", "Mozilla/5.0")
-    req.add_header("Accept", "application/vnd.github+json")
+    url = f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}"
+    headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/vnd.github+json"}
     explicit_token = os.environ.get("GH_TOKEN", "")
     token = explicit_token or os.environ.get("GITHUB_TOKEN", "")
     if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    return (req, explicit_token)
+        headers["Authorization"] = f"Bearer {token}"
+    return (url, headers, explicit_token)
 
 
 def _is_private_same_org_404(exc, owner, explicit_token):
@@ -314,9 +315,9 @@ def _is_private_same_org_404(exc, owner, explicit_token):
 
 def _resolve_pin(path, lineno, ref, owner, repo, sha):
     """Finding when a pinned SHA does not resolve on GitHub, else None."""
-    req, explicit_token = _build_pin_request(owner, repo, sha)
+    url, headers, explicit_token = _build_pin_request(owner, repo, sha)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with open_https(url, headers=headers, timeout=20) as resp:
             json.loads(resp.read().decode("utf-8"))
         return None
     except urllib.error.HTTPError as exc:

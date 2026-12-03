@@ -24,6 +24,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from http_util import open_https  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "artifacts" / "reports-input"
 COVERAGE_SUMMARY = ROOT / "artifacts" / "coverage-summary.json"
@@ -145,17 +148,14 @@ def _fetch_sonar_security(sonar_token):
     if not sonar_token:
         return None
     try:
-        import urllib.request
         host = os.environ.get("SONAR_HOST_URL", "https://sonar.hassanragai.dev").rstrip("/")
         key = os.environ.get("SONAR_PROJECT_KEY", "")
         if not key:
             return None
-        req = urllib.request.Request(
-            f"{host}/api/measures/component?component={key}"
-            "&metricKeys=vulnerabilities,security_hotspots,security_rating")
-        req.add_header("Authorization", f"Bearer {sonar_token}")
-        req.add_header("User-Agent", "Mozilla/5.0")
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        url = (f"{host}/api/measures/component?component={key}"
+               "&metricKeys=vulnerabilities,security_hotspots,security_rating")
+        headers = {"Authorization": f"Bearer {sonar_token}", "User-Agent": "Mozilla/5.0"}
+        with open_https(url, headers=headers, timeout=30) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         measures = {m["metric"]: m.get("value", "?") for m in
                     data.get("component", {}).get("measures", [])}
