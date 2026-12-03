@@ -58,7 +58,7 @@ class BuildVariantsTests(unittest.TestCase):
         (self.here / "references").mkdir(parents=True)
         (self.here / "modules").mkdir()
         (self.here / "references" / "style-guide.md").write_text(GUIDE, encoding="utf-8")
-        (self.here / "SKILL.md").write_text(SKILL, encoding="utf-8")
+        (self.here / "SKILL.source.md").write_text(SKILL, encoding="utf-8")
         for ref in bv.CORE_REFERENCES:
             (self.here / "references" / ref).write_text(f"# {ref}\n", encoding="utf-8")
         (self.here / "modules" / "sonar.md").write_text("# sonar\n", encoding="utf-8")
@@ -103,7 +103,7 @@ class BuildVariantsTests(unittest.TestCase):
         self.assertIn("house token", buf.getvalue())
 
     def test_missing_link_fails(self):
-        (self.here / "SKILL.md").write_text(SKILL + "\n[missing](references/nope.md)\n", encoding="utf-8")
+        (self.here / "SKILL.source.md").write_text(SKILL + "\n[missing](references/nope.md)\n", encoding="utf-8")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self.assertEqual(bv.build(), 1)
@@ -121,7 +121,28 @@ class BuildVariantsTests(unittest.TestCase):
         md = "a\n<!-- muse-only -->\nx\n<!-- /muse-only -->\nb\n"
         self.assertNotIn("x", bv.strip_blocks(md, "standard"))
         self.assertIn("x", bv.strip_blocks(md, "muse"))
-        self.assertEqual(bv.skill_yaml("n", "d"), "name: n\ndescription: d\n")
+        self.assertEqual(bv.skill_yaml("n", "d"), "name: n\ndescription: >-\n  d\n")
+
+    def test_identity_yaml_round_trip(self):
+        description = "Review diffs or pull requests: applies a tiered guide"
+        failures = []
+        bv._check_identity_yaml("t", bv.skill_yaml("n", description), "n", description, failures)
+        self.assertEqual(failures, [])
+        parsed = bv._parse_identity_yaml(bv.skill_yaml("n", description))
+        self.assertEqual(parsed, {"name": "n", "description": description})
+
+    def test_identity_yaml_rejects_plain_colon_scalar(self):
+        failures = []
+        bv._check_identity_yaml("t", "name: n\ndescription: has: colon\n", "n", "has: colon", failures)
+        self.assertTrue(any("plain YAML scalar" in f for f in failures))
+
+    def test_standard_frontmatter_is_block_scalar(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(bv.build(), 0)
+        body = (self.here / "dist" / "standard" / "stack-code-review-full" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("description: >-\n  Full house edition", body)
+        self.assertIn("SlopThreshold: .NET", body)
 
     def test_validate_standard_identity(self):
         failures = []

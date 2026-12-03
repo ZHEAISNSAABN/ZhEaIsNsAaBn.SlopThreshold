@@ -26,6 +26,9 @@ SONAR_MD = "sonar.md"
 HOUSE_LIBRARIES_MD = "house-libraries.md"
 STYLE_GUIDE_MD = "style-guide.md"
 SKILL_MD = "SKILL.md"
+# The build source is not an installable skill: named so skill installers
+# scanning the repo for SKILL.md never offer the raw source as a variant.
+SOURCE_SKILL_MD = "SKILL.source.md"
 
 GENERIC_SECTION_0 = """## 0. Libraries - prefer maintained packages
 
@@ -68,8 +71,60 @@ def generic_guide(full: str) -> str:
     return out
 
 
+def _yaml_block_scalar(value: str) -> str:
+    """Folded block scalar: safe for values containing ': ' or quotes."""
+    lines = value.split("\n")
+    return ">-\n" + "\n".join(f"  {line}" for line in lines)
+
+
 def skill_yaml(name: str, description: str) -> str:
-    return f"name: {name}\ndescription: {description}\n"
+    return f"name: {name}\ndescription: {_yaml_block_scalar(description)}\n"
+
+
+def _parse_identity_yaml(text: str) -> dict:
+    """Parse the name/description subset this builder emits.
+
+    Handles a plain name scalar and a folded block-scalar description.
+    Returns the fields found; anything else is ignored.
+    """
+    fields = {}
+    lines = text.split("\n")
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("name: "):
+            fields["name"] = line[len("name: "):].strip()
+            index += 1
+        elif line.startswith("description: >-"):
+            block = []
+            index += 1
+            while index < len(lines) and lines[index].startswith("  "):
+                block.append(lines[index][2:])
+                index += 1
+            fields["description"] = " ".join(block)
+        else:
+            index += 1
+    return fields
+
+
+def _check_identity_yaml(label: str, text: str, name: str, description: str, failures: list) -> None:
+    """Round-trip the emitted identity YAML.
+
+    A plain (unquoted) scalar containing ': ' is invalid YAML - skill
+    installers reject the whole file. The round-trip plus the plain-scalar
+    scan keep that failure class out of every emitted variant.
+    """
+    for line in text.split("\n"):
+        if line.startswith("  ") or ": " not in line:
+            continue
+        key, _, value = line.partition(": ")
+        if key in ("name", "description", "license") and ": " in value:
+            failures.append(f"{label}: plain YAML scalar for {key} contains ': '")
+    parsed = _parse_identity_yaml(text)
+    if parsed.get("name") != name:
+        failures.append(f"{label}: identity YAML name does not round-trip")
+    if parsed.get("description") != " ".join(description.split("\n")):
+        failures.append(f"{label}: identity YAML description does not round-trip")
 
 
 VARIANTS = {
@@ -121,7 +176,7 @@ STANDARD_DESCRIPTIONS = {
 def build() -> int:
     full_guide = (HERE / "references" / STYLE_GUIDE_MD).read_text(encoding="utf-8")
     generic = generic_guide(full_guide)
-    skill_md = (HERE / SKILL_MD).read_text(encoding="utf-8")
+    skill_md = (HERE / SOURCE_SKILL_MD).read_text(encoding="utf-8")
     failures = []
 
     if DIST.exists():
@@ -230,7 +285,9 @@ def _check_generic_scrub(label: str, root: pathlib.Path, cfg: dict, failures: li
 def _build_muse_variant(variant: str, cfg: dict, skill_md: str, guide_text: str, failures: list) -> None:
     root = DIST / variant / cfg["name"]
     _make_variant_dirs(root, cfg)
-    (root / "skill.yaml").write_text(skill_yaml(cfg["name"], cfg["description"]), encoding="utf-8")
+    identity = skill_yaml(cfg["name"], cfg["description"])
+    _check_identity_yaml(variant, identity, cfg["name"], cfg["description"], failures)
+    (root / "skill.yaml").write_text(identity, encoding="utf-8")
     md = _prepare_skill_md(skill_md, "muse", cfg)
     (root / SKILL_MD).write_text(md, encoding="utf-8")
     _copy_shared_files(root, cfg, guide_text)
@@ -261,7 +318,8 @@ def _build_standard_variant(variant: str, cfg: dict, skill_md: str, guide_text: 
     md = _prepare_skill_md(skill_md, "standard", cfg)
     description = STANDARD_DESCRIPTIONS[variant]
     _validate_standard_identity(name, description, failures)
-    frontmatter = f"---\nname: {name}\ndescription: {description}\nlicense: MIT\n---\n"
+    frontmatter = f"---\nname: {name}\ndescription: {_yaml_block_scalar(description)}\nlicense: MIT\n---\n"
+    _check_identity_yaml(f"standard/{name}", frontmatter, name, description, failures)
     (root / SKILL_MD).write_text(frontmatter + md.lstrip("\n"), encoding="utf-8")
     _copy_shared_files(root, cfg, guide_text)
     _check_links(f"standard/{name}", md, _shipped_files(root), failures)

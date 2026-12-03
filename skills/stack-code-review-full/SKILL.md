@@ -1,6 +1,7 @@
 ---
 name: stack-code-review-full
-description: Full house edition of the stack code review skill, part of ZhEaIsNsAaBn SlopThreshold: .NET (including .NET MAUI), Angular, React, React Native and Astro reviews against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. Use when reviewing code in ZhEaIsNsAaBn-adopting repositories.
+description: >-
+  Full house edition of the stack code review skill, part of ZhEaIsNsAaBn SlopThreshold: .NET (including .NET MAUI), Angular, React, React Native and Astro reviews against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. Use when reviewing code in ZhEaIsNsAaBn-adopting repositories.
 license: MIT
 ---
 # Stack Code Review

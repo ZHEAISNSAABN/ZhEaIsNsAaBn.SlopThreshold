@@ -1,6 +1,7 @@
 ---
 name: stack-code-review-sonar
-description: Senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro, with SonarQube awareness. Use when reviewing code, diffs or pull requests in a repo that uses SonarQube: tiered style guide with OVERRIDE/BYPASS tags, package health gate, Sonar gate reading, repeat mining into local enforcement, and severity-drift checks.
+description: >-
+  Senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro, with SonarQube awareness. Use when reviewing code, diffs or pull requests in a repo that uses SonarQube: tiered style guide with OVERRIDE/BYPASS tags, package health gate, Sonar gate reading, repeat mining into local enforcement, and severity-drift checks.
 license: MIT
 ---
 # Stack Code Review
