@@ -55,10 +55,15 @@ def canonical_rule_id(rule_id):
     if rule_id.startswith(LEGACY_PREFIX):
         return CANONICAL_PREFIX + rule_id[len(LEGACY_PREFIX):]
     return rule_id
-PKG_RE = re.compile(r"`((?:ZhEaIsNsAaBn\.[A-Za-z0-9.]+)|(?:@zheaisnsaabn/[a-z0-9-]+))`")
+PKG_RE = re.compile(r"`(ZhEaIsNsAaBn\.[A-Za-z0-9.]+|@zheaisnsaabn/[a-z0-9-]+)`")
 TAG_RE = re.compile(r"^\s*[-*]\s+(OVERRIDE|BYPASS-LIB|BYPASS)\s+(\S+):\s*(.*)$")
-SCOPE_RE = re.compile(r"\[scope:\s*([^\]]*)\]\s*$")
-APPROVED_RE = re.compile(r"approved:\s*([^,]+)", re.IGNORECASE)
+# Linear forms: the capture's first character excludes whitespace, so it
+# cannot compete with the leading \s* for the same characters (the old
+# \s*([^\]]*) / \s*([^,]+) shapes backtrack quadratically on failing
+# input). Captures are unchanged: group 1 still holds the scope text
+# (empty for "[scope:]" / "[scope:  ]") and the approver text.
+SCOPE_RE = re.compile(r"\[scope:\s*([^\s\]][^\]]*|)\]\s*$")
+APPROVED_RE = re.compile(r"approved:\s*([^\s,][^,]*|\s)", re.IGNORECASE)
 REVIEW_RE = re.compile(r"review:\s*(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
 SECURITY_PREFIXES = ("ST-SEC-", "ST-FE-SEC-")
 

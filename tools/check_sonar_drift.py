@@ -1101,7 +1101,7 @@ def main(argv: list[str] | None = None, client=None) -> int:
             exclude_taint=args.exclude_taint,
             sonar_url=args.sonar_url,
         )
-    except (SonarError, OSError, ValueError, json.JSONDecodeError) as exc:
+    except (SonarError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

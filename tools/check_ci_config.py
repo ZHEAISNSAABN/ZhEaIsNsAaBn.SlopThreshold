@@ -29,6 +29,8 @@ PIN_REF = re.compile(
     r"((?:/(?!\.{1,2}(?:/|@))[A-Za-z0-9_.-]+)*)@([0-9a-f]{40})$")
 PINNED = PIN_REF
 
+GITHUB_DIR = ".github"
+
 PATTERNS = [
     (re.compile(r"sonar\.projectKey\s*=\s*(?!\$\{\{)([^\s\"']+)"),
      "hardcoded Sonar project key (use vars.SONAR_PROJECT_KEY)"),
@@ -55,9 +57,9 @@ def is_action_file(path):
     p = pathlib.Path(path)
     parts = p.parts
     for i in range(len(parts) - 1):
-        if parts[i] == ".github" and parts[i + 1] == "workflows":
+        if parts[i] == GITHUB_DIR and parts[i + 1] == "workflows":
             return False
-        if parts[i] == ".github" and parts[i + 1] == "actions":
+        if parts[i] == GITHUB_DIR and parts[i + 1] == "actions":
             return True
     return p.name in ("action.yml", "action.yaml")
 
@@ -198,7 +200,7 @@ def _job_start_lines(lines):
             continue
         if in_jobs and re.match(r"^\S", ln):
             in_jobs = False
-        if in_jobs and re.match(r"^  [A-Za-z0-9_-]+:\s*$", ln):
+        if in_jobs and re.match(r"^ {2}[A-Za-z0-9_-]+:\s*$", ln):
             jobs.append(i)
     return jobs
 
@@ -236,11 +238,11 @@ def _candidates_for_root(p):
     """Workflow and action files under one root path, in scan order."""
     if p.is_file():
         return [p]
-    wf = p / ".github" / "workflows"
+    wf = p / GITHUB_DIR / "workflows"
     if not wf.is_dir():
         return sorted(p.rglob("*.y*ml"))
     candidates = sorted(wf.rglob("*.y*ml"))
-    actions = p / ".github" / "actions"
+    actions = p / GITHUB_DIR / "actions"
     if actions.is_dir():
         candidates += sorted(actions.glob("*/action.y*ml"))
     return candidates

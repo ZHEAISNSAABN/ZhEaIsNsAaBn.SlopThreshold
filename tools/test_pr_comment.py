@@ -21,7 +21,8 @@ def test_render_failing_gate():
                                      reports_url="https://example.test/reports/")
     assert pr_comment.MARKER in body
     assert "Gate failing" in body
-    assert "\u274c FAIL" in body and "\u2705 PASS" in body
+    assert "\u274c FAIL" in body
+    assert "\u2705 PASS" in body
     assert "74.0%" in body
     assert "not fetched" in body
     assert "https://example.test/reports/" in body

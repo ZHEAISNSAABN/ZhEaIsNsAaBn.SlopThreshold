@@ -86,6 +86,8 @@ ADD_NEW_MIN_TOTAL = 2    # brand-new rule with at least this many hits -> add ca
 
 DOTNET_RULE_REPOS = {"csharpsquid", "external_roslyn"}
 
+NONE_BULLET = "- None."
+
 
 # --------------------------------------------------------------------------
 # Rule-id helpers
@@ -701,7 +703,7 @@ def _trend_new_rules_lines(
                 f"({e['open']} open, {e['resolved']} resolved)"
             )
     else:
-        lines.append("- None.")
+        lines.append(NONE_BULLET)
     lines.append("")
     return lines
 
@@ -718,7 +720,7 @@ def _trend_gone_quiet_lines(
                 f"(total {d['previous_total']} -> {d['current_total']})"
             )
     else:
-        lines.append("- None.")
+        lines.append(NONE_BULLET)
     lines.append("")
     return lines
 
@@ -761,7 +763,7 @@ def _trend_lines(
 
 def _relax_table_lines(items: List[Dict[str, Any]]) -> List[str]:
     if not items:
-        return ["- None.", ""]
+        return [NONE_BULLET, ""]
     lines: List[str] = [
         "| Rule | Current severity | Open | Total | \u0394 total | Why |",
         "|---|---|---:|---:|---:|---|",
@@ -777,7 +779,7 @@ def _relax_table_lines(items: List[Dict[str, Any]]) -> List[str]:
 
 def _add_table_lines(items: List[Dict[str, Any]]) -> List[str]:
     if not items:
-        return ["- None.", ""]
+        return [NONE_BULLET, ""]
     lines: List[str] = [
         "| Rule | Name | Open | Total | \u0394 total | Suggested severity | Handling |",
         "|---|---|---:|---:|---:|---|---|",
@@ -920,7 +922,7 @@ def find_previous_snapshot(snapshot_dir: Path, current_date: str) -> Optional[Pa
                 candidates.append((match.group(1), path))
     if not candidates:
         return None
-    return sorted(candidates)[-1][1]
+    return max(candidates)[1]
 
 
 def load_snapshot(path: Path) -> Dict[str, Any]:
