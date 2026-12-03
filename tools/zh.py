@@ -597,8 +597,8 @@ def _zh_version():
     try:
         from slopthreshold import __version__
         return __version__
-    except Exception:
-        pass
+    except ImportError:
+        version = None
     for candidate in [HERE.parent / "VERSION", HERE.parent.parent / "VERSION"]:
         if candidate.is_file():
             return candidate.read_text(encoding="utf-8").strip()
