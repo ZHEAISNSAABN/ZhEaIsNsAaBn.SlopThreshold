@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce ST-SEC-15 and ST-CI-01..05: CI YAML hygiene.
+"""Enforce ST-SEC-15, ST-CI-01..05, ST-CI-08/09 and ST-DEP-12: CI YAML hygiene.
 
 Scans workflow files and composite action files (.github/actions/*/action.yml)
 for inline Sonar project keys, Sonar host URLs and token literals. Values
@@ -192,6 +192,135 @@ def _line_findings(path, lines):
     return findings
 
 
+CHECKOUT_RE = re.compile(r"uses:\s*actions/checkout@")
+PERSIST_RE = re.compile(r"persist-credentials:\s*(\S+)")
+RUN_KEY_RE = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
+EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}")
+UNTRUSTED_CONTEXTS = ("github.event", "github.head_ref", "github.ref", "inputs.", "secrets.")
+PERSIST_OK_MARKER = "zh-persist-credentials-ok"
+
+
+def _step_block(lines, start):
+    """Lines of the step whose uses: line is at index start (0-based)."""
+    first = lines[start]
+    step_indent = len(first) - len(first.lstrip())
+    block = [first]
+    for line in lines[start + 1:]:
+        if not line.strip():
+            block.append(line)
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent <= step_indent and line.lstrip().startswith("- "):
+            break
+        if indent < step_indent:
+            break
+        block.append(line)
+    return block
+
+
+def _persist_finding(path, lineno, block):
+    """ST-CI-08 finding for one checkout step, or None when compliant."""
+    for line in block:
+        m = PERSIST_RE.search(line)
+        if not m:
+            continue
+        if m.group(1).strip("\"'").lower() == "false":
+            return None
+        if any(PERSIST_OK_MARKER in ln for ln in block):
+            return None
+        return (str(path), lineno, "ERROR ST-CI-08: checkout persists credentials; set persist-credentials: false (jobs that push authenticate explicitly and mark the step zh-persist-credentials-ok)")
+    return (str(path), lineno, "ERROR ST-CI-08: checkout does not set persist-credentials: false (the token would persist in git config and leak into artifacts)")
+
+
+def _checkout_findings(path, lines):
+    """ST-CI-08: every actions/checkout step sets persist-credentials: false."""
+    findings = []
+    for i, line in enumerate(lines):
+        if line.strip().startswith("#"):
+            continue
+        if CHECKOUT_RE.search(line):
+            finding = _persist_finding(path, i + 1, _step_block(lines, i))
+            if finding is not None:
+                findings.append(finding)
+    return findings
+
+
+def _run_script_lines(lines):
+    """(lineno, text) pairs that are shell script content of run: steps."""
+    script = []
+    block_indent = None
+    for i, line in enumerate(lines, 1):
+        if block_indent is not None:
+            if not line.strip():
+                script.append((i, line))
+                continue
+            indent = len(line) - len(line.lstrip())
+            if indent > block_indent:
+                script.append((i, line))
+                continue
+            block_indent = None
+        m = RUN_KEY_RE.match(line)
+        if not m:
+            continue
+        rest = m.group(2).strip()
+        if rest in ("|", ">", "|-", ">-", "|+", ">+"):
+            block_indent = len(m.group(1))
+        elif rest:
+            script.append((i, rest))
+    return script
+
+
+def _injection_findings(path, lines):
+    """ST-CI-09: run: scripts never interpolate untrusted contexts."""
+    findings = []
+    for lineno, text in _run_script_lines(lines):
+        for m in EXPRESSION_RE.finditer(text):
+            expr = m.group(1)
+            bad = [ctx for ctx in UNTRUSTED_CONTEXTS if ctx in expr]
+            if bad:
+                findings.append((str(path), lineno, f"ERROR ST-CI-09: template injection: ${{{{ {expr.strip()} }}}} interpolates {bad[0]} into a run: script; pass it through env: instead"))
+    return findings
+
+
+def _props_findings(path):
+    """ST-DEP-12: VersionOverride is forbidden under central package management."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return [(str(path), 0, f"unreadable: {exc}")]
+    findings = []
+    for lineno, line in enumerate(lines, 1):
+        if re.search(r"VersionOverride\s*=", line) or "<VersionOverride" in line:
+            findings.append((str(path), lineno, "ERROR ST-DEP-12: VersionOverride bypasses central package management; move the version into Directory.Packages.props"))
+    return findings
+
+
+PROPS_NAMES = ("Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets")
+
+
+def iter_props(roots):
+    """Central-package-management files under roots, skipping build output."""
+    seen = set()
+    for root in roots:
+        p = pathlib.Path(root)
+        if p.is_file() and p.suffix == ".props":
+            candidates = [p]
+        elif p.is_dir():
+            candidates = []
+            for name in PROPS_NAMES:
+                candidates += sorted(p.rglob(name))
+        else:
+            candidates = []
+        for f in candidates:
+            if any(part in (".git", "bin", "obj", "node_modules") for part in f.parts):
+                continue
+            key = str(f)
+            if key in seen:
+                continue
+            seen.add(key)
+            yield f
+
+
 def _job_start_lines(lines):
     """Line numbers where jobs start, inside the top-level jobs: mapping."""
     in_jobs = False
@@ -230,6 +359,8 @@ def check_file(path):
     findings.extend(_duplicate_key_findings(path, lines))
     findings.extend(_workflow_only_findings(path, text))
     findings.extend(_line_findings(path, lines))
+    findings.extend(_checkout_findings(path, lines))
+    findings.extend(_injection_findings(path, lines))
     timeout = _timeout_finding(path, lines, text)
     if timeout is not None:
         findings.append(timeout)
@@ -392,6 +523,9 @@ def main(argv=None):
     for f in files:
         checked += 1
         findings.extend(check_file(f))
+    for f in iter_props(args.paths):
+        checked += 1
+        findings.extend(_props_findings(f))
     if args.verify_pins:
         findings.extend(verify_pins(files))
     for path, line, msg in findings:
