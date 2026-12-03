@@ -182,7 +182,7 @@ def check_chars(args):
     targets = staged_files() if args.staged else ["."]
     if args.staged and not targets:
         return result("chars", "skip", "nothing staged")
-    allow = [a for g in ZH_CONFIG.get("chars_allow", []) for a in ("--allow", g)]
+    allow = _chars_allow_args()
     code, out = run([sys.executable, str(script), *targets, *allow])
     detail = out.splitlines()[-1] if out else ""
     if code != 0 and out:
@@ -761,11 +761,15 @@ def _append_finding(findings, finding):
         findings.append(finding)
 
 
+def _chars_allow_args():
+    return [a for g in ZH_CONFIG.get("chars_allow", []) for a in ("--allow", g)]
+
+
 def _hook_chars_finding(files):
     script = find_tool(CHECK_CHARACTERS_PY, HUMAN_CHARACTERS_SCRIPT)
     if not script:
         return None
-    code, out = run([sys.executable, str(script), *files])
+    code, out = run([sys.executable, str(script), *files, *_chars_allow_args()])
     if code == 0:
         return None
     return "ST-FMT-13/14/15 human characters:\n" + out

@@ -34,15 +34,15 @@ PINNED = PIN_REF
 GITHUB_DIR = ".github"
 
 PATTERNS = [
-    (re.compile(r"sonar\.projectKey\s*=\s*(?!\$\{\{)([^\s\"']+)"),
+    (re.compile(r"sonar\.projectKey\s*=\s*(?!\$)([^\s\"']+)"),
      "hardcoded Sonar project key (use vars.SONAR_PROJECT_KEY)"),
-    (re.compile(r"sonarscanner\s+begin[^#\n]*/k:\s*\"?(?!\$\{\{)([A-Za-z0-9_.-]+)"),
+    (re.compile(r"sonarscanner\s+begin[^#\n]*/k:\s*\"?(?!\$)([A-Za-z0-9_.-]+)"),
      "hardcoded Sonar project key in sonarscanner /k: (use vars.SONAR_PROJECT_KEY)"),
     (re.compile(r"sonar\.host\.url\s*=\s*\"?(https?://[^\s\"']+)"),
      "hardcoded Sonar host URL (use vars.SONAR_HOST_URL)"),
-    (re.compile(r"sonar\.token\s*=\s*\"?(?!\$\{\{)([^\s\"']+)"),
+    (re.compile(r"sonar\.token\s*=\s*\"?(?!\$)([^\s\"']+)"),
      "hardcoded Sonar token (use secrets.SONAR_TOKEN)"),
-    (re.compile(r"SONAR_TOKEN\s*:\s*(?!\$\{\{)([^\s\"']+)"),
+    (re.compile(r"SONAR_TOKEN\s*:\s*(?!\$)([^\s\"']+)"),
      "hardcoded SONAR_TOKEN value (use secrets.SONAR_TOKEN)"),
     (re.compile(r"SONAR_HOST_URL\s*:\s*(https?://[^\s\"']+)"),
      "hardcoded SONAR_HOST_URL value (use vars.SONAR_HOST_URL)"),
@@ -109,15 +109,27 @@ def _key_context(stack, indent):
     return stack[-1][1]
 
 
+_BLOCK_SCALAR_RE = re.compile(r"^[A-Za-z0-9_-]+:\s*[|>][+-]?\d*\s*(#.*)?$")
+
+
 def _duplicate_key_findings(path, lines):
     """Flag duplicate keys within one mapping (GitHub rejects the workflow).
 
     Mapping contexts are tracked by indent; list items start a fresh
-    context.
+    context. Block scalar content (run: | scripts) is literal text, not
+    YAML structure, and is skipped: repeated shell flags like -d: are
+    not mapping keys.
     """
     findings = []
     stack = []  # (indent, {key: first_line})
+    block_indent = None  # key indent of the open block scalar, if any
     for lineno, line in enumerate(lines, 1):
+        if block_indent is not None:
+            if not line.strip():
+                continue
+            if len(line) - len(line.lstrip()) > block_indent:
+                continue
+            block_indent = None
         normalized = _normalized_key_line(line)
         if normalized is None:
             continue
@@ -126,6 +138,8 @@ def _duplicate_key_findings(path, lines):
         m = re.match(r"^([A-Za-z0-9_-]+):", stripped)
         if not m:
             continue
+        if _BLOCK_SCALAR_RE.match(stripped):
+            block_indent = indent
         ctx = _key_context(stack, indent)
         key = m.group(1)
         if key in ctx:

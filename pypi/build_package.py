@@ -13,6 +13,15 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PKG = ROOT / "pypi" / "src" / "slopthreshold"
 
+# Checker scripts bundled under slopthreshold/tools/, plus the helper
+# modules they import as siblings (they run by path, so their folder is
+# on sys.path). safe_paths also lands at the package root: zh.py imports
+# it after inserting its own folder into sys.path.
+BUNDLED_TOOLS = ["validate_guide_tags.py", "check_package_health.py",
+                 "check_sonar_drift.py", "mine_sonar_metrics.py", "check_characters.py", "check_ci_config.py",
+                 "codeql_report.py", "http_util.py", "safe_paths.py"]
+ROOT_HELPERS = ["safe_paths.py"]
+
 
 def copy_tree(src: pathlib.Path, dst: pathlib.Path) -> None:
     if dst.exists():
@@ -28,9 +37,10 @@ def main() -> int:
     (PKG / "tools").mkdir(parents=True)
     (PKG / "__init__.py").write_text(f'__version__ = "{version}"\n')
     shutil.copy2(ROOT / "tools" / "zh.py", PKG / "zh.py")
-    for tool in ["validate_guide_tags.py", "check_package_health.py",
-                 "check_sonar_drift.py", "mine_sonar_metrics.py", "check_characters.py", "check_ci_config.py"]:
+    for tool in BUNDLED_TOOLS:
         shutil.copy2(ROOT / "tools" / tool, PKG / "tools" / tool)
+    for helper in ROOT_HELPERS:
+        shutil.copy2(ROOT / "tools" / helper, PKG / helper)
     (PKG / "guide").mkdir()
     shutil.copy2(ROOT / "docs" / "style-guide.md", PKG / "guide" / "STYLE_GUIDE.md")
     for pack in ["editorconfig-pack", "frontend-lint-pack",

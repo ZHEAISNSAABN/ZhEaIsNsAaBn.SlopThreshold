@@ -159,7 +159,8 @@ class BuildPackageTests(unittest.TestCase):
             (root / "tools").mkdir()
             for tool in ["zh.py", "validate_guide_tags.py", "check_package_health.py",
                          "check_sonar_drift.py", "mine_sonar_metrics.py",
-                         "check_characters.py", "check_ci_config.py"]:
+                         "check_characters.py", "check_ci_config.py",
+                         "codeql_report.py", "http_util.py", "safe_paths.py"]:
                 (root / "tools" / tool).write_text("# tool\n", encoding="utf-8")
             (root / "docs").mkdir()
             (root / "docs" / "style-guide.md").write_text("# guide\n", encoding="utf-8")

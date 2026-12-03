@@ -81,6 +81,29 @@ class TestCiConfig(unittest.TestCase):
         p = self._file("permissions: {}\njobs:\n  a:\n    timeout-minutes: 20\n    timeout-minutes: 30\n")
         self.assertTrue(any("duplicate" in m for _, _, m in check_file(p)))
 
+    def test_run_block_flags_are_not_duplicate_keys(self):
+        # Block scalar content is literal shell text: repeated -d: flags
+        # are not YAML keys, and $VAR token references are not literals.
+        p = self._file(
+            "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+            "      - name: Sonar begin\n"
+            "        env:\n"
+            "          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}\n"
+            "        run: |\n"
+            "          dotnet sonarscanner begin \\\n"
+            "            -d:sonar.projectKey=$SONAR_PROJECT_KEY \\\n"
+            "            -d:sonar.token=$SONAR_TOKEN \\\n"
+            "            -d:sonar.host.url=$SONAR_HOST_URL\n"
+            "      - name: Sonar end\n"
+            "        run: dotnet sonarscanner end -d:sonar.token=\"$SONAR_TOKEN\"\n")
+        self.assertEqual(check_file(p), [])
+
+    def test_literal_sonar_token_in_run_block_fails(self):
+        p = self._file(
+            "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+            "      - run: dotnet sonarscanner end -d:sonar.token=sqa_1234567890\n")
+        self.assertTrue(any("hardcoded Sonar token" in m for _, _, m in check_file(p)))
+
     def test_main_exit_codes(self):
         good = self._file("name: CI\npermissions: {}\n")
         self.assertEqual(main([str(good)]), 0)
