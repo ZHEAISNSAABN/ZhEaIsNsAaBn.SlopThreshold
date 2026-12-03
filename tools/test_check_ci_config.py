@@ -110,6 +110,18 @@ class TestCiConfig(unittest.TestCase):
         })
         self.assertEqual(main([str(root)]), 0)
 
+    def test_venv_tools_props_are_not_scanned(self):
+        # The pip model's venv bundles the house packs (with their own
+        # props files); a consumer repo must not be judged on them.
+        root = self._repo({
+            ".github/workflows/ci.yml": "permissions: {}\n",
+            "Directory.Packages.props": "<Project>\n  <ItemGroup>\n    <PackageVersion Include=\"X\" Version=\"1.0\" />\n  </ItemGroup>\n</Project>\n",
+            ".venv-tools/lib/site-packages/slopthreshold/packs/editorconfig-pack/Directory.Packages.props":
+                "<Project>\n  <ItemGroup>\n    <PackageVersion Update=\"X\" VersionOverride=\"1.0\" />\n  </ItemGroup>\n</Project>\n",
+        })
+        self.assertEqual([str(p) for p in iter_props([str(root)])], [str(root / "Directory.Packages.props")])
+        self.assertEqual(main([str(root)]), 0)
+
     def test_missing_permissions_fails(self):
         p = self._file("name: CI\n")
         self.assertTrue(any("ST-CI-02" in m for _, _, m in check_file(p)))
