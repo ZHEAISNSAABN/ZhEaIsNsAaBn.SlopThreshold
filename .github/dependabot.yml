@@ -1,0 +1,26 @@
+# Dependency update automation (OpenSSF Scorecard: Dependency-Update-Tool).
+# GitHub Actions pins (SHA + version comment) update weekly; pip build
+# metadata for the two PyPI packages updates weekly. The CI tooling pins in
+# tools/requirements-test.txt are a uv-generated hashed lockfile, refreshed
+# deliberately with the health gate (ST-DEP-04/05) instead of by bot PRs:
+#   uv pip compile --generate-hashes tools/requirements-test.in -o tools/requirements-test.txt
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+  - package-ecosystem: pip
+    directory: /pypi
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+  - package-ecosystem: pip
+    directory: /pypi-prefix
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
