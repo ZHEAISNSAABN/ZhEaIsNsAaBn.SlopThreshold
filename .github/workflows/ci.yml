@@ -242,6 +242,7 @@ jobs:
       slug: slopthreshold
       name: ZhEaIsNsAaBn.SlopThreshold
       package: SlopThreshold
+      description: 'The threshold slop doesn''t cross: a 260-rule generalized style guide with three enforcement layers - editor and CI packs plus the zh CLI stop machine-checkable violations while you code, and a judgment-only review skill covers pull requests.'
       version: ${{ needs.build.outputs.version }}
       status: ${{ needs.build.result == 'success' && 'passed' || 'failed' }}
       cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
