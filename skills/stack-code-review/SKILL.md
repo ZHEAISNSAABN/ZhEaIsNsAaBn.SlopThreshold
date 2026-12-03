@@ -1,6 +1,7 @@
 ---
 name: stack-code-review
-description: Senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro. Use when reviewing code, diffs or pull requests: applies a tiered style guide with REQUIRED/DEFAULT rules and OVERRIDE/BYPASS tags, a third-party package health gate, and judgment-only findings that never re-report what analyzers and linters already catch.
+description: >-
+  Senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro. Use when reviewing code, diffs or pull requests: applies a tiered style guide with REQUIRED/DEFAULT rules and OVERRIDE/BYPASS tags, a third-party package health gate, and judgment-only findings that never re-report what analyzers and linters already catch.
 license: MIT
 ---
 # Stack Code Review

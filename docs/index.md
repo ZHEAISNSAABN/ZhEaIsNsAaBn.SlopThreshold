@@ -27,7 +27,7 @@ built from this repo and served under
 2. **At commit and CI** — [three-layer wiring](files/packs/three-layer-wiring/README.md):
    pre-commit hook plus the quality workflow. Deterministic checks only.
 3. **At PR review** — SonarQube's quality gate plus the
-   [stack_code_review skill](files/skill/stack_code_review/SKILL.md), which
+   [stack_code_review skill](files/skill/stack_code_review/SKILL.source.md), which
    spends its attention only on judgment calls the machines cannot make.
 
 ## The skill, in three editions
