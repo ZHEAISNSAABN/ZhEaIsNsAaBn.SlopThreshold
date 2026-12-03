@@ -322,9 +322,11 @@ def _resolve_pin(path, lineno, ref, owner, repo, sha):
     except urllib.error.HTTPError as exc:
         if _is_private_same_org_404(exc, owner, explicit_token):
             return (str(path), lineno, f"WARN pinned action {ref} is in a private same-organization repository and cannot be verified from here (ST-CI-01); set GH_TOKEN to verify it fully")
-        return (str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)")
-    except Exception:
-        return (str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)")
+        if exc.code == 404:
+            return (str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)")
+        return (str(path), lineno, f"WARN could not verify pinned action {ref}: GitHub API returned HTTP {exc.code} (ST-CI-01); set GH_TOKEN to raise the rate limit")
+    except Exception as exc:
+        return (str(path), lineno, f"WARN could not verify pinned action {ref}: {type(exc).__name__} (ST-CI-01); network or API unavailable")
 
 
 def _verify_pin_line(path, lineno, line, seen):
