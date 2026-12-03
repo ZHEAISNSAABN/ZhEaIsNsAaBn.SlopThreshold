@@ -91,6 +91,16 @@ class TestCiConfig(unittest.TestCase):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ${{ github.sha }} ${{ vars.CHANNEL }}\n")
         self.assertFalse(any("ST-CI-09" in m for _, _, m in check_file(p)))
 
+    def test_run_key_parse(self):
+        from check_ci_config import _run_key
+        self.assertEqual(_run_key("      - run: echo hi"), "echo hi")
+        self.assertEqual(_run_key("        run: |"), "|")
+        self.assertEqual(_run_key("run: make"), "make")
+        self.assertIsNone(_run_key("    - name: x"))
+        self.assertIsNone(_run_key("  runner: y"))
+        self.assertEqual(_run_key("        run:"), "")
+        self.assertIsNone(_run_key("      -run: echo"))
+
     def test_expressions_scan(self):
         from check_ci_config import _expressions
         self.assertEqual(_expressions("echo ${{ github.sha }} ${{ vars.X }}"), [" github.sha ", " vars.X "])

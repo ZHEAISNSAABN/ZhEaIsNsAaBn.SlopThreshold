@@ -213,7 +213,28 @@ def _line_findings(path, lines):
 
 CHECKOUT_RE = re.compile(r"uses:\s*actions/checkout@")
 PERSIST_RE = re.compile(r"persist-credentials:\s*(\S+)")
-RUN_KEY_RE = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
+def _run_key(line):
+    """Rest of a run: line after the key, or None. Manual parse.
+
+    The old regex backtracked super-linearly where its two
+    whitespace runs met (S8786); scanning does not.
+    """
+    i = 0
+    n = len(line)
+    while i < n and line[i] in " \t":
+        i += 1
+    if i < n and line[i] == "-":
+        j = i + 1
+        if j < n and line[j] in " \t":
+            while j < n and line[j] in " \t":
+                j += 1
+            i = j
+    if not line.startswith("run:", i):
+        return None
+    i += 4
+    while i < n and line[i] in " \t":
+        i += 1
+    return line[i:]
 def _expressions(text):
     """Inner text of each ${{ ... }} span, found by linear scan.
 
@@ -294,12 +315,12 @@ def _run_script_lines(lines):
                 script.append((i, line))
                 continue
             block_indent = None
-        m = RUN_KEY_RE.match(line)
-        if not m:
+        rest = _run_key(line)
+        if rest is None:
             continue
-        rest = m.group(2).strip()
+        rest = rest.strip()
         if rest in ("|", ">", "|-", ">-", "|+", ">+"):
-            block_indent = len(m.group(1))
+            block_indent = len(line) - len(line.lstrip())
         elif rest:
             script.append((i, rest))
     return script
@@ -330,6 +351,7 @@ def _props_findings(path):
 
 
 PROPS_NAMES = ("Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets")
+
 
 
 def _props_candidates(p):
