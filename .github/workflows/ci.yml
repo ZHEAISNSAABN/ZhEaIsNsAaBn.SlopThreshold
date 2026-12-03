@@ -126,6 +126,11 @@ jobs:
       # Sonar-backed drift/metrics reports when SONAR_TOKEN is configured.
       # tools/build_reports_site.py writes the manifest; the shared publisher
       # renders the site (coverage, Allure, static SonarQube summary, badges).
+      - name: Ruff (layer 1 Python lint)
+        run: |
+          python3 -m pip install --quiet -r tools/requirements-test.txt
+          python3 -m ruff check tools/ skill/stack_code_review/build_variants.py
+
       - name: Test coverage and Allure results
         id: coverage
         run: |
@@ -294,7 +299,7 @@ jobs:
         with:
           args: >
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
-            -Dsonar.qualitygate.wait=false
+            -Dsonar.qualitygate.wait=true
             -Dsonar.scanner.skipJreProvisioning=true
 
   codeql:

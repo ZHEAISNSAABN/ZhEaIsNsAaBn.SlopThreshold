@@ -21,7 +21,9 @@ import pathlib
 import subprocess
 import sys
 import urllib.parse
-import urllib.request
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from http_util import open_https  # noqa: E402
 
 MARKER = "<!-- slopthreshold-gate -->"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -49,11 +51,9 @@ def _sonar_scope(env):
 
 
 def _fetch_sonar_payload(url, token):
-    req = urllib.request.Request(url)
-    req.add_header("Authorization", f"Bearer {token}")
-    req.add_header("User-Agent", "slopthreshold-pr-comment")
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": "slopthreshold-pr-comment"}
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with open_https(url, headers=headers, timeout=30) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return _FETCH_FAILED

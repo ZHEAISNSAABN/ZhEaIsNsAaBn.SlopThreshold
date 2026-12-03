@@ -30,9 +30,9 @@ SARIF = {
 
 class TestParseSarif(unittest.TestCase):
     def _write(self, data):
-        f = tempfile.NamedTemporaryFile("w", suffix=".sarif", delete=False)
-        json.dump(data, f); f.close()
-        return f.name
+        with tempfile.NamedTemporaryFile("w", suffix=".sarif", delete=False) as f:
+            json.dump(data, f)
+            return f.name
 
     def test_counts_and_default_level(self):
         s = codeql_report.parse_sarif(self._write(SARIF))

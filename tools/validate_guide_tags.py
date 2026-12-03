@@ -38,6 +38,7 @@ Exit code 2 on usage problems (guide not found, bad --repo-root).
 """
 import argparse
 import datetime
+from dataclasses import dataclass
 import json
 import pathlib
 import re
@@ -232,10 +233,7 @@ def add_months(day, months):
     year, month = divmod(month_index, 12)
     month += 1
     # Last day of the target month.
-    if month == 12:
-        next_month = datetime.date(year + 1, 1, 1)
-    else:
-        next_month = datetime.date(year, month + 1, 1)
+    next_month = datetime.date(year + 1, 1, 1) if month == 12 else datetime.date(year, month + 1, 1)
     last_day = (next_month - datetime.timedelta(days=1)).day
     return datetime.date(year, month, min(day.day, last_day))
 
@@ -581,43 +579,51 @@ def _validate_bypass_lib(target, body, idx, packages, statuses, findings):
     _check_bypass_lib_alternative(body, target, idx, findings)
 
 
-def _validate_tag_kind(kind, target, body, idx, rules, packages,
-                       statuses, today, findings):
+@dataclass
+class _ValidationContext:
+    """Shared validation state threaded through the per-line checks."""
+
+    rules: dict
+    packages: dict
+    statuses: dict
+    today: datetime.date
+    repo_files: list
+    findings: list
+    seen: dict
+
+
+def _validate_tag_kind(kind, target, body, idx, ctx):
     """Dispatch to the checks for one tag kind."""
     if kind == "OVERRIDE":
-        _validate_override(target, body, idx, rules, findings)
+        _validate_override(target, body, idx, ctx.rules, ctx.findings)
         return
     if kind == "BYPASS":
-        _validate_bypass(target, body, idx, rules, today, findings)
+        _validate_bypass(target, body, idx, ctx.rules, ctx.today, ctx.findings)
         return
-    _validate_bypass_lib(target, body, idx, packages, statuses, findings)
+    _validate_bypass_lib(target, body, idx, ctx.packages, ctx.statuses, ctx.findings)
 
 
-def _process_tag_line(line, idx, in_overrides, seen, rules, packages,
-                      statuses, today, repo_files, findings):
+def _process_tag_line(line, idx, in_overrides, ctx):
     """Run all tag checks for one line when it carries a tag."""
     m = TAG_RE.match(line)
     if not m:
         return
     kind, target, body = m.group(1), m.group(2), m.group(3).strip()
-    target = _canonicalize_tag_target(kind, target, idx, findings)
+    target = _canonicalize_tag_target(kind, target, idx, ctx.findings)
     if not in_overrides:
-        findings.append(("WARN", idx, f"{kind} {target}: tag outside the 'Generalized guide overrides' section"))
+        ctx.findings.append(("WARN", idx, f"{kind} {target}: tag outside the 'Generalized guide overrides' section"))
     scope, body = _extract_scope(
-        body, kind, target, idx, repo_files, findings)
-    _check_duplicate(seen, kind, target, scope, idx, findings)
-    _validate_tag_kind(kind, target, body, idx, rules, packages,
-                       statuses, today, findings)
+        body, kind, target, idx, ctx.repo_files, ctx.findings)
+    _check_duplicate(ctx.seen, kind, target, scope, idx, ctx.findings)
+    _validate_tag_kind(kind, target, body, idx, ctx)
 
 
-def _process_line(line, idx, in_overrides, seen, rules, packages,
-                  statuses, today, repo_files, findings):
+def _process_line(line, idx, in_overrides, ctx):
     """Process one project-guide line; return the overrides-section flag."""
-    _check_decision_line(line, idx, today, findings)
+    _check_decision_line(line, idx, ctx.today, ctx.findings)
     if line.startswith("## "):
         return line.strip().lower() == "## generalized guide overrides"
-    _process_tag_line(line, idx, in_overrides, seen, rules, packages,
-                      statuses, today, repo_files, findings)
+    _process_tag_line(line, idx, in_overrides, ctx)
     return in_overrides
 
 
@@ -640,11 +646,11 @@ def validate(project_text, rules, packages, today, *,
     if generalized_version is not _UNSET:
         _check_adoption(lines, generalized_version, findings)
     in_overrides = False
-    seen = {}
+    ctx = _ValidationContext(
+        rules=rules, packages=packages, statuses=statuses, today=today,
+        repo_files=repo_files, findings=findings, seen={})
     for idx, line in enumerate(lines, start=1):
-        in_overrides = _process_line(
-            line, idx, in_overrides, seen, rules, packages,
-            statuses, today, repo_files, findings)
+        in_overrides = _process_line(line, idx, in_overrides, ctx)
     findings.sort(key=lambda f: f[1])
     return findings
 

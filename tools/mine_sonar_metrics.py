@@ -31,11 +31,13 @@ import re
 import os
 import sys
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from safe_paths import read_text_under, resolve_under  # noqa: E402
+from http_util import open_https  # noqa: E402
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 BASE_URL = "https://sonar.hassanragai.dev"
@@ -208,25 +210,36 @@ def aggregate_counts(
     return totals
 
 
-def build_snapshot(
-    date: str,
-    per_project: Dict[str, Dict[str, Dict[str, int]]],
-    project_keys: Dict[str, str],
-    rule_metadata: Dict[str, Dict[str, str]],
-    editorconfig_severities: Dict[str, str],
-    editorconfig_path: str = "",
-    server: Optional[Dict[str, str]] = None,
-    mining_meta: Optional[Dict[str, Any]] = None,
-    generated_at: Optional[str] = None,
-) -> Dict[str, Any]:
+@dataclass
+class SnapshotData:
+    """Mined inputs for one snapshot (counts, keys, rule metadata)."""
+
+    per_project: Dict[str, Dict[str, Dict[str, int]]]
+    project_keys: Dict[str, str]
+    rule_metadata: Dict[str, Dict[str, str]]
+    editorconfig_severities: Dict[str, str]
+
+
+@dataclass
+class SnapshotMeta:
+    """Provenance recorded beside the mined counts in a snapshot."""
+
+    editorconfig_path: str = ""
+    server: Optional[Dict[str, str]] = None
+    mining_meta: Optional[Dict[str, Any]] = None
+    generated_at: Optional[str] = None
+
+
+def build_snapshot(date: str, data: SnapshotData, meta: Optional[SnapshotMeta] = None) -> Dict[str, Any]:
     """Assemble the dated snapshot document (see README for the schema)."""
-    per_rule = aggregate_counts(per_project)
+    meta = meta or SnapshotMeta()
+    per_rule = aggregate_counts(data.per_project)
     projects_doc: Dict[str, Any] = {}
-    for project, split in per_project.items():
+    for project, split in data.per_project.items():
         open_counts = dict(sorted(split.get("open", {}).items()))
         resolved_counts = dict(sorted(split.get("resolved", {}).items()))
         projects_doc[project] = {
-            "key": project_keys.get(project, ""),
+            "key": data.project_keys.get(project, ""),
             "open": open_counts,
             "resolved": resolved_counts,
             "totals": {
@@ -245,9 +258,9 @@ def build_snapshot(
             rule: {
                 "short_id": short_rule_id(rule),
                 "repo": rule_repo(rule),
-                "name": rule_metadata.get(rule, {}).get("name", short_rule_id(rule)),
-                "sonar_severity": rule_metadata.get(rule, {}).get("severity", ""),
-                "sonar_type": rule_metadata.get(rule, {}).get("type", ""),
+                "name": data.rule_metadata.get(rule, {}).get("name", short_rule_id(rule)),
+                "sonar_severity": data.rule_metadata.get(rule, {}).get("severity", ""),
+                "sonar_type": data.rule_metadata.get(rule, {}).get("type", ""),
                 "open": entry["open"],
                 "resolved": entry["resolved"],
                 "total": entry["total"],
@@ -259,17 +272,17 @@ def build_snapshot(
     return {
         "schema_version": 1,
         "date": date,
-        "generated_at_utc": generated_at
+        "generated_at_utc": meta.generated_at
         or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "server": server or {"base_url": BASE_URL, "version": "", "status": ""},
+        "server": meta.server or {"base_url": BASE_URL, "version": "", "status": ""},
         "projects": projects_doc,
         "totals": totals_doc,
         "editorconfig": {
-            "path": editorconfig_path,
-            "severities": dict(sorted(editorconfig_severities.items())),
+            "path": meta.editorconfig_path,
+            "severities": dict(sorted(data.editorconfig_severities.items())),
         },
         "baseline_reference": {"date": BASELINE_DATE, "counts_by_short_id": BASELINE_COUNTS},
-        "mining": mining_meta or {},
+        "mining": meta.mining_meta or {},
     }
 
 
@@ -951,20 +964,22 @@ def _sonar_call(path: str) -> Dict[str, Any]:
         def redirect_request(self, *args):  # noqa: D102
             raise RuntimeError("redirect refused, verify the endpoint")
 
-    request = urllib.request.Request(BASE_URL + path)
-    request.add_header("Accept", "application/json")
     # Cloudflare bans Python-urllib's default UA (Error 1010); send a browser UA.
-    request.add_header("User-Agent", BROWSER_UA)
+    headers = {"Accept": "application/json", "User-Agent": BROWSER_UA}
+    request_hook = None
     token = os.environ.get("SONAR_TOKEN", "")
     if token:
-        request.add_header("Authorization", f"Bearer {token}")
+        headers["Authorization"] = f"Bearer {token}"
     elif add_surrogate_to_request is not None:
-        add_surrogate_to_request(
-            request, CONNECTOR_NAME, allowed_hosts=["sonar.hassanragai.dev"]
-        )
+        def request_hook(request):
+            add_surrogate_to_request(
+                request, CONNECTOR_NAME, allowed_hosts=["sonar.hassanragai.dev"]
+            )
     else:
         raise RuntimeError("no Sonar auth: set SONAR_TOKEN or run where the Muse credential helper exists")
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as resp:
+    opener = urllib.request.build_opener(NoRedirect())
+    with open_https(BASE_URL + path, headers=headers, timeout=30,
+                    opener=opener, request_hook=request_hook) as resp:
         return read_json_response(resp)
 
 
@@ -1195,14 +1210,18 @@ def run(args: argparse.Namespace) -> int:
             return 2
         per_project, rule_metadata, server, project_keys = live
     snapshot = build_snapshot(
-        date=date,
-        per_project=per_project,
-        project_keys=project_keys,
-        rule_metadata=rule_metadata,
-        editorconfig_severities=severities,
-        editorconfig_path=str(editorconfig_path),
-        server=server,
-        mining_meta=mining_meta,
+        date,
+        SnapshotData(
+            per_project=per_project,
+            project_keys=project_keys,
+            rule_metadata=rule_metadata,
+            editorconfig_severities=severities,
+        ),
+        SnapshotMeta(
+            editorconfig_path=str(editorconfig_path),
+            server=server,
+            mining_meta=mining_meta,
+        ),
     )
     previous_path = find_previous_snapshot(snapshot_dir, date)
     previous = load_snapshot(previous_path) if previous_path else None

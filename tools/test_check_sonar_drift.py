@@ -264,7 +264,8 @@ class TestRunCheckAndMain(unittest.TestCase):
             self.addCleanup(os.chdir, os.getcwd())
             os.chdir(tmp)
             path = self._editorconfig(tmp, {"S1": "error"})
-            report = drift.run_check(FakeClient(active, active), path, projects={"P": "key-1"})
+            report = drift.run_check(
+                FakeClient(active, active), path, drift.DriftOptions(projects={"P": "key-1"}))
         self.assertFalse(report["drift"])
         self.assertEqual(report["profiles"][0]["counts"]["matched"], 1)
         json.dumps(report)  # JSON-serializable

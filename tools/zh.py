@@ -83,6 +83,20 @@ def find_guide():
     return None
 
 
+def _load_zh_config():
+    """Repo-local zh.json: chars_allow (globs), drift_args (extra args)."""
+    cfg_path = pathlib.Path(__file__).resolve().parent.parent / "zh.json"
+    if cfg_path.is_file():
+        try:
+            return json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+    return {}
+
+
+ZH_CONFIG = _load_zh_config()
+
+
 def result(name, status, detail=""):
     return {"check": name, "status": status, "detail": detail}
 
@@ -162,7 +176,8 @@ def check_chars(args):
     targets = staged_files() if args.staged else ["."]
     if args.staged and not targets:
         return result("chars", "skip", "nothing staged")
-    code, out = run([sys.executable, str(script), *targets])
+    allow = [a for g in ZH_CONFIG.get("chars_allow", []) for a in ("--allow", g)]
+    code, out = run([sys.executable, str(script), *targets, *allow])
     detail = out.splitlines()[-1] if out else ""
     if code != 0 and out:
         detail = out.splitlines()[0] + f" (+{len(out.splitlines()) - 2} more)"
@@ -271,6 +286,21 @@ def _lint_hadolint():
     return ("hadolint", code)
 
 
+def _lint_ruff(args, staged):
+    files = _lint_files(args, staged, (".py",), ["tools"])
+    if not files:
+        return None
+    if not (shutil.which("ruff") or _module_available("ruff")):
+        return None
+    code, out = run([sys.executable, "-m", "ruff", "check", *files])
+    return _pass_fail_result("ruff", code, out)
+
+
+def _module_available(name):
+    import importlib.util
+    return importlib.util.find_spec(name) is not None
+
+
 def _lint_skip_hint():
     if pathlib.Path(PACKAGE_JSON).is_file() and not pathlib.Path("node_modules").is_dir():
         return "run npm ci first"
@@ -279,7 +309,7 @@ def _lint_skip_hint():
 
 def check_lint(args):
     staged = staged_files() if args.staged else []
-    entries = (_lint_eslint(args, staged), _lint_stylelint(args, staged), _lint_actionlint(), _lint_hadolint())
+    entries = (_lint_eslint(args, staged), _lint_stylelint(args, staged), _lint_actionlint(), _lint_hadolint(), _lint_ruff(args, staged))
     ran = [entry for entry in entries if entry is not None]
     if not ran:
         return result("lint", "skip", _lint_skip_hint())
@@ -439,7 +469,7 @@ GRANULAR = {
     "chars": check_chars,
     "ci": lambda a: check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT]),
     "health": check_health,
-    "drift": lambda a: check_script("drift", ["check_sonar_drift.py", "sonar-drift-check/check_sonar_drift.py"]),
+    "drift": lambda a: check_script("drift", ["check_sonar_drift.py", "sonar-drift-check/check_sonar_drift.py"], extra=list(ZH_CONFIG.get("drift_args", []))),
     "metrics": lambda a: check_script("metrics", ["mine_sonar_metrics.py", "sonar_metrics.py", "metrics-loop/mine_sonar_metrics.py"]),
     "format": check_format,
     "lint": check_lint,
@@ -794,6 +824,16 @@ def _hook_cs_findings(files):
     _append_finding(findings, _hook_format_finding(cs_files))
     findings += _hook_build_findings(cs_files)
     return findings
+
+
+def _hook_ruff_findings(files):
+    py_files = [f for f in files if f.endswith(".py")]
+    if not py_files or not _module_available("ruff"):
+        return []
+    code, out = run([sys.executable, "-m", "ruff", "check", *py_files])
+    if code == 0:
+        return []
+    return [line for line in out.splitlines() if line.strip()][:20]
 
 
 def _collect_hook_findings(files):
