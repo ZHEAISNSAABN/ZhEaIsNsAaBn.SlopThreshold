@@ -81,13 +81,13 @@ class LintRuffTests(unittest.TestCase):
         with mock.patch.object(zh, "_lint_files", return_value=["tools/x.py"]), \
              mock.patch.object(zh, "_module_available", return_value=True), \
              mock.patch.object(zh, "run", return_value=(0, "")):
-            self.assertEqual(zh._lint_ruff(self._args(), [])["status"], "pass")
+            self.assertEqual(zh._lint_ruff(self._args(), []), ("ruff", 0))
 
     def test_findings_fail(self):
         with mock.patch.object(zh, "_lint_files", return_value=["tools/x.py"]), \
              mock.patch.object(zh, "_module_available", return_value=True), \
              mock.patch.object(zh, "run", return_value=(1, "x.py:1:1 F401")):
-            self.assertEqual(zh._lint_ruff(self._args(), [])["status"], "fail")
+            self.assertEqual(zh._lint_ruff(self._args(), []), ("ruff", 1))
 
 
 class HookRuffTests(unittest.TestCase):
@@ -123,15 +123,22 @@ class LicenceSplitTests(unittest.TestCase):
         self.assertTrue(health._licence_is_permissive("MIT   AND\t Apache-2.0"))
 
 
-class PkgReTests(unittest.TestCase):
+class FindPackagesTests(unittest.TestCase):
     def test_dotnet_package(self):
-        self.assertEqual(tags.PKG_RE.findall("`ZhEaIsNsAaBn.LayerResponse`"), ["ZhEaIsNsAaBn.LayerResponse"])
+        self.assertEqual(tags.find_packages("`ZhEaIsNsAaBn.LayerResponse`"), ["ZhEaIsNsAaBn.LayerResponse"])
 
     def test_npm_package(self):
-        self.assertEqual(tags.PKG_RE.findall("`@zheaisnsaabn/page-model`"), ["@zheaisnsaabn/page-model"])
+        self.assertEqual(tags.find_packages("`@zheaisnsaabn/page-model`"), ["@zheaisnsaabn/page-model"])
 
     def test_trailing_dot_rejected(self):
-        self.assertEqual(tags.PKG_RE.findall("`ZhEaIsNsAaBn.`"), [])
+        self.assertEqual(tags.find_packages("`ZhEaIsNsAaBn.`"), [])
+
+    def test_double_dot_and_unquoted_rejected(self):
+        self.assertEqual(tags.find_packages("`ZhEaIsNsAaBn..LayerResponse` and ZhEaIsNsAaBn.Sql"), [])
+
+    def test_mixed_text_order(self):
+        text = "use `ZhEaIsNsAaBn.Sql` with `@zheaisnsaabn/page-builder`, not `Other.Package`"
+        self.assertEqual(tags.find_packages(text), ["ZhEaIsNsAaBn.Sql", "@zheaisnsaabn/page-builder"])
 
 
 if __name__ == "__main__":

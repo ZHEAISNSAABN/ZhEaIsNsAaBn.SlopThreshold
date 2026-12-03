@@ -135,7 +135,7 @@ jobs:
         id: coverage
         run: |
           python3 -m pip install --quiet -r tools/requirements-test.txt
-          python3 -m coverage run --source=tools -m pytest tools -q --alluredir=artifacts/allure-results --junitxml=artifacts/junit.xml -p no:cacheprovider
+          python3 -m coverage run --source=tools,skill/stack_code_review,pypi,pypi-prefix/src -m pytest tools -q --alluredir=artifacts/allure-results --junitxml=artifacts/junit.xml -p no:cacheprovider
           python3 -m coverage xml -o artifacts/coverage.xml
           python3 -m coverage json -o artifacts/coverage-summary.json
           python3 -m coverage html -d artifacts/reports-input/coverage
