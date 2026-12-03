@@ -1,52 +1,57 @@
-"""Tests for tools/http_util.py (https-only opener)."""
+"""Tests for tools/http_util.py (https-only opener).
+
+unittest style: the CI unit-test step runs unittest discover without
+pytest installed.
+"""
 import pathlib
 import sys
+import unittest
 import urllib.request
 from unittest import mock
-
-import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import http_util
 
 
-@pytest.mark.parametrize("url", [
-    "http://example.test/x",
-    "file:///etc/passwd",
-    "ftp://example.test/x",
-    "//example.test/x",
-    "example.test/x",
-    "",
-])
-def test_rejects_non_https(url):
-    with mock.patch("urllib.request.urlopen") as urlopen:
-        with pytest.raises(ValueError):
-            http_util.open_https(url)
-        urlopen.assert_not_called()
+class TestOpenHttps(unittest.TestCase):
+    def test_rejects_non_https(self):
+        for url in ("http://example.test/x", "file:///etc/passwd",
+                    "ftp://example.test/x", "//example.test/x",
+                    "example.test/x", ""):
+            with self.subTest(url=url):
+                with mock.patch("urllib.request.urlopen") as urlopen:
+                    with self.assertRaises(ValueError):
+                        http_util.open_https(url)
+                    urlopen.assert_not_called()
 
+    def test_accepts_https_and_builds_request(self):
+        sentinel = object()
+        with mock.patch("urllib.request.urlopen", return_value=sentinel) as urlopen:
+            result = http_util.open_https(
+                "https://example.test/x", data=b"body",
+                headers={"Authorization": "Bearer token"}, timeout=7)
+        self.assertIs(result, sentinel)
+        req = urlopen.call_args.args[0]
+        self.assertIsInstance(req, urllib.request.Request)
+        self.assertEqual(req.full_url, "https://example.test/x")
+        self.assertEqual(req.data, b"body")
+        self.assertEqual(req.get_header("Authorization"), "Bearer token")
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 7)
 
-def test_accepts_https_and_builds_request():
-    sentinel = object()
-    with mock.patch("urllib.request.urlopen", return_value=sentinel) as urlopen:
+    def test_request_hook_and_opener(self):
+        seen = {}
+
+        def hook(req):
+            seen["url"] = req.full_url
+
+        opener = mock.Mock()
+        opener.open.return_value = "opened"
         result = http_util.open_https(
-            "https://example.test/x", data=b"body",
-            headers={"Authorization": "Bearer t"}, timeout=7)
-    assert result is sentinel
-    req = urlopen.call_args.args[0]
-    assert isinstance(req, urllib.request.Request)
-    assert req.full_url == "https://example.test/x"
-    assert req.data == b"body"
-    assert req.get_header("Authorization") == "Bearer t"
-    assert urlopen.call_args.kwargs["timeout"] == 7
+            "https://example.test/y", opener=opener, request_hook=hook)
+        self.assertEqual(result, "opened")
+        self.assertEqual(seen["url"], "https://example.test/y")
+        opener.open.assert_called_once()
 
 
-def test_request_hook_and_custom_opener():
-    seen = []
-    opener = mock.Mock()
-    opener.open.return_value = "resp"
-    result = http_util.open_https(
-        "https://example.test/y", opener=opener,
-        request_hook=lambda req: seen.append(req.full_url))
-    assert result == "resp"
-    assert seen == ["https://example.test/y"]
-    opener.open.assert_called_once()
+if __name__ == "__main__":
+    unittest.main()
