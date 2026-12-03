@@ -274,6 +274,24 @@ class EvidenceTests(unittest.TestCase):
             health.write_evidence("Directory.Packages.props", [("Nope", "1.0.0", "PASS", {})], TODAY)
         self.assertIn("could not place", buf.getvalue())
 
+    def test_load_exemptions_nested_relative_path(self):
+        # Regression: resolve_under joins relative paths onto the root,
+        # so passing base / "health-gate.json" doubled the directory
+        # and exemptions silently never loaded for nested pack paths.
+        with tempfile.TemporaryDirectory() as td:
+            pack = pathlib.Path(td) / "packs" / "frontend-lint-pack"
+            pack.mkdir(parents=True)
+            (pack / "health-gate.json").write_text(
+                '{"exemptions": {"rxjs": {"bypass": {"approved": "H", "review": "2027-06-01"}}}}',
+                encoding="utf-8")
+            cwd = os.getcwd()
+            os.chdir(td)
+            try:
+                loaded = health.load_exemptions("packs/frontend-lint-pack/package.json")
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(loaded["rxjs"]["bypass"]["review"], "2027-06-01")
+
     def test_load_exemptions(self):
         self.assertEqual(health.load_exemptions(None), {})
         pathlib.Path("health-gate.json").write_text(json.dumps({"exemptions": {"P": {"buildOnly": True}}}), encoding="utf-8")

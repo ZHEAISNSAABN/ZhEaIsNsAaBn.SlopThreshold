@@ -1,0 +1,11 @@
+{
+  "exemptions": {
+    "rxjs": {
+      "bypass": {
+        "approved": "Hassan Ragai",
+        "review": "2027-06-01",
+        "reason": "RxJS 8 is not stable; 7.8.2 is the latest stable release and sits outside the ST-DEP-02 freshness window through no fault of the pin. Revisit at the review date or when RxJS 8 ships stable, whichever comes first."
+      }
+    }
+  }
+}

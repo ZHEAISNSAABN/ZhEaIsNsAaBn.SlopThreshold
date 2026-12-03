@@ -22,9 +22,11 @@ Overrides and bypasses of generalized rules are listed under
 
 ## Generalized guide overrides
 
-<!-- No tags yet. Add OVERRIDE (DEFAULT rules), BYPASS (REQUIRED rules,
-     with approver and review date) or BYPASS-LIB (one package) lines
-     here. Validate with the bypass-tag validator before merging. -->
+<!-- Add OVERRIDE (DEFAULT rules), BYPASS (REQUIRED rules, with approver
+     and review date) or BYPASS-LIB (one package) lines here. Validate
+     with the bypass-tag validator before merging. -->
+
+- BYPASS ST-FE-DEP-01: rxjs 7.8.2 stays pinned while RxJS 8 is not stable (latest stable sits outside the health-gate window) -- approved: Hassan Ragai, review: 2027-06-01
 
 ## Open decisions
 

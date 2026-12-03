@@ -101,6 +101,53 @@ class GlobTests(unittest.TestCase):
         self.assertTrue(v.scope_matches("src\\a.cs", ["src/a.cs"]))
         self.assertFalse(v.scope_matches("src", ["other/a.cs"]))
 
+    def test_invalid_range_is_literal_not_crash(self):
+        # The old regex translator raised re.error on [z-a]; the DP
+        # matcher reads a reversed range as literal characters.
+        self.assertTrue(v.scope_matches("src/[z-a].cs", ["src/z.cs"]))
+        self.assertTrue(v.scope_matches("src/[z-a].cs", ["src/-.cs"]))
+        self.assertFalse(v.scope_matches("src/[z-a].cs", ["src/m.cs"]))
+
+    def test_adversarial_pattern_stays_fast(self):
+        pattern = "**/**/**/a*a*a*a*a*b"
+        path = "x/" * 60 + "a" * 120
+        self.assertFalse(v.scope_matches(pattern, [path]))
+        self.assertTrue(v.scope_matches(pattern, [path + "b"]))
+
+    def test_double_star_mid_pattern(self):
+        self.assertTrue(v.scope_matches("a**b", ["axxb"]))
+        self.assertTrue(v.scope_matches("a**b", ["a/x/b"]))
+        self.assertTrue(v.scope_matches("a/**/b", ["a/b"]))
+        self.assertFalse(v.scope_matches("a/**/b", ["ab"]))
+
+
+class TagLineParserTests(unittest.TestCase):
+    def test_valid_forms(self):
+        self.assertEqual(
+            v.parse_tag_line("- OVERRIDE ST-PAT-09: max 60 - reason"),
+            ("OVERRIDE", "ST-PAT-09", "max 60 - reason"))
+        self.assertEqual(
+            v.parse_tag_line("  * BYPASS-LIB ZhEaIsNsAaBn.Sql: hand-rolled"),
+            ("BYPASS-LIB", "ZhEaIsNsAaBn.Sql", "hand-rolled"))
+        self.assertEqual(
+            v.parse_tag_line("- BYPASS ST-SEC-16:reason"),
+            ("BYPASS", "ST-SEC-16", "reason"))
+
+    def test_last_colon_wins(self):
+        self.assertEqual(
+            v.parse_tag_line("- OVERRIDE ST-X-01: a:b:c"),
+            ("OVERRIDE", "ST-X-01", "a:b:c"))
+
+    def test_rejected_forms(self):
+        self.assertIsNone(v.parse_tag_line("-OVERRIDE ST-X-01: no space"))
+        self.assertIsNone(v.parse_tag_line("- OVERRIDE ST-X-01 : space before colon"))
+        self.assertIsNone(v.parse_tag_line("- BYPASSX ST-X-01: bad kind"))
+        self.assertIsNone(v.parse_tag_line("- OVERRIDE : empty target"))
+        self.assertIsNone(v.parse_tag_line("text - OVERRIDE ST-X-01: not a bullet"))
+        self.assertIsNone(v.parse_tag_line("- override ST-X-01: lowercase"))
+        self.assertIsNone(v.parse_tag_line("- BYPASS " + "x" * 5000))
+
+
     def test_collect_repo_files_skips_git(self):
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
