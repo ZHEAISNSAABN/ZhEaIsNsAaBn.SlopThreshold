@@ -3,6 +3,7 @@ Sonar/upsert paths, report_pdf rendering and codeql_report edges.
 Network and subprocess are mocked. Unittest style."""
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -256,6 +257,7 @@ class PrCommentTests(unittest.TestCase):
                 self.assertIn(pr_comment.MARKER, buf.getvalue())
 
 
+@unittest.skipUnless(importlib.util.find_spec("reportlab"), "reportlab not installed in this step")
 class ReportPdfTests(unittest.TestCase):
     MANIFEST = {"project": {"name": "ZhEaIsNsAaBn.SlopThreshold", "version": "2.1.0",
                             "branch": "Dev", "commit": "abc123def456", "status": "passed"},
