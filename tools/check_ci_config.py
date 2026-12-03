@@ -353,6 +353,15 @@ def _props_findings(path):
 PROPS_NAMES = ("Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets")
 
 
+# Directories a repo scan never descends into: VCS, build output, and the
+# pip-model tools venv (its bundled packs carry their own props/workflows).
+SKIP_PARTS = (".git", "bin", "obj", "node_modules", ".venv", ".venv-tools")
+
+
+def _skipped(path):
+    return any(part in SKIP_PARTS for part in path.parts)
+
+
 
 def _props_candidates(p):
     """CPM files under one root path, before dedupe and skip filters."""
@@ -371,7 +380,7 @@ def iter_props(roots):
     seen = set()
     for root in roots:
         for f in _props_candidates(pathlib.Path(root)):
-            if any(part in (".git", "bin", "obj", "node_modules") for part in f.parts):
+            if _skipped(f):
                 continue
             key = str(f)
             if key in seen:
@@ -432,8 +441,8 @@ def _candidates_for_root(p):
         return [p]
     wf = p / GITHUB_DIR / "workflows"
     if not wf.is_dir():
-        return sorted(p.rglob("*.y*ml"))
-    candidates = sorted(wf.rglob("*.y*ml"))
+        return [f for f in sorted(p.rglob("*.y*ml")) if not _skipped(f)]
+    candidates = [f for f in sorted(wf.rglob("*.y*ml")) if not _skipped(f)]
     actions = p / GITHUB_DIR / "actions"
     if actions.is_dir():
         candidates += sorted(actions.glob("*/action.y*ml"))
