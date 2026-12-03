@@ -182,6 +182,14 @@ jobs:
           sonar-token: ${{ secrets.SONAR_TOKEN }}
           sonar-badge-token: ${{ secrets.SONAR_BADGE_TOKEN }}
 
+      - name: Upload reports manifest for the PR gate comment
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reports-input
+          path: artifacts/reports-input/manifest.json
+          if-no-files-found: ignore
+
       - name: Upload reports site
         if: ${{ !cancelled() && steps.reports.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -323,3 +331,53 @@ jobs:
           name: codeql-sarif
           path: artifacts/codeql/*.sarif
           if-no-files-found: ignore
+
+  # The agreed PR feedback loop: one gate summary comment per PR, updated
+  # in place on every push (deterministic checks + Sonar measures + CodeQL
+  # summary). Same-repo PRs only: fork tokens are read-only anyway, and
+  # the home Sonar runner never executes fork code.
+  pr-comment:
+    name: PR gate comment
+    needs: build
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+      SONAR_BRANCH: ${{ github.base_ref }}
+      SONAR_PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download reports manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reports-input
+          path: artifacts/reports-input
+
+      - name: Download CodeQL SARIF (promotion PRs only)
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: codeql-sarif
+          path: artifacts/codeql
+
+      - name: Post or update the gate comment
+        shell: bash
+        run: |
+          SARIF=$(ls artifacts/codeql/*.sarif 2>/dev/null | head -1 || true)
+          if [ -n "$SARIF" ]; then cp "$SARIF" artifacts/codeql.sarif; fi
+          python3 tools/pr_comment.py \
+            --repo "${{ github.repository }}" \
+            --pr "${{ github.event.pull_request.number }}" \
+            --reports-url "https://hassanragai.dev/BuildReports/slopthreshold/"

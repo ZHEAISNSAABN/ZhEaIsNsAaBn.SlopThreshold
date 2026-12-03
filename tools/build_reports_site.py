@@ -176,9 +176,13 @@ def collect_reports(runner=run, sonar_token=None):
     reports.append(_result("health", "Package health gate (own pins)", code, out))
 
     if sonar_token:
+        # Drift is report-only until the staged pinning batches land:
+        # unpinned BLOCKER/CRITICAL rules are known, tracked debt, not a
+        # gate failure. --fail-on never keeps the card honest (counts in
+        # the summary) without failing the whole gate.
         code, out = runner([sys.executable, "tools/check_sonar_drift.py",
                             "--editorconfig", "packs/editorconfig-pack/.editorconfig",
-                            "--json"])
+                            "--json", "--fail-on", "never"])
         reports.append(_result("drift", "Sonar profile drift vs pack", code, out,
                                md=_drift_markdown(code, out)))
         code, out = runner([sys.executable, "tools/mine_sonar_metrics.py"])
@@ -230,8 +234,8 @@ def build_manifest(reports, *, version, branch, commit, rules_count, coverage_kn
             entry["textFile"] = f"{r['slug']}.txt"
         manifest_reports.append(entry)
     badges = [
-        {"slug": "rules", "label": "style guide",
-         "message": f"{rules_count} rules", "status": "info"},
+        {"slug": "rules", "label": "SlopThreshold",
+         "message": f"{rules_count} rules", "status": "info", "icon": "brand"},
         {"slug": "version", "label": "version",
          "message": f"v{version}", "status": "info"},
     ]
@@ -277,7 +281,7 @@ def write_outputs(manifest, reports, out_dir=OUT):
 def main():
     reports = collect_reports()
     version = (ROOT / "VERSION").read_text().strip()
-    rules = len(set(re.findall(r"(?:ST|SG)-[A-Z0-9-]+-\d+",
+    rules = len(set(re.findall(r"ST-[A-Z0-9-]+-\d+",
                                (ROOT / "docs/style-guide.md").read_text())))
     manifest = build_manifest(
         reports, version=version,
