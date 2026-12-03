@@ -3,12 +3,14 @@
 # default; ZH_PREPUSH_TESTS=1 adds them). ZH_HOOKS=off skips.
 set -u
 [ "${ZH_HOOKS:-on}" = "off" ] && exit 0
-if [ -f tools/zh.py ]; then
-  if [ "${ZH_PREPUSH_TESTS:-0}" = "1" ]; then
-    python3 tools/zh.py pr
-  else
-    python3 tools/zh.py pr --skip test
-  fi
+if [ "${ZH_PREPUSH_TESTS:-0}" = "1" ]; then
+  bash scripts/zh.sh pr
 else
-  echo "pre-push: tools/zh.py not found; run zh adopt. Skipping local checks (CI enforces)."
+  bash scripts/zh.sh pr --skip test
 fi
+rc=$?
+if [ "$rc" = "127" ]; then
+  echo "pre-push: zh not installed; run bash scripts/install-tools.sh. Skipping local checks (CI enforces)."
+  exit 0
+fi
+exit "$rc"

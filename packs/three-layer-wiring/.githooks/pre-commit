@@ -3,8 +3,10 @@
 # CI is the hard gate; this is the fast local mirror. ZH_HOOKS=off skips.
 set -u
 [ "${ZH_HOOKS:-on}" = "off" ] && exit 0
-if [ -f tools/zh.py ]; then
-  python3 tools/zh.py check --staged --skip drift,metrics
-else
-  echo "pre-commit: tools/zh.py not found; run zh adopt. Skipping local checks (CI enforces)."
+bash scripts/zh.sh check --staged --skip drift,metrics
+rc=$?
+if [ "$rc" = "127" ]; then
+  echo "pre-commit: zh not installed; run bash scripts/install-tools.sh. Skipping local checks (CI enforces)."
+  exit 0
 fi
+exit "$rc"

@@ -2,7 +2,7 @@ import pathlib
 import tempfile
 import unittest
 
-from check_characters import check_file, main
+from check_characters import check_file, iter_files, main
 
 
 class TestCharacters(unittest.TestCase):
@@ -43,6 +43,19 @@ class TestCharacters(unittest.TestCase):
     def test_allow_glob_exempts_code_file(self):
         p = self._file("ar.json", '{"greeting": "\u0645\u0631\u062d\u0628\u0627"}\n')
         self.assertEqual(main(["--allow", "ar.json", str(p)]), 0)
+
+    def test_venv_tools_dir_is_skipped(self):
+        # The pip model's tools venv lives in the tree; a full-tree scan
+        # must not descend into it.
+        root = pathlib.Path(tempfile.mkdtemp())
+        venv_file = root / ".venv-tools" / "lib" / "x.py"
+        venv_file.parent.mkdir(parents=True)
+        venv_file.write_text("# \u2014\n", encoding="utf-8")
+        real = root / "a.cs"
+        real.write_text("// ok\n", encoding="utf-8")
+        found = [str(f) for f in iter_files([str(root)])]
+        self.assertIn(str(real), found)
+        self.assertNotIn(str(venv_file), found)
 
 
 if __name__ == "__main__":

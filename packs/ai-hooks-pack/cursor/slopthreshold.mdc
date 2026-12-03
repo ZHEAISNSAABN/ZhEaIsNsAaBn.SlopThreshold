@@ -3,9 +3,9 @@ description: SlopThreshold enforcement - run zh hook after edits
 alwaysApply: true
 ---
 
-After editing any file, run `python3 tools/zh.py hook <edited-files>` and fix
+After editing any file, run `bash scripts/zh.sh hook <edited-files>` and fix
 every finding before continuing. Findings are tagged with guide rule IDs
 (ST-FMT-13 human characters, ST-SEC-15 CI config, ST-DEP package health).
-Before finishing a task, run `python3 tools/zh.py check --skip drift`.
+Before finishing a task, run `bash scripts/zh.sh check --skip drift`.
 The style guide (docs/style-guide.md or the project STYLE_GUIDE.md) is the
 source of truth; deterministic checks outrank style preferences.

@@ -8,7 +8,9 @@ scoped by its Layer discipline section to judgment findings only.
 ## Hooks by moment
 
 Hooks are thin dispatchers — one small script per git moment, all logic in
-`tools/zh.py` (the same granular/composite split as the commands):
+the `zh` CLI (the same granular/composite split as the commands). Hooks
+call `scripts/zh.sh`, which resolves the CLI from the repo venv
+(`.venv-tools`, pip model), PATH, or a vendored `tools/zh.py`:
 
 | Hook | Runs | Purpose |
 |---|---|---|
@@ -26,9 +28,14 @@ the copying).
 
 1. Copy `.githooks/pre-commit`, `.gitleaks.toml`, `.hadolint.yaml`,
    `.github/actionlint.yaml`, `.github/workflows/quality.yml` into the repo.
-2. Copy `validate_guide_tags.py` and `check_package_health.py` into
-   `tools/`, plus the generalized guide as `tools/GENERALIZED_STYLE_GUIDE.md`
-   (the validator's default search path) or pass `--generalized`.
+2. Install the checkers, one of two models:
+   - Pip (preferred): `zh adopt --pip` writes `requirements-tools.txt`
+     pinning `slopthreshold`; run `bash scripts/install-tools.sh` to
+     install it into `.venv-tools`. Nothing lands in `tools/`.
+   - Vendored: `zh adopt` copies `validate_guide_tags.py` and
+     `check_package_health.py` into `tools/`, plus the generalized guide
+     as `tools/GENERALIZED_STYLE_GUIDE.md` (the validator's default
+     search path) or pass `--generalized`.
 3. Enable the hook: `git config core.hooksPath .githooks`.
 4. Install local tools: gitleaks, actionlint, hadolint (versions pinned in
    the workflow: gitleaks 8.30.1, actionlint 1.7.12, hadolint 2.15.1 —

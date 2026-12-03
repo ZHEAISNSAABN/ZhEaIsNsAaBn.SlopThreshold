@@ -20,6 +20,7 @@ Composite commands (one per moment; humans and hooks run these):
   zh pr          check + build + test (local mirror of CI)
   zh release     pr + health evidence refresh + metrics
   zh adopt       install packs, starter guide, tools and hook into a repo
+                 (--pip pins slopthreshold instead of copying tools/)
   zh doctor      tool availability, pins and repo wiring status
 
 Every command is a thin wrapper: the real work stays in the existing
@@ -29,6 +30,7 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
+import importlib.util
 import json
 import os
 import os
@@ -84,13 +86,18 @@ def find_guide():
 
 
 def _load_zh_config():
-    """Repo-local zh.json: chars_allow (globs), drift_args (extra args)."""
-    cfg_path = pathlib.Path(__file__).resolve().parent.parent / "zh.json"
-    if cfg_path.is_file():
-        try:
-            return json.loads(cfg_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+    """Repo-local zh.json: chars_allow (globs), drift_args (extra args).
+
+    Vendored layout keeps zh.json beside tools/ (parent of zh.py's folder);
+    the pip-installed layout has no repo-relative anchor, so fall back to
+    the working directory (zh runs from the repo root)."""
+    here = pathlib.Path(__file__).resolve().parent
+    for cfg_path in [here.parent / "zh.json", pathlib.Path.cwd() / "zh.json"]:
+        if cfg_path.is_file():
+            try:
+                return json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {}
     return {}
 
 
@@ -203,7 +210,7 @@ def check_chars(args):
     targets = staged_files() if args.staged else ["."]
     if args.staged and not targets:
         return result("chars", "skip", "nothing staged")
-    allow = [a for g in ZH_CONFIG.get("chars_allow", []) for a in ("--allow", g)]
+    allow = _chars_allow_args()
     code, out = run([sys.executable, str(script), *targets, *allow])
     detail = out.splitlines()[-1] if out else ""
     if code != 0 and out:
@@ -604,6 +611,43 @@ def _adopt_hooks(source, target, copied):
             _adopt_copy(copied, target, hook, target / ".githooks" / hook.name)
 
 
+def _adopt_scripts(source, target, copied):
+    scripts_dir = source / "three-layer-wiring" / "scripts"
+    if not scripts_dir.is_dir():
+        return
+    for script in sorted(scripts_dir.iterdir()):
+        if script.is_file():
+            _adopt_copy(copied, target, script, target / "scripts" / script.name)
+
+
+def _zh_version():
+    """The slopthreshold version to pin: installed package, else repo VERSION."""
+    if importlib.util.find_spec("slopthreshold") is not None:
+        from slopthreshold import __version__
+        return __version__
+    for candidate in [HERE.parent / "VERSION", HERE.parent.parent / "VERSION"]:
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8").strip()
+    return None
+
+
+def _adopt_pip(target, copied):
+    """Pip model: pin the tools instead of copying them into tools/."""
+    version = _zh_version()
+    pin = f"slopthreshold=={version}" if version else "slopthreshold  # pin me: version unknown at adopt time"
+    req = target / "requirements-tools.txt"
+    req.write_text(pin + "\n", encoding="utf-8")
+    copied.append(str(req.relative_to(target)))
+    gitignore = target / ".gitignore"
+    existing = gitignore.read_text(encoding="utf-8") if gitignore.is_file() else ""
+    if ".venv-tools/" not in existing:
+        with gitignore.open("a", encoding="utf-8") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            f.write(".venv-tools/\n")
+        copied.append(".gitignore (.venv-tools/)")
+
+
 def _print_adopted(kind, copied):
     print(f"Adopted {kind} pack: {len(copied)} files")
     for c in copied:
@@ -637,11 +681,19 @@ def adopt(args):
     _adopt_editorconfig(source, target, kind, copied)
     _adopt_frontend(source, target, kind, copied)
     _adopt_starter(source, target, kind, copied)
-    _adopt_tools(source, target, copied)
+    pip_mode = getattr(args, "pip", False)
+    if pip_mode:
+        _adopt_pip(target, copied)
+    else:
+        _adopt_tools(source, target, copied)
     _adopt_hooks(source, target, copied)
+    _adopt_scripts(source, target, copied)
     _print_adopted(kind, copied)
     _adopt_ai_pack(target, copied)
-    print("Next: git config core.hooksPath .githooks && python3 tools/zh.py doctor")
+    if pip_mode:
+        print("Next: bash scripts/install-tools.sh && git config core.hooksPath .githooks && scripts/zh.sh doctor")
+    else:
+        print("Next: git config core.hooksPath .githooks && python3 tools/zh.py doctor")
     return 0
 
 
@@ -735,11 +787,15 @@ def _append_finding(findings, finding):
         findings.append(finding)
 
 
+def _chars_allow_args():
+    return [a for g in ZH_CONFIG.get("chars_allow", []) for a in ("--allow", g)]
+
+
 def _hook_chars_finding(files):
     script = find_tool(CHECK_CHARACTERS_PY, HUMAN_CHARACTERS_SCRIPT)
     if not script:
         return None
-    code, out = run([sys.executable, str(script), *files])
+    code, out = run([sys.executable, str(script), *files, *_chars_allow_args()])
     if code == 0:
         return None
     return "ST-FMT-13/14/15 human characters:\n" + out
@@ -918,7 +974,24 @@ def doctor(args):
     rows.append(result("health", "pass" if find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT) else "skip", ""))
     hook = pathlib.Path(".githooks/pre-commit").is_file()
     rows.append(result("hook", "pass" if hook else "skip", "installed" if hook else "run zh adopt"))
+    rows.append(_doctor_pin_row())
     return emit(rows, args.json)
+
+
+def _doctor_pin_row():
+    """Pip model: report the requirements-tools.txt pin vs the installed zh."""
+    req = pathlib.Path("requirements-tools.txt")
+    if not req.is_file():
+        return result("pin", "skip", "vendored tools (no requirements-tools.txt)")
+    pin = ""
+    for line in req.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("slopthreshold=="):
+            pin = line.split("==", 1)[1].strip()
+    installed = _zh_version() or "unknown"
+    if pin and pin == installed:
+        return result("pin", "pass", f"slopthreshold=={pin}")
+    return result("pin", "skip", f"pinned {pin or 'unpinned'}, installed {installed} — run scripts/install-tools.sh")
 
 
 class _HookArgs:
@@ -947,6 +1020,7 @@ def _build_parser():
     ap.add_argument("--only", help="comma-separated subset for composites")
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
     ap.add_argument("--context", action="store_true", help="hook: print applicable guide rules instead of checking")
+    ap.add_argument("--pip", action="store_true", help="adopt: pin slopthreshold in requirements-tools.txt instead of copying tools/")
     ap.add_argument("hook_files", nargs="*", help="hook: edited files (default: hook JSON on stdin)")
     return ap
 

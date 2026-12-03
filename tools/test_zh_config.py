@@ -52,6 +52,24 @@ class LoadZhConfigTests(unittest.TestCase):
     def test_missing_config_returns_empty(self):
         self.assertEqual(self._with_config(None), {})
 
+    def test_cwd_fallback_for_pip_layout(self):
+        # Pip layout: zh.py inside site-packages, no zh.json beside it;
+        # the repo-root zh.json is found via the working directory.
+        tmp = tempfile.mkdtemp()
+        pkg_dir = pathlib.Path(tmp) / "site-packages" / "slopthreshold"
+        pkg_dir.mkdir(parents=True)
+        fake_zh = pkg_dir / "zh.py"
+        fake_zh.write_text("# placeholder\n", encoding="utf-8")
+        repo = pathlib.Path(tmp) / "repo"
+        repo.mkdir()
+        (repo / "zh.json").write_text(json.dumps({"chars_allow": ["src/**"]}), encoding="utf-8")
+        old_cwd = os.getcwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, old_cwd)
+        with mock.patch.object(zh, "__file__", str(fake_zh)):
+            cfg = zh._load_zh_config()
+        self.assertEqual(cfg["chars_allow"], ["src/**"])
+
 
 class PassFailResultTests(unittest.TestCase):
     def test_all_pass(self):

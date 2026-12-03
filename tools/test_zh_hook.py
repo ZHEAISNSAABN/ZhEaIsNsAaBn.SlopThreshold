@@ -29,6 +29,17 @@ class TestHook(unittest.TestCase):
         a = Args(); a.hook_files = [f]
         self.assertEqual(zh.hook(a), 0)
 
+    def test_chars_allow_glob_exempts_hook_file(self):
+        # zh.json chars_allow (e.g. an Arabic catalog override) must reach
+        # the hook's chars check, not just the composite check.
+        arabic = "".join(chr(c) for c in (0x645, 0x631, 0x62D, 0x628, 0x627))
+        f = self._file("ar.cs", f'var s = "{arabic}";\n')
+        a = Args(); a.hook_files = [f]
+        with mock.patch.object(zh, "ZH_CONFIG", {"chars_allow": ["**/ar.cs"]}):
+            self.assertEqual(zh.hook(a), 0)
+        with mock.patch.object(zh, "ZH_CONFIG", {}):
+            self.assertEqual(zh.hook(a), 2)
+
     def test_smart_quote_exits_two(self):
         f = self._file("a.cs", 'var s = \u201chi\u201d;\n')
         a = Args(); a.hook_files = [f]
