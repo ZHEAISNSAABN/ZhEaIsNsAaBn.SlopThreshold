@@ -295,7 +295,7 @@ def _lint_ruff(args, staged):
     code, out = run([sys.executable, "-m", "ruff", "check", *files])
     if code != 0 and out:
         print(out)
-    return _pass_fail_result("ruff", [("ruff", code)])
+    return ("ruff", code)
 
 
 def _module_available(name):
@@ -663,7 +663,8 @@ def _tool_input_paths(ti):
 def _payload_paths(payload):
     if not isinstance(payload, dict):
         return []
-    return _tool_input_paths(payload.get("tool_input", {}))
+    ti = payload.get("tool_input", {})
+    return _tool_input_paths(ti) if isinstance(ti, dict) else []
 
 
 def _stdin_hook_files():

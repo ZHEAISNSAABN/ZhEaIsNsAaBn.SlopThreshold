@@ -56,7 +56,27 @@ def canonical_rule_id(rule_id):
     if rule_id.startswith(LEGACY_PREFIX):
         return CANONICAL_PREFIX + rule_id[len(LEGACY_PREFIX):]
     return rule_id
-PKG_RE = re.compile(r"`(ZhEaIsNsAaBn\.[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*|@zheaisnsaabn/[a-z0-9-]+)`")
+# Package names are extracted by splitting on backticks and validating each
+# span with plain string checks: linear by construction, no regex for Sonar
+# S8786 (super-linear backtracking) to flag.
+_PKG_DOTNET_PREFIX = "ZhEaIsNsAaBn."
+_PKG_NPM_PREFIX = "@zheaisnsaabn/"
+
+
+def _is_package_span(span):
+    if span.startswith(_PKG_DOTNET_PREFIX):
+        rest = span[len(_PKG_DOTNET_PREFIX):]
+        return bool(rest) and all(part.isalnum() for part in rest.split("."))
+    if span.startswith(_PKG_NPM_PREFIX):
+        rest = span[len(_PKG_NPM_PREFIX):]
+        return bool(rest) and all(ch.islower() or ch.isdigit() or ch == "-" for ch in rest)
+    return False
+
+
+def find_packages(text):
+    """Backtick-quoted house package names in text, in order of appearance."""
+    spans = text.split("`")[1::2]
+    return [span for span in spans if _is_package_span(span)]
 TAG_RE = re.compile(r"^\s*[-*]\s+(OVERRIDE|BYPASS-LIB|BYPASS)\s+(\S+):\s*(.*)$")
 # Linear forms: the capture's first character excludes whitespace, so it
 # cannot compete with the leading \s* for the same characters (the old
@@ -96,7 +116,7 @@ _UNSET = object()
 
 def parse_generalized(text):
     rules = {canonical_rule_id(m.group(1)): m.group(2) for m in RULE_RE.finditer(text)}
-    packages = set(PKG_RE.findall(text))
+    packages = set(find_packages(text))
     return rules, packages
 
 
@@ -135,7 +155,7 @@ def _apply_status_row(statuses, line):
     """Fold one table row's status into the package-status map."""
     if "|" not in line:
         return
-    pkgs = PKG_RE.findall(line)
+    pkgs = find_packages(line)
     if not pkgs:
         return
     status = _row_status(line)

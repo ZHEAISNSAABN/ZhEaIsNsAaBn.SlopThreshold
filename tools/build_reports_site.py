@@ -217,13 +217,13 @@ def collect_reports(runner=run, sonar_token=None):
     reports.append(_result("health", "Package health gate (own pins)", code, out))
 
     if sonar_token:
-        # Drift is report-only until the staged pinning batches land:
-        # unpinned BLOCKER/CRITICAL rules are known, tracked debt, not a
-        # gate failure. --fail-on never keeps the card honest (counts in
-        # the summary) without failing the whole gate.
+        # Drift gates on material differences (same args as zh.json
+        # drift_args): the pack is fully pinned, so any material drift is
+        # a real regression, not tracked debt.
         code, out = runner([sys.executable, "tools/check_sonar_drift.py",
                             "--editorconfig", "packs/editorconfig-pack/.editorconfig",
-                            "--json", "--fail-on", "never"])
+                            "--allowlist", "packs/editorconfig-pack/sonar-drift-allowlist.json",
+                            "--json", "--fail-on", "material"])
         reports.append(_result("drift", "Sonar profile drift vs pack", code, out,
                                md=_drift_markdown(code, out)))
         code, out = runner([sys.executable, "tools/mine_sonar_metrics.py"])
