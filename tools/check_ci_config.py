@@ -214,7 +214,23 @@ def _line_findings(path, lines):
 CHECKOUT_RE = re.compile(r"uses:\s*actions/checkout@")
 PERSIST_RE = re.compile(r"persist-credentials:\s*(\S+)")
 RUN_KEY_RE = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*)$")
-EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}")
+def _expressions(text):
+    """Inner text of each ${{ ... }} span, found by linear scan.
+
+    A lazy-quantifier regex backtracks super-linearly on input
+    with an unterminated ${{ (S8786); str.find does not.
+    """
+    spans = []
+    i = 0
+    while True:
+        start = text.find("${{", i)
+        if start < 0:
+            return spans
+        end = text.find("}}", start + 3)
+        if end < 0:
+            return spans
+        spans.append(text[start + 3:end])
+        i = end + 2
 UNTRUSTED_CONTEXTS = ("github.event", "github.head_ref", "github.ref", "inputs.", "secrets.")
 PERSIST_OK_MARKER = "zh-persist-credentials-ok"
 
@@ -293,8 +309,7 @@ def _injection_findings(path, lines):
     """ST-CI-09: run: scripts never interpolate untrusted contexts."""
     findings = []
     for lineno, text in _run_script_lines(lines):
-        for m in EXPRESSION_RE.finditer(text):
-            expr = m.group(1)
+        for expr in _expressions(text):
             bad = [ctx for ctx in UNTRUSTED_CONTEXTS if ctx in expr]
             if bad:
                 findings.append((str(path), lineno, f"ERROR ST-CI-09: template injection: ${{{{ {expr.strip()} }}}} interpolates {bad[0]} into a run: script; pass it through env: instead"))
@@ -317,20 +332,23 @@ def _props_findings(path):
 PROPS_NAMES = ("Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets")
 
 
+def _props_candidates(p):
+    """CPM files under one root path, before dedupe and skip filters."""
+    if p.is_file() and p.suffix == ".props":
+        return [p]
+    if not p.is_dir():
+        return []
+    candidates = []
+    for name in PROPS_NAMES:
+        candidates += sorted(p.rglob(name))
+    return candidates
+
+
 def iter_props(roots):
     """Central-package-management files under roots, skipping build output."""
     seen = set()
     for root in roots:
-        p = pathlib.Path(root)
-        if p.is_file() and p.suffix == ".props":
-            candidates = [p]
-        elif p.is_dir():
-            candidates = []
-            for name in PROPS_NAMES:
-                candidates += sorted(p.rglob(name))
-        else:
-            candidates = []
-        for f in candidates:
+        for f in _props_candidates(pathlib.Path(root)):
             if any(part in (".git", "bin", "obj", "node_modules") for part in f.parts):
                 continue
             key = str(f)

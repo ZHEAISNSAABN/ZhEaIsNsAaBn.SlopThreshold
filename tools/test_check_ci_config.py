@@ -91,6 +91,14 @@ class TestCiConfig(unittest.TestCase):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ${{ github.sha }} ${{ vars.CHANNEL }}\n")
         self.assertFalse(any("ST-CI-09" in m for _, _, m in check_file(p)))
 
+    def test_expressions_scan(self):
+        from check_ci_config import _expressions
+        self.assertEqual(_expressions("echo ${{ github.sha }} ${{ vars.X }}"), [" github.sha ", " vars.X "])
+        self.assertEqual(_expressions("plain text"), [])
+        self.assertEqual(_expressions("${{ unterminated"), [])
+        self.assertEqual(_expressions("${{ a }} ${{ b"), [" a "])
+        self.assertEqual(_expressions("${{" + "x" * 50000), [])
+
     def test_secret_in_run_fails(self):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: curl -H \"Authorization: ${{ secrets.API_TOKEN }}\" https://example.dev\n")
         self.assertTrue(any("ST-CI-09" in m for _, _, m in check_file(p)))
