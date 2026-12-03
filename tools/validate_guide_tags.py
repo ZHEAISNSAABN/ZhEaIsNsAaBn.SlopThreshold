@@ -430,40 +430,65 @@ def _char_matches(token, ch):
     return _class_matches(token, ch)
 
 
+def _dss_row(row, path):
+    """Next DP row for **/: exit only empty or right after a slash."""
+    n = len(path)
+    nxt = [False] * (n + 1)
+    inside = False
+    for j in range(n, -1, -1):
+        if j < n:
+            inside = (path[j] == "/" and row[j + 1]) or inside
+        nxt[j] = row[j] or inside
+    return nxt
+
+
+def _sde_row(row, path):
+    """Next DP row for trailing /**: empty, or a slash and anything."""
+    n = len(path)
+    return [row[j] or (j < n and path[j] == "/") for j in range(n + 1)]
+
+
+def _ds_row(row, path):
+    """Next DP row for **: consume any characters, exit anywhere."""
+    n = len(path)
+    nxt = [False] * (n + 1)
+    for j in range(n, -1, -1):
+        nxt[j] = row[j] or (nxt[j + 1] if j < n else False)
+    return nxt
+
+
+def _star_row(row, path):
+    """Next DP row for *: consume within one segment, exit anywhere."""
+    n = len(path)
+    nxt = [False] * (n + 1)
+    for j in range(n, -1, -1):
+        nxt[j] = row[j] or (j < n and path[j] != "/" and nxt[j + 1])
+    return nxt
+
+
+def _char_row(token, row, path):
+    """Next DP row for a one-character token."""
+    nxt = [False] * (len(path) + 1)
+    for j, ch in enumerate(path):
+        nxt[j] = _char_matches(token, ch) and row[j + 1]
+    return nxt
+
+
+_ROW_BUILDERS = {"dss": _dss_row, "sde": _sde_row, "ds": _ds_row, "star": _star_row}
+
+
 def _glob_match(tokens, path):
     """True when the token stream matches the whole path.
 
     Bottom-up DP over (token, position): every state is O(1), so
     adversarial patterns and paths stay linear where the old
-    generated regex backtracked quadratically. The **/ form needs
-    its own inside state: it may exit only empty or right after
-    a slash, never after a plain character.
+    generated regex backtracked quadratically.
     """
-    n = len(path)
-    row = [False] * (n + 1)
-    row[n] = True
+    row = [False] * (len(path) + 1)
+    row[len(path)] = True
     for token in reversed(tokens):
-        kind = token[0]
-        nxt = [False] * (n + 1)
-        if kind == "dss":
-            inside = False
-            for j in range(n, -1, -1):
-                if j < n:
-                    inside = (path[j] == "/" and row[j + 1]) or inside
-                nxt[j] = row[j] or inside
-        elif kind == "sde":
-            for j in range(n + 1):
-                nxt[j] = row[j] or (j < n and path[j] == "/")
-        elif kind == "ds":
-            for j in range(n, -1, -1):
-                nxt[j] = row[j] or (nxt[j + 1] if j < n else False)
-        elif kind == "star":
-            for j in range(n, -1, -1):
-                nxt[j] = row[j] or (j < n and path[j] != "/" and nxt[j + 1])
-        else:
-            for j in range(n):
-                nxt[j] = _char_matches(token, path[j]) and row[j + 1]
-        row = nxt
+        builder = _ROW_BUILDERS.get(token[0])
+        row = builder(row, path) if builder else _char_row(token, row, path)
     return row[0]
 
 
