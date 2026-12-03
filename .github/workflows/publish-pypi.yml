@@ -2,6 +2,11 @@ name: Publish to PyPI
 
 # Trusted Publishing (OIDC): no API token stored anywhere. One-time setup on
 # pypi.org -> Publishing -> add a trusted publisher for this repo + workflow.
+# One publish job per project, each with its own environment: PyPI refuses two
+# pending publishers with the same owner/repo/workflow/environment, and a job's
+# OIDC token is scoped to a single project. Environments: pypi (slopthreshold),
+# pypi-zheaisnsaabn (meta-package). Each needs a matching PyPI publisher and a
+# GitHub environment of the same name (no secrets in either).
 on:
   release:
     types: [published]
@@ -52,7 +57,7 @@ jobs:
             pypi/dist/
             pypi-prefix/dist/
 
-  publish:
+  publish-slopthreshold:
     needs: build
     if: vars.PYPI_ENABLED == 'true'
     runs-on: ubuntu-latest
@@ -71,6 +76,22 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/pypi/dist/
+
+  publish-zheaisnsaabn:
+    needs: [build, publish-slopthreshold]
+    if: vars.PYPI_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: pypi-zheaisnsaabn
+      url: https://pypi.org/p/zheaisnsaabn
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
       - name: Publish zheaisnsaabn meta-package
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
