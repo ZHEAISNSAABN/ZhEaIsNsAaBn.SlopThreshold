@@ -93,7 +93,7 @@ jobs:
       # files/... links in the docs keep working.
       - name: Build documentation
         id: docs
-        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-docs@d083482268a1af8de73e33f3e2819bad3272c241
+        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-docs@15c237b4030c6e4e841e81793d16eaccadba84e1
         with:
           mode: markdown
           src: docs
@@ -174,7 +174,7 @@ jobs:
       - name: Build reports site
         id: reports
         if: ${{ !cancelled() }}
-        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@d083482268a1af8de73e33f3e2819bad3272c241
+        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@15c237b4030c6e4e841e81793d16eaccadba84e1
         with:
           manifest: artifacts/reports-input/manifest.json
           out-dir: artifacts/reports-site
@@ -212,7 +212,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != '' }}
     permissions:
       actions: read
-    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-reports.yml@d083482268a1af8de73e33f3e2819bad3272c241
+    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-reports.yml@15c237b4030c6e4e841e81793d16eaccadba84e1
     with:
       artifact-name: reports-site
       site-present: ${{ needs.build.outputs.site }}
@@ -233,7 +233,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != '' }}
     permissions:
       actions: read
-    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-docs.yml@d083482268a1af8de73e33f3e2819bad3272c241
+    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-docs.yml@15c237b4030c6e4e841e81793d16eaccadba84e1
     with:
       artifact-name: docs-site
       site-present: ${{ needs.build.outputs.docs }}
@@ -299,7 +299,7 @@ jobs:
         with:
           args: >
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
-            -Dsonar.qualitygate.wait=false
+            -Dsonar.qualitygate.wait=true
             -Dsonar.scanner.skipJreProvisioning=true
 
   codeql:
