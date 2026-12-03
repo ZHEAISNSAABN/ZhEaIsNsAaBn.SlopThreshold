@@ -18,11 +18,10 @@ class TestOpenHttps(unittest.TestCase):
         for url in ("http://example.test/x", "file:///etc/passwd",
                     "ftp://example.test/x", "//example.test/x",
                     "example.test/x", ""):
-            with self.subTest(url=url):
-                with mock.patch("urllib.request.urlopen") as urlopen:
-                    with self.assertRaises(ValueError):
-                        http_util.open_https(url)
-                    urlopen.assert_not_called()
+            with self.subTest(url=url), mock.patch("urllib.request.urlopen") as urlopen:
+                with self.assertRaises(ValueError):
+                    http_util.open_https(url)
+                urlopen.assert_not_called()
 
     def test_accepts_https_and_builds_request(self):
         sentinel = object()
