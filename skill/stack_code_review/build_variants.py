@@ -122,119 +122,160 @@ def build() -> int:
     if DIST.exists():
         shutil.rmtree(DIST)
     for variant, cfg in VARIANTS.items():
-        root = DIST / variant / cfg["name"]
-        (root / "references").mkdir(parents=True)
-        if cfg["modules"]:
-            (root / "modules").mkdir()
-        (root / "skill.yaml").write_text(skill_yaml(cfg["name"], cfg["description"]), encoding="utf-8")
-
-        md = strip_blocks(skill_md, "muse")
-        # Local-machine links (this workspace's connector docs) never ship:
-        # keep the link text, drop the target.
-        md = re.sub(r"\[([^\]]+)\]\((?:/|~)[^)]+\)", r"\1", md)
-        if "sonar.md" not in cfg["modules"]:
-            md = md.replace("""- **SonarQube mode:** when the repo shows SonarQube (sonar-project.properties,
-  a Sonar CI step, SONAR_TOKEN/SONAR_HOST_URL, or a named Sonar project),
-  also load [modules/sonar.md](modules/sonar.md): gate reading, repeat
-  mining into local enforcement, and severity-drift checks.
-""", "")
-        if "house-libraries.md" not in cfg["modules"]:
-            md = md.replace("""- **House mode:** when the repo adopts the ZhEaIsNsAaBn guide (adoption line,
-  `ZhEaIsNsAaBn.*` packages, or `@zheaisnsaabn/*` npm packages), also load
-  [modules/house-libraries.md](modules/house-libraries.md) for the
-  package-map checks. Public installs without that module simply never
-  enter house mode.
-""", "")
-        (root / "SKILL.md").write_text(md, encoding="utf-8")
-
-        for ref in CORE_REFERENCES:
-            shutil.copy2(HERE / "references" / ref, root / "references" / ref)
-        guide_text = full_guide if cfg["guide"] == "full" else generic
-        (root / "references" / "style-guide.md").write_text(guide_text, encoding="utf-8")
-        for module in cfg["modules"]:
-            shutil.copy2(HERE / "modules" / module, root / "modules" / module)
-
-        # Integrity: every linked file ships; scrubbed variants carry no house tokens.
-        shipped = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
-        for link in re.findall(r"\]\(([^)]+)\)", md):
-            if link.startswith(("http", "#")):
-                continue
-            if link not in shipped:
-                failures.append(f"{variant}: SKILL.md links missing file {link}")
-        defined = set(re.findall(r"\*\*((?:ST|SG)-[A-Z-]+\d+) \[", guide_text))
-        referenced = set(re.findall(r"\(((?:ST|SG)-[A-Z-]+\d+)\)", guide_text))
-        for missing in sorted(referenced - defined):
-            failures.append(f"{variant}: guide references undefined rule {missing}")
-        if cfg["guide"] == "generic":
-            for path in root.rglob("*"):
-                if path.is_file():
-                    text = path.read_text(encoding="utf-8", errors="ignore")
-                    for token in HOUSE_TOKENS:
-                        if token in text:
-                            failures.append(f"{variant}: house token {token!r} in {path.relative_to(root)}")
-
+        guide_text = _guide_for(cfg, full_guide, generic)
+        _build_muse_variant(variant, cfg, skill_md, guide_text, failures)
     # Standard-format variants (Agent Skills spec, agentskills.io): same
     # content, YAML frontmatter instead of skill.yaml, hyphenated names,
     # tool-neutral body. One folder per variant under dist/standard/.
     for variant, cfg in VARIANTS.items():
-        name = STANDARD_NAMES[variant]
-        root = DIST / "standard" / name
-        (root / "references").mkdir(parents=True)
-        if cfg["modules"]:
-            (root / "modules").mkdir()
-        md = strip_blocks(skill_md, "standard")
-        md = re.sub(r"\[([^\]]+)\]\((?:/|~)[^)]+\)", r"\1", md)
-        if "sonar.md" not in cfg["modules"]:
-            md = md.replace("""- **SonarQube mode:** when the repo shows SonarQube (sonar-project.properties,
+        guide_text = _guide_for(cfg, full_guide, generic)
+        _build_standard_variant(variant, cfg, skill_md, guide_text, failures)
+    return _report_result(failures)
+
+
+_SONAR_MODE_BLOCK = """- **SonarQube mode:** when the repo shows SonarQube (sonar-project.properties,
   a Sonar CI step, SONAR_TOKEN/SONAR_HOST_URL, or a named Sonar project),
   also load [modules/sonar.md](modules/sonar.md): gate reading, repeat
   mining into local enforcement, and severity-drift checks.
-""", "")
-        if "house-libraries.md" not in cfg["modules"]:
-            md = md.replace("""- **House mode:** when the repo adopts the ZhEaIsNsAaBn guide (adoption line,
+"""
+
+_HOUSE_MODE_BLOCK = """- **House mode:** when the repo adopts the ZhEaIsNsAaBn guide (adoption line,
   `ZhEaIsNsAaBn.*` packages, or `@zheaisnsaabn/*` npm packages), also load
   [modules/house-libraries.md](modules/house-libraries.md) for the
   package-map checks. Public installs without that module simply never
   enter house mode.
-""", "")
-        description = STANDARD_DESCRIPTIONS[variant]
-        if len(description) > 1024:
-            failures.append(f"standard/{name}: description over 1024 chars")
-        if not re.fullmatch(r"[a-z0-9-]{1,64}", name):
-            failures.append(f"standard/{name}: invalid skill name")
-        frontmatter = f"---\nname: {name}\ndescription: {description}\nlicense: MIT\n---\n"
-        (root / "SKILL.md").write_text(frontmatter + md.lstrip("\n"), encoding="utf-8")
-        for ref in CORE_REFERENCES:
-            shutil.copy2(HERE / "references" / ref, root / "references" / ref)
-        guide_text = full_guide if cfg["guide"] == "full" else generic
-        (root / "references" / "style-guide.md").write_text(guide_text, encoding="utf-8")
-        for module in cfg["modules"]:
-            shutil.copy2(HERE / "modules" / module, root / "modules" / module)
-        shipped = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
-        for link in re.findall(r"\]\(([^)]+)\)", md):
-            if link.startswith(("http", "#")):
-                continue
-            if link not in shipped:
-                failures.append(f"standard/{name}: SKILL.md links missing file {link}")
-        body = (root / "SKILL.md").read_text(encoding="utf-8")
-        for token in ["muse.read", "custom-skills", "muse-only", "standard-only"]:
-            if token in body:
-                failures.append(f"standard/{name}: Muse-specific token {token!r} leaked")
-        if cfg["guide"] == "generic":
-            for path in root.rglob("*"):
-                if path.is_file():
-                    text = path.read_text(encoding="utf-8", errors="ignore")
-                    for token in HOUSE_TOKENS:
-                        if token in text:
-                            failures.append(f"standard/{name}: house token {token!r} in {path.relative_to(root)}")
+"""
 
+_STANDARD_LEAK_TOKENS = ["muse.read", "custom-skills", "muse-only", "standard-only"]
+
+
+def _guide_for(cfg: dict, full_guide: str, generic: str) -> str:
+    return full_guide if cfg["guide"] == "full" else generic
+
+
+def _prepare_skill_md(skill_md: str, keep: str, cfg: dict) -> str:
+    md = strip_blocks(skill_md, keep)
+    # Local-machine links (this workspace's connector docs) never ship:
+    # keep the link text, drop the target.
+    md = re.sub(r"\[([^\]]+)\]\((?:/|~)[^)]+\)", r"\1", md)
+    return _prune_mode_blocks(md, cfg)
+
+
+def _prune_mode_blocks(md: str, cfg: dict) -> str:
+    if "sonar.md" not in cfg["modules"]:
+        md = md.replace(_SONAR_MODE_BLOCK, "")
+    if "house-libraries.md" not in cfg["modules"]:
+        md = md.replace(_HOUSE_MODE_BLOCK, "")
+    return md
+
+
+def _make_variant_dirs(root: pathlib.Path, cfg: dict) -> None:
+    (root / "references").mkdir(parents=True)
+    if cfg["modules"]:
+        (root / "modules").mkdir()
+
+
+def _copy_shared_files(root: pathlib.Path, cfg: dict, guide_text: str) -> None:
+    for ref in CORE_REFERENCES:
+        shutil.copy2(HERE / "references" / ref, root / "references" / ref)
+    (root / "references" / "style-guide.md").write_text(guide_text, encoding="utf-8")
+    for module in cfg["modules"]:
+        shutil.copy2(HERE / "modules" / module, root / "modules" / module)
+
+
+def _shipped_files(root: pathlib.Path) -> set:
+    return {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
+
+
+def _check_links(label: str, md: str, shipped: set, failures: list) -> None:
+    for link in re.findall(r"\]\(([^)]+)\)", md):
+        if link.startswith(("http", "#")):
+            continue
+        if link not in shipped:
+            failures.append(f"{label}: SKILL.md links missing file {link}")
+
+
+def _check_guide_rules(variant: str, guide_text: str, failures: list) -> None:
+    defined = set(re.findall(r"\*\*((?:ST|SG)-[A-Z-]+\d+) \[", guide_text))
+    referenced = set(re.findall(r"\(((?:ST|SG)-[A-Z-]+\d+)\)", guide_text))
+    for missing in sorted(referenced - defined):
+        failures.append(f"{variant}: guide references undefined rule {missing}")
+
+
+def _check_house_tokens(label: str, root: pathlib.Path, failures: list) -> None:
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        _check_house_tokens_in_text(label, root, path, text, failures)
+
+
+def _check_house_tokens_in_text(label: str, root: pathlib.Path, path: pathlib.Path, text: str, failures: list) -> None:
+    for token in HOUSE_TOKENS:
+        if token in text:
+            failures.append(f"{label}: house token {token!r} in {path.relative_to(root)}")
+
+
+def _check_generic_scrub(label: str, root: pathlib.Path, cfg: dict, failures: list) -> None:
+    if cfg["guide"] != "generic":
+        return
+    _check_house_tokens(label, root, failures)
+
+
+def _build_muse_variant(variant: str, cfg: dict, skill_md: str, guide_text: str, failures: list) -> None:
+    root = DIST / variant / cfg["name"]
+    _make_variant_dirs(root, cfg)
+    (root / "skill.yaml").write_text(skill_yaml(cfg["name"], cfg["description"]), encoding="utf-8")
+    md = _prepare_skill_md(skill_md, "muse", cfg)
+    (root / "SKILL.md").write_text(md, encoding="utf-8")
+    _copy_shared_files(root, cfg, guide_text)
+    # Integrity: every linked file ships; scrubbed variants carry no house tokens.
+    _check_links(variant, md, _shipped_files(root), failures)
+    _check_guide_rules(variant, guide_text, failures)
+    _check_generic_scrub(variant, root, cfg, failures)
+
+
+def _validate_standard_identity(name: str, description: str, failures: list) -> None:
+    if len(description) > 1024:
+        failures.append(f"standard/{name}: description over 1024 chars")
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", name):
+        failures.append(f"standard/{name}: invalid skill name")
+
+
+def _check_standard_body(name: str, root: pathlib.Path, failures: list) -> None:
+    body = (root / "SKILL.md").read_text(encoding="utf-8")
+    for token in _STANDARD_LEAK_TOKENS:
+        if token in body:
+            failures.append(f"standard/{name}: Muse-specific token {token!r} leaked")
+
+
+def _build_standard_variant(variant: str, cfg: dict, skill_md: str, guide_text: str, failures: list) -> None:
+    name = STANDARD_NAMES[variant]
+    root = DIST / "standard" / name
+    _make_variant_dirs(root, cfg)
+    md = _prepare_skill_md(skill_md, "standard", cfg)
+    description = STANDARD_DESCRIPTIONS[variant]
+    _validate_standard_identity(name, description, failures)
+    frontmatter = f"---\nname: {name}\ndescription: {description}\nlicense: MIT\n---\n"
+    (root / "SKILL.md").write_text(frontmatter + md.lstrip("\n"), encoding="utf-8")
+    _copy_shared_files(root, cfg, guide_text)
+    _check_links(f"standard/{name}", md, _shipped_files(root), failures)
+    _check_standard_body(name, root, failures)
+    _check_generic_scrub(f"standard/{name}", root, cfg, failures)
+
+
+def _print_variant_counts() -> None:
+    for variant in VARIANTS:
+        files = sorted(str(p.relative_to(DIST / variant)) for p in (DIST / variant).rglob("*") if p.is_file())
+        print(f"{variant}: {len(files)} files")
+
+
+def _report_result(failures: list) -> int:
     if failures:
         for f in failures:
             print("FAIL", f)
         return 1
-    for variant, cfg in VARIANTS.items():
-        files = sorted(str(p.relative_to(DIST / variant)) for p in (DIST / variant).rglob("*") if p.is_file())
-        print(f"{variant}: {len(files)} files")
+    _print_variant_counts()
     print("All variants built; scrub and link checks passed.")
     return 0
 

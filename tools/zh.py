@@ -33,6 +33,7 @@ import json
 import os
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -83,28 +84,51 @@ def check_tags(args):
     return result("tags", "pass" if code == 0 else "fail", out.splitlines()[-1] if out else "")
 
 
-def check_health(args):
-    script = find_tool("check_package_health.py", "health-gate-checker/check_package_health.py")
-    if not script:
-        return result("health", "skip", "health checker not found")
+def _pin_applies(filename, staged_mode, staged):
+    if not pathlib.Path(filename).is_file():
+        return False
+    if not staged_mode:
+        return True
+    return filename in staged
+
+
+def _health_targets(staged_mode, staged):
     targets = []
-    staged = staged_files() if args.staged else []
-    if pathlib.Path("Directory.Packages.props").is_file() and (not args.staged or "Directory.Packages.props" in staged):
-        targets.append(["--props", "Directory.Packages.props"])
-    if pathlib.Path("package.json").is_file() and (not args.staged or "package.json" in staged):
-        targets.append(["--npm", "package.json"])
-    if args.staged and not targets:
-        return result("health", "skip", "pins unchanged")
-    if not targets:
-        return result("health", "skip", "no Directory.Packages.props or package.json")
+    for flag, filename in (("--props", "Directory.Packages.props"), ("--npm", "package.json")):
+        if _pin_applies(filename, staged_mode, staged):
+            targets.append([flag, filename])
+    return targets
+
+
+def _health_detail(out):
+    for ln in out.splitlines():
+        if ln.startswith(("FAIL", "WARN")):
+            return ln
+    return out.splitlines()[0] if out else ""
+
+
+def _health_results(script, targets):
     worst = "pass"
     details = []
     for target in targets:
         code, out = run([sys.executable, str(script), *target])
         if code != 0:
             worst = "fail"
-        flagged = [ln for ln in out.splitlines() if ln.startswith(("FAIL", "WARN"))]
-        details.append(flagged[0] if flagged else (out.splitlines()[0] if out else ""))
+        details.append(_health_detail(out))
+    return worst, details
+
+
+def check_health(args):
+    script = find_tool("check_package_health.py", "health-gate-checker/check_package_health.py")
+    if not script:
+        return result("health", "skip", "health checker not found")
+    staged = staged_files() if args.staged else []
+    targets = _health_targets(args.staged, staged)
+    if args.staged and not targets:
+        return result("health", "skip", "pins unchanged")
+    if not targets:
+        return result("health", "skip", "no Directory.Packages.props or package.json")
+    worst, details = _health_results(script, targets)
     return result("health", worst, "; ".join(details))
 
 
@@ -131,52 +155,121 @@ def check_chars(args):
     return result("chars", "pass" if code == 0 else "fail", detail)
 
 
+def _pass_fail_result(name, ran):
+    failed = [n for n, c in ran if c != 0]
+    if failed:
+        return result(name, "fail", ", ".join(failed))
+    return result(name, "pass", "clean")
+
+
+def _has_dotnet_project():
+    return bool(list(pathlib.Path(".").glob("*.sln*")) + list(pathlib.Path(".").glob("*.csproj")))
+
+
+def _dotnet_format_cmd(args):
+    cmd = ["dotnet", "format", "--verify-no-changes"] if not args.fix else ["dotnet", "format"]
+    if not args.staged:
+        return cmd
+    cs = [f for f in staged_files() if f.endswith(".cs")]
+    if cs:
+        cmd += ["--include", *cs]
+    return cmd
+
+
+def _format_dotnet(args):
+    if not shutil.which("dotnet"):
+        return None
+    if not _has_dotnet_project():
+        return None
+    code, _ = run(_dotnet_format_cmd(args))
+    return ("dotnet-format", code)
+
+
+def _format_prettier(args):
+    if not shutil.which("npx"):
+        return None
+    if not pathlib.Path(".prettierrc.json").is_file():
+        return None
+    if not pathlib.Path("node_modules").is_dir():
+        return None
+    cmd = ["npx", "prettier", "--write" if args.fix else "--check", "src/**/*.{ts,html,scss,json}"]
+    code, _ = run(cmd)
+    return ("prettier", code)
+
+
 def check_format(args):
-    ran = []
-    if shutil.which("dotnet") and list(pathlib.Path(".").glob("*.sln*")) + list(pathlib.Path(".").glob("*.csproj")):
-        cmd = ["dotnet", "format", "--verify-no-changes"] if not args.fix else ["dotnet", "format"]
-        if args.staged:
-            cs = [f for f in staged_files() if f.endswith(".cs")]
-            if cs:
-                cmd += ["--include", *cs]
-        code, _ = run(cmd)
-        ran.append(("dotnet-format", code))
-    if shutil.which("npx") and pathlib.Path(".prettierrc.json").is_file() and pathlib.Path("node_modules").is_dir():
-        cmd = ["npx", "prettier", "--write" if args.fix else "--check", "src/**/*.{ts,html,scss,json}"]
-        code, _ = run(cmd)
-        ran.append(("prettier", code))
+    ran = [entry for entry in (_format_dotnet(args), _format_prettier(args)) if entry is not None]
     if not ran:
         return result("format", "skip", "no formatters apply")
-    failed = [n for n, c in ran if c != 0]
-    return result("format", "fail" if failed else "pass", ", ".join(failed) if failed else "clean")
+    return _pass_fail_result("format", ran)
+
+
+def _node_linter_ready(config_glob):
+    if not shutil.which("npx"):
+        return False
+    if not list(pathlib.Path(".").glob(config_glob)):
+        return False
+    return pathlib.Path("node_modules").is_dir()
+
+
+def _lint_files(args, staged, extensions, default):
+    if not args.staged:
+        return default
+    return [f for f in staged if f.endswith(extensions)]
+
+
+def _lint_eslint(args, staged):
+    if not _node_linter_ready("eslint.config.*"):
+        return None
+    files = _lint_files(args, staged, (".ts", ".html"), ["."])
+    if not files:
+        return None
+    code, _ = run(["npx", "eslint", "--max-warnings=0", *files])
+    return ("eslint", code)
+
+
+def _lint_stylelint(args, staged):
+    if not _node_linter_ready(".stylelintrc*"):
+        return None
+    files = _lint_files(args, staged, (".scss", ".css"), ["src/**/*.scss"])
+    if not files:
+        return None
+    code, _ = run(["npx", "stylelint", *files])
+    return ("stylelint", code)
+
+
+def _lint_actionlint():
+    if not shutil.which("actionlint"):
+        return None
+    if not pathlib.Path(".github/workflows").is_dir():
+        return None
+    code, _ = run(["actionlint"])
+    return ("actionlint", code)
+
+
+def _lint_hadolint():
+    if not shutil.which("hadolint"):
+        return None
+    dockerfiles = [str(p) for p in pathlib.Path(".").rglob("Dockerfile*") if "node_modules" not in str(p)]
+    if not dockerfiles:
+        return None
+    code, _ = run(["hadolint", "--config", ".hadolint.yaml", *dockerfiles])
+    return ("hadolint", code)
+
+
+def _lint_skip_hint():
+    if pathlib.Path("package.json").is_file() and not pathlib.Path("node_modules").is_dir():
+        return "run npm ci first"
+    return "no linters apply"
 
 
 def check_lint(args):
-    ran = []
     staged = staged_files() if args.staged else []
-    if shutil.which("npx") and list(pathlib.Path(".").glob("eslint.config.*")) and pathlib.Path("node_modules").is_dir():
-        files = [f for f in staged if f.endswith((".ts", ".html"))] if args.staged else ["."]
-        if files:
-            code, _ = run(["npx", "eslint", "--max-warnings=0", *files])
-            ran.append(("eslint", code))
-    if shutil.which("npx") and list(pathlib.Path(".").glob(".stylelintrc*")) and pathlib.Path("node_modules").is_dir():
-        files = [f for f in staged if f.endswith((".scss", ".css"))] if args.staged else ["src/**/*.scss"]
-        if files:
-            code, _ = run(["npx", "stylelint", *files])
-            ran.append(("stylelint", code))
-    if shutil.which("actionlint") and pathlib.Path(".github/workflows").is_dir():
-        code, _ = run(["actionlint"])
-        ran.append(("actionlint", code))
-    if shutil.which("hadolint"):
-        dockerfiles = [str(p) for p in pathlib.Path(".").rglob("Dockerfile*") if "node_modules" not in str(p)]
-        if dockerfiles:
-            code, _ = run(["hadolint", "--config", ".hadolint.yaml", *dockerfiles])
-            ran.append(("hadolint", code))
+    entries = (_lint_eslint(args, staged), _lint_stylelint(args, staged), _lint_actionlint(), _lint_hadolint())
+    ran = [entry for entry in entries if entry is not None]
     if not ran:
-        hint = "run npm ci first" if pathlib.Path("package.json").is_file() and not pathlib.Path("node_modules").is_dir() else "no linters apply"
-        return result("lint", "skip", hint)
-    failed = [n for n, c in ran if c != 0]
-    return result("lint", "fail" if failed else "pass", ", ".join(failed) if failed else "clean")
+        return result("lint", "skip", _lint_skip_hint())
+    return _pass_fail_result("lint", ran)
 
 
 def check_secrets(args):
@@ -208,9 +301,42 @@ def check_test(args):
     return result("test", "skip", "no test runner detected")
 
 
+_MSG_SUBJECT_RE = re.compile(r"^(feat|fix|refactor|docs|test|chore|perf|build|ci|style|revert)(\([a-z0-9._/-]+\))?(!)?: (.+)$")
+_MSG_EXEMPT_PREFIXES = ("Merge ", "Revert ", "fixup!", "squash!")
+
+
+def _msg_lines(path):
+    text = pathlib.Path(path).read_text(encoding="utf-8", errors="ignore")
+    return [ln for ln in text.splitlines() if not ln.startswith("#")]
+
+
+def _msg_subject_style_problems(subject, text):
+    problems = []
+    if len(subject) > 72:
+        problems.append(f"subject is {len(subject)} chars (max 72)")
+    if text.endswith("."):
+        problems.append("subject ends with a period")
+    if len(text) < 10:
+        problems.append("subject too short to say what changed")
+    return problems
+
+
+def _msg_subject_problems(subject):
+    m = _MSG_SUBJECT_RE.match(subject)
+    if not m:
+        return ["subject must start with a Conventional Commits type (feat:, fix:, refactor:, docs:, test:, chore:)"]
+    return _msg_subject_style_problems(subject, m.group(4))
+
+
+def _msg_body_problems(lines):
+    long_lines = [ln for ln in lines[1:] if len(ln) > 100]
+    if not long_lines:
+        return []
+    return [f"{len(long_lines)} body line(s) over 100 chars"]
+
+
 def check_msg(args):
     """ST-GIT-02: Conventional Commits. Malformed = fail; style nits = detail."""
-    import re as _re
     path = args.msg_file
     if not path:
         return result("msg", "skip", "no commit message file")
@@ -222,25 +348,11 @@ def check_msg(args):
         return result("msg", "fail", "commit message file escapes the repository")
     if not msg_path.is_file():
         return result("msg", "skip", "no commit message file")
-    lines = [ln for ln in msg_path.read_text(encoding="utf-8", errors="ignore").splitlines() if not ln.startswith("#")]
+    lines = _msg_lines(str(msg_path))
     subject = lines[0].strip() if lines else ""
-    if subject.startswith(("Merge ", "Revert ", "fixup!", "squash!")):
+    if subject.startswith(_MSG_EXEMPT_PREFIXES):
         return result("msg", "pass", "merge/revert/fixup subject exempt")
-    problems = []
-    m = _re.match(r"^(feat|fix|refactor|docs|test|chore|perf|build|ci|style|revert)(\([a-z0-9._/-]+\))?(!)?: (.+)$", subject)
-    if not m:
-        problems.append("subject must start with a Conventional Commits type (feat:, fix:, refactor:, docs:, test:, chore:)")
-    else:
-        text = m.group(4)
-        if len(subject) > 72:
-            problems.append(f"subject is {len(subject)} chars (max 72)")
-        if text.endswith("."):
-            problems.append("subject ends with a period")
-        if len(text) < 10:
-            problems.append("subject too short to say what changed")
-    long_lines = [ln for ln in lines[1:] if len(ln) > 100]
-    if long_lines:
-        problems.append(f"{len(long_lines)} body line(s) over 100 chars")
+    problems = _msg_subject_problems(subject) + _msg_body_problems(lines)
     if problems:
         return result("msg", "fail", "; ".join(problems))
     return result("msg", "pass", "conventional subject")
@@ -348,6 +460,95 @@ def pack_source():
     return None
 
 
+_ADOPT_TOOL_SOURCES = [
+    ("validate_guide_tags.py", ["bypass-tag-validator/validate_guide_tags.py", "tools/validate_guide_tags.py", "../tools/validate_guide_tags.py"]),
+    ("check_package_health.py", ["health-gate-checker/check_package_health.py", "tools/check_package_health.py", "../tools/check_package_health.py"]),
+    ("check_characters.py", ["human-characters/check_characters.py", "tools/check_characters.py", "../tools/check_characters.py"]),
+    ("check_ci_config.py", ["ci-config-check/check_ci_config.py", "tools/check_ci_config.py", "../tools/check_ci_config.py"]),
+    ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
+]
+
+_AI_PACK_FILES = [
+    ("claude-code/settings.json", ".claude/settings.json"),
+    ("codex/hooks.json", ".codex/hooks.json"),
+    ("cursor/slopthreshold.mdc", ".cursor/rules/slopthreshold.mdc"),
+]
+
+
+def _adopt_copy(copied, target, src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    copied.append(str(dst.relative_to(target)))
+
+
+def _adopt_editorconfig(source, target, kind, copied):
+    if kind not in ("app", "library"):
+        return
+    pack = source / "editorconfig-pack"
+    for f in pack.rglob("*"):
+        if f.is_file():
+            _adopt_copy(copied, target, f, target / f.relative_to(pack))
+
+
+def _adopt_frontend(source, target, kind, copied):
+    if kind not in ("app", "frontend"):
+        return
+    for f in (source / "frontend-lint-pack").iterdir():
+        if f.is_file():
+            _adopt_copy(copied, target, f, target / f.name)
+
+
+def _adopt_starter(source, target, kind, copied):
+    starter = source / "project-guide-starters" / f"{kind}-STYLE_GUIDE.md"
+    if starter.is_file():
+        _adopt_copy(copied, target, starter, target / "docs" / "STYLE_GUIDE.md")
+
+
+def _adopt_tool(source, target, copied, name, candidates):
+    for rel in candidates:
+        src = source / rel
+        if src.is_file():
+            _adopt_copy(copied, target, src, target / "tools" / name)
+            return
+
+
+def _adopt_tools(source, target, copied):
+    for name, candidates in _ADOPT_TOOL_SOURCES:
+        _adopt_tool(source, target, copied, name, candidates)
+    _adopt_copy(copied, target, HERE / "zh.py", target / "tools" / "zh.py")
+
+
+def _adopt_hooks(source, target, copied):
+    hooks_dir = source / "three-layer-wiring" / ".githooks"
+    if not hooks_dir.is_dir():
+        return
+    for hook in sorted(hooks_dir.iterdir()):
+        if hook.is_file():
+            _adopt_copy(copied, target, hook, target / ".githooks" / hook.name)
+
+
+def _print_adopted(kind, copied):
+    print(f"Adopted {kind} pack: {len(copied)} files")
+    for c in copied:
+        print(f"  {c}")
+
+
+def _adopt_ai_file(ai_pack, target, copied, src, dst):
+    s = ai_pack / src
+    d = target / dst
+    if s.is_file() and not d.exists():
+        _adopt_copy(copied, target, s, d)
+
+
+def _adopt_ai_pack(target, copied):
+    root = pack_source()
+    if not root:
+        return
+    ai_pack = root / "ai-hooks-pack"
+    for src, dst in _AI_PACK_FILES:
+        _adopt_ai_file(ai_pack, target, copied, src, dst)
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -356,56 +557,13 @@ def adopt(args):
     target = pathlib.Path.cwd()
     kind = args.kind
     copied = []
-    def copy(src, dst):
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        copied.append(str(dst.relative_to(target)))
-    if kind in ("app", "library"):
-        for f in (source / "editorconfig-pack").rglob("*"):
-            if f.is_file():
-                copy(f, target / f.relative_to(source / "editorconfig-pack"))
-    if kind in ("app", "frontend"):
-        for f in (source / "frontend-lint-pack").iterdir():
-            if f.is_file():
-                copy(f, target / f.name)
-    starter = source / "project-guide-starters" / f"{kind}-STYLE_GUIDE.md"
-    if starter.is_file():
-        copy(starter, target / "docs" / "STYLE_GUIDE.md")
-    tools = target / "tools"
-    tool_sources = [
-        ("validate_guide_tags.py", ["bypass-tag-validator/validate_guide_tags.py", "tools/validate_guide_tags.py", "../tools/validate_guide_tags.py"]),
-        ("check_package_health.py", ["health-gate-checker/check_package_health.py", "tools/check_package_health.py", "../tools/check_package_health.py"]),
-        ("check_characters.py", ["human-characters/check_characters.py", "tools/check_characters.py", "../tools/check_characters.py"]),
-        ("check_ci_config.py", ["ci-config-check/check_ci_config.py", "tools/check_ci_config.py", "../tools/check_ci_config.py"]),
-        ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
-    ]
-    for name, candidates in tool_sources:
-        for rel in candidates:
-            src = source / rel
-            if src.is_file():
-                copy(src, tools / name)
-                break
-    copy(HERE / "zh.py", tools / "zh.py")
-    hooks_dir = source / "three-layer-wiring" / ".githooks"
-    if hooks_dir.is_dir():
-        for hook in sorted(hooks_dir.iterdir()):
-            if hook.is_file():
-                copy(hook, target / ".githooks" / hook.name)
-    print(f"Adopted {kind} pack: {len(copied)} files")
-    for c in copied:
-        print(f"  {c}")
-    _root = pack_source()
-    ai_pack = (_root / "ai-hooks-pack") if _root else None
-    if ai_pack:
-        for src, dst in [
-            ("claude-code/settings.json", ".claude/settings.json"),
-            ("codex/hooks.json", ".codex/hooks.json"),
-            ("cursor/slopthreshold.mdc", ".cursor/rules/slopthreshold.mdc"),
-        ]:
-            s = ai_pack / src
-            d = target / dst
-            if s.is_file() and not d.exists():
-                copy(s, d)
+    _adopt_editorconfig(source, target, kind, copied)
+    _adopt_frontend(source, target, kind, copied)
+    _adopt_starter(source, target, kind, copied)
+    _adopt_tools(source, target, copied)
+    _adopt_hooks(source, target, copied)
+    _print_adopted(kind, copied)
+    _adopt_ai_pack(target, copied)
     print("Next: git config core.hooksPath .githooks && python3 tools/zh.py doctor")
     return 0
 
@@ -422,26 +580,218 @@ RULE_CONTEXT = {
 }
 
 
+def _explicit_hook_files(args):
+    candidates = [getattr(args, "kind", None), getattr(args, "msg_file", None), *(args.hook_files or [])]
+    return [a for a in candidates if a]
+
+
+def _append_str_path(paths, value):
+    if isinstance(value, str):
+        paths.append(value)
+
+
+def _payload_edits(ti):
+    edits = ti.get("edits", [])
+    return edits if isinstance(edits, list) else []
+
+
+def _append_edit_path(paths, edit):
+    if not isinstance(edit, dict):
+        return
+    _append_str_path(paths, edit.get("file_path"))
+
+
+def _tool_input_paths(ti):
+    paths = []
+    for key in ("file_path", "path"):
+        _append_str_path(paths, ti.get(key))
+    for edit in _payload_edits(ti):
+        _append_edit_path(paths, edit)
+    return paths
+
+
+def _payload_paths(payload):
+    if not isinstance(payload, dict):
+        return []
+    return _tool_input_paths(payload.get("tool_input", {}))
+
+
+def _stdin_hook_files():
+    try:
+        payload = json.load(sys.stdin)
+    except (ValueError, OSError):
+        return []
+    return _payload_paths(payload)
+
+
 def hook_files(args):
     """Edited files: explicit args, else Claude Code hook JSON on stdin."""
-    files = [a for a in [getattr(args, "kind", None), getattr(args, "msg_file", None), *(args.hook_files or [])] if a]
+    files = _explicit_hook_files(args)
     if files:
         return files
-    if not sys.stdin.isatty():
-        try:
-            payload = json.load(sys.stdin)
-        except (ValueError, OSError):
-            return []
-        ti = payload.get("tool_input", {}) if isinstance(payload, dict) else {}
-        paths = []
-        for key in ("file_path", "path"):
-            if isinstance(ti.get(key), str):
-                paths.append(ti[key])
-        for edit in ti.get("edits", []) if isinstance(ti.get("edits"), list) else []:
-            if isinstance(edit, dict) and isinstance(edit.get("file_path"), str):
-                paths.append(edit["file_path"])
-        return paths
-    return []
+    if sys.stdin.isatty():
+        return []
+    return _stdin_hook_files()
+
+
+def _hook_existing_files(args):
+    return [f for f in hook_files(args) if pathlib.Path(f).is_file()]
+
+
+def _append_context_line(seen, f):
+    ctx = RULE_CONTEXT.get(pathlib.Path(f).suffix.lower())
+    if ctx and ctx not in seen:
+        seen.append(ctx)
+
+
+def _hook_print_context(files):
+    seen = []
+    for f in files:
+        _append_context_line(seen, f)
+    for line in seen:
+        print(f"SlopThreshold rules for this edit: {line}")
+
+
+def _append_finding(findings, finding):
+    if finding is not None:
+        findings.append(finding)
+
+
+def _hook_chars_finding(files):
+    script = find_tool("check_characters.py", "human-characters/check_characters.py")
+    if not script:
+        return None
+    code, out = run([sys.executable, str(script), *files])
+    if code == 0:
+        return None
+    return "ST-FMT-13/14/15 human characters:\n" + out
+
+
+def _hook_guide_finding(script, guide):
+    code, out = run([sys.executable, str(script), guide, "--strict"])
+    if code == 0:
+        return None
+    return f"guide tags in {guide}:\n" + out
+
+
+def _hook_guide_findings(files):
+    guides = [f for f in files if f.endswith("STYLE_GUIDE.md")]
+    if not guides:
+        return []
+    script = find_tool("validate_guide_tags.py", "bypass-tag-validator/validate_guide_tags.py")
+    if not script:
+        return []
+    findings = []
+    for g in guides:
+        _append_finding(findings, _hook_guide_finding(script, g))
+    return findings
+
+
+def _hook_workflow_findings(files):
+    workflows = [f for f in files if ".github/workflows/" in f.replace("\\", "/")]
+    if not workflows:
+        return []
+    script = find_tool("check_ci_config.py", "ci-config-check/check_ci_config.py")
+    if not script:
+        return []
+    code, out = run([sys.executable, str(script), *workflows])
+    if code == 0:
+        return []
+    return ["ST-SEC-15/ST-CI CI config:\n" + out]
+
+
+def _hook_pkg_finding(script, pf):
+    flag = "--props" if pf.endswith(".props") else "--package-json"
+    code, out = run([sys.executable, str(script), flag, pf])
+    if code == 0:
+        return None
+    return f"ST-DEP package health ({pf}):\n" + out
+
+
+def _hook_pkg_findings(files):
+    pkg_files = [f for f in files if pathlib.Path(f).name in ("Directory.Packages.props", "package.json")]
+    if not pkg_files:
+        return []
+    script = find_tool("check_package_health.py", "health-gate-checker/check_package_health.py")
+    if not script:
+        return []
+    findings = []
+    for pf in pkg_files:
+        _append_finding(findings, _hook_pkg_finding(script, pf))
+    return findings
+
+
+def _nearest_project(f):
+    d = pathlib.Path(f).resolve().parent
+    while d != d.parent:
+        hits = list(d.glob("*.csproj")) + list(d.glob("*.sln"))
+        if hits:
+            return str(hits[0])
+        d = d.parent
+    return None
+
+
+def _hook_format_finding(cs_files):
+    scoped = [f for f in cs_files if _nearest_project(f)]
+    if not scoped:
+        return None
+    code, out = run(["dotnet", "format", "--verify-no-changes", "--include", *scoped])
+    if code == 0:
+        return None
+    return "format (dotnet format):\n" + out[-2000:]
+
+
+def _add_build_project(projects, f):
+    project = _nearest_project(f)
+    if project and project.endswith(".csproj"):
+        projects.add(project)
+
+
+def _hook_build_finding(proj):
+    code, out = run(["dotnet", "build", proj, "--nologo", "-v", "q"])
+    if code == 0:
+        return None
+    return f"build/analyzers ({proj}):\n" + out[-3000:]
+
+
+def _hook_build_findings(cs_files):
+    if os.environ.get("ZH_HOOK_BUILD") != "1":
+        return []
+    projects = set()
+    for f in cs_files:
+        _add_build_project(projects, f)
+    findings = []
+    for proj in sorted(projects):
+        _append_finding(findings, _hook_build_finding(proj))
+    return findings
+
+
+def _hook_cs_findings(files):
+    cs_files = [f for f in files if f.endswith(".cs")]
+    if not cs_files:
+        return []
+    if not shutil.which("dotnet"):
+        return []
+    findings = []
+    _append_finding(findings, _hook_format_finding(cs_files))
+    findings += _hook_build_findings(cs_files)
+    return findings
+
+
+def _collect_hook_findings(files):
+    findings = []
+    _append_finding(findings, _hook_chars_finding(files))
+    findings += _hook_guide_findings(files)
+    findings += _hook_workflow_findings(files)
+    findings += _hook_pkg_findings(files)
+    findings += _hook_cs_findings(files)
+    return findings
+
+
+def _report_hook_findings(findings):
+    print("SlopThreshold hook: fix these findings before continuing.", file=sys.stderr)
+    for f in findings:
+        print(f, file=sys.stderr)
 
 
 def hook(args):
@@ -452,75 +802,17 @@ def hook(args):
     feeds stderr back to the model); exit 0 = clean. --context prints the
     guide rules that apply to the edited file types (soft enforcement).
     """
-    files = [f for f in hook_files(args) if pathlib.Path(f).is_file()]
+    files = _hook_existing_files(args)
     if args.context:
-        seen = []
-        for f in files:
-            ctx = RULE_CONTEXT.get(pathlib.Path(f).suffix.lower())
-            if ctx and ctx not in seen:
-                seen.append(ctx)
-        for line in seen:
-            print(f"SlopThreshold rules for this edit: {line}")
+        _hook_print_context(files)
         return 0
     if not files:
         return 0
-    findings = []
-    script = find_tool("check_characters.py", "human-characters/check_characters.py")
-    if script:
-        code, out = run([sys.executable, str(script), *files])
-        if code != 0:
-            findings.append("ST-FMT-13/14/15 human characters:\n" + out)
-    guides = [f for f in files if f.endswith("STYLE_GUIDE.md")]
-    if guides:
-        vscript = find_tool("validate_guide_tags.py", "bypass-tag-validator/validate_guide_tags.py")
-        if vscript:
-            for g in guides:
-                code, out = run([sys.executable, str(vscript), g, "--strict"])
-                if code != 0:
-                    findings.append(f"guide tags in {g}:\n" + out)
-    workflows = [f for f in files if ".github/workflows/" in f.replace("\\", "/")]
-    if workflows:
-        cscript = find_tool("check_ci_config.py", "ci-config-check/check_ci_config.py")
-        if cscript:
-            code, out = run([sys.executable, str(cscript), *workflows])
-            if code != 0:
-                findings.append("ST-SEC-15/ST-CI CI config:\n" + out)
-    pkg_files = [f for f in files if pathlib.Path(f).name in ("Directory.Packages.props", "package.json")]
-    if pkg_files:
-        hscript = find_tool("check_package_health.py", "health-gate-checker/check_package_health.py")
-        if hscript:
-            for pf in pkg_files:
-                flag = "--props" if pf.endswith(".props") else "--package-json"
-                code, out = run([sys.executable, str(hscript), flag, pf])
-                if code != 0:
-                    findings.append(f"ST-DEP package health ({pf}):\n" + out)
-    cs_files = [f for f in files if f.endswith(".cs")]
-    def nearest_project(f):
-        d = pathlib.Path(f).resolve().parent
-        while d != d.parent:
-            hits = list(d.glob("*.csproj")) + list(d.glob("*.sln"))
-            if hits:
-                return str(hits[0])
-            d = d.parent
-        return None
-    if cs_files and shutil.which("dotnet"):
-        scoped = [f for f in cs_files if nearest_project(f)]
-        if scoped:
-            code, out = run(["dotnet", "format", "--verify-no-changes", "--include", *scoped])
-            if code != 0:
-                findings.append("format (dotnet format):\n" + out[-2000:])
-        if os.environ.get("ZH_HOOK_BUILD") == "1":
-            projects = {p for p in (nearest_project(f) for f in cs_files) if p and p.endswith(".csproj")}
-            for proj in sorted(projects):
-                code, out = run(["dotnet", "build", proj, "--nologo", "-v", "q"])
-                if code != 0:
-                    findings.append(f"build/analyzers ({proj}):\n" + out[-3000:])
-    if findings:
-        print("SlopThreshold hook: fix these findings before continuing.", file=sys.stderr)
-        for f in findings:
-            print(f, file=sys.stderr)
-        return 2
-    return 0
+    findings = _collect_hook_findings(files)
+    if not findings:
+        return 0
+    _report_hook_findings(findings)
+    return 2
 
 
 def doctor(args):
@@ -540,17 +832,21 @@ def doctor(args):
     return emit(rows, args.json)
 
 
-def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "hook":
-        class _A:  # hook parses its own args (files are positionals)
-            pass
-        a = _A()
-        a.context = "--context" in argv
-        a.hook_files = [x for x in argv[1:] if not x.startswith("-")]
-        a.kind = None
-        a.msg_file = None
-        return hook(a)
+class _HookArgs:
+    pass
+
+
+def _hook_args_from_argv(argv):
+    # hook parses its own args (files are positionals)
+    a = _HookArgs()
+    a.context = "--context" in argv
+    a.hook_files = [x for x in argv[1:] if not x.startswith("-")]
+    a.kind = None
+    a.msg_file = None
+    return a
+
+
+def _build_parser():
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
     ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "pdf"])
     ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend) or msg file path")
@@ -563,29 +859,52 @@ def main(argv=None):
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
     ap.add_argument("--context", action="store_true", help="hook: print applicable guide rules instead of checking")
     ap.add_argument("hook_files", nargs="*", help="hook: edited files (default: hook JSON on stdin)")
-    args = ap.parse_args(argv)
+    return ap
 
-    if args.command == "pdf":
-        return cmd_pdf(args)
-    if args.command == "hook":
-        return hook(args)
-    if args.command == "msg":
-        args.msg_file = args.kind
-        return emit([check_msg(args)], args.json)
-    if args.command == "adopt":
-        if args.kind not in ("app", "library", "frontend"):
-            args.kind = "app"
-        return adopt(args)
-    if args.command == "doctor":
-        return doctor(args)
-    if args.command in GRANULAR:
-        return emit([GRANULAR[args.command](args)], args.json)
+
+def _run_msg(args):
+    args.msg_file = args.kind
+    return emit([check_msg(args)], args.json)
+
+
+def _run_adopt(args):
+    if args.kind not in ("app", "library", "frontend"):
+        args.kind = "app"
+    return adopt(args)
+
+
+def _composite_names(args):
     names = COMPOSITES[args.command]
     if args.only:
         names = [n for n in names if n in args.only.split(",")]
     if args.skip:
         names = [n for n in names if n not in args.skip.split(",")]
+    return names
+
+
+def _dispatch(args):
+    if args.command == "pdf":
+        return cmd_pdf(args)
+    if args.command == "hook":
+        return hook(args)
+    if args.command == "msg":
+        return _run_msg(args)
+    if args.command == "adopt":
+        return _run_adopt(args)
+    if args.command == "doctor":
+        return doctor(args)
+    if args.command in GRANULAR:
+        return emit([GRANULAR[args.command](args)], args.json)
+    names = _composite_names(args)
     return emit([GRANULAR[n](args) for n in names], args.json)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "hook":
+        return hook(_hook_args_from_argv(argv))
+    args = _build_parser().parse_args(argv)
+    return _dispatch(args)
 
 
 if __name__ == "__main__":
