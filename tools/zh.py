@@ -991,7 +991,7 @@ def _doctor_pin_row():
     installed = _zh_version() or "unknown"
     if pin and pin == installed:
         return result("pin", "pass", f"slopthreshold=={pin}")
-    return result("pin", "skip", f"pinned {pin or 'unpinned'}, installed {installed} — run scripts/install-tools.sh")
+    return result("pin", "skip", f"pinned {pin or 'unpinned'}, installed {installed} - run scripts/install-tools.sh")
 
 
 class _HookArgs:
