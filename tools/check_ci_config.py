@@ -112,34 +112,39 @@ def _key_context(stack, indent):
 _BLOCK_SCALAR_RE = re.compile(r"^[A-Za-z0-9_-]+:\s*[|>][+-]?\d*\s*(#.*)?$")
 
 
-def _duplicate_key_findings(path, lines):
-    """Flag duplicate keys within one mapping (GitHub rejects the workflow).
+def _structure_lines(lines):
+    """Yield (lineno, normalized) for YAML structure lines only.
 
-    Mapping contexts are tracked by indent; list items start a fresh
-    context. Block scalar content (run: | scripts) is literal text, not
-    YAML structure, and is skipped: repeated shell flags like -d: are
-    not mapping keys.
+    Block scalar content (run: | scripts) is literal text, not YAML
+    structure: repeated shell flags like -d: are not mapping keys.
     """
-    findings = []
-    stack = []  # (indent, {key: first_line})
     block_indent = None  # key indent of the open block scalar, if any
     for lineno, line in enumerate(lines, 1):
         if block_indent is not None:
-            if not line.strip():
-                continue
-            if len(line) - len(line.lstrip()) > block_indent:
+            if not line.strip() or len(line) - len(line.lstrip()) > block_indent:
                 continue
             block_indent = None
         normalized = _normalized_key_line(line)
         if normalized is None:
             continue
-        indent, stripped, is_list_item = normalized
+        if _BLOCK_SCALAR_RE.match(normalized[1]):
+            block_indent = normalized[0]
+        yield lineno, normalized
+
+
+def _duplicate_key_findings(path, lines):
+    """Flag duplicate keys within one mapping (GitHub rejects the workflow).
+
+    Mapping contexts are tracked by indent; list items start a fresh
+    context.
+    """
+    findings = []
+    stack = []  # (indent, {key: first_line})
+    for lineno, (indent, stripped, is_list_item) in _structure_lines(lines):
         _reset_for_list_item(stack, indent, is_list_item)
         m = re.match(r"^([A-Za-z0-9_-]+):", stripped)
         if not m:
             continue
-        if _BLOCK_SCALAR_RE.match(stripped):
-            block_indent = indent
         ctx = _key_context(stack, indent)
         key = m.group(1)
         if key in ctx:

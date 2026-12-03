@@ -30,6 +30,7 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
+import importlib.util
 import json
 import os
 import os
@@ -594,11 +595,9 @@ def _adopt_scripts(source, target, copied):
 
 def _zh_version():
     """The slopthreshold version to pin: installed package, else repo VERSION."""
-    try:
+    if importlib.util.find_spec("slopthreshold") is not None:
         from slopthreshold import __version__
         return __version__
-    except ImportError:
-        version = None
     for candidate in [HERE.parent / "VERSION", HERE.parent.parent / "VERSION"]:
         if candidate.is_file():
             return candidate.read_text(encoding="utf-8").strip()
