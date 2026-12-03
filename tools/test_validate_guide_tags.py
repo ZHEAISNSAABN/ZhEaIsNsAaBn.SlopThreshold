@@ -310,8 +310,8 @@ class TestRuleIdShapes(unittest.TestCase):
             "- **ST-FE-A11Y-01 [DEFAULT]** focus order\n"
             "- **ST-FE-I18N-01 [REQUIRED]** dates\n"
         )
-        self.assertEqual(rules.get("ST-FE-A11Y-01"), "DEFAULT")
-        self.assertEqual(rules.get("ST-FE-I18N-01"), "REQUIRED")
+        self.assertEqual("DEFAULT", rules.get("ST-FE-A11Y-01"))
+        self.assertEqual("REQUIRED", rules.get("ST-FE-I18N-01"))
 
 
 class LegacyPrefixTest(unittest.TestCase):

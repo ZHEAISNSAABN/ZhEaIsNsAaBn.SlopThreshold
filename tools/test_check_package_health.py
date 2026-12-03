@@ -15,60 +15,60 @@ def entry(version, published, licence="MIT", tfms=("net8.0",), vulns=None, depre
 
 class TestNuGetGrading(unittest.TestCase):
     def test_healthy_passes(self):
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], GH_OK, TODAY, vulns=[])
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], GH_OK, TODAY, vulns=[])
         self.assertEqual("PASS", v)
 
     def test_old_release_fails(self):
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2024-01-01T00:00:00Z")], GH_OK, TODAY)
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2024-01-01T00:00:00Z")], GH_OK, TODAY)
         self.assertEqual("FAIL", v)
         self.assertTrue(any("ST-DEP-02" in x for x in r))
 
     def test_warn_band(self):
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2025-08-01T00:00:00Z")], GH_OK, TODAY)
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2025-08-01T00:00:00Z")], GH_OK, TODAY)
         self.assertEqual("WARN", v)
 
     def test_prerelease_only_fails(self):
-        v, _, _ = grade_nuget("Pkg", None, [entry("1.0.0-beta.1", "2026-10-01T00:00:00Z")], GH_OK, TODAY)
+        v, _, _ = grade_nuget(None, [entry("1.0.0-beta.1", "2026-10-01T00:00:00Z")], GH_OK, TODAY)
         self.assertEqual("FAIL", v)
 
     def test_advisory_on_pinned_fails(self):
         entries = [entry("1.0.0", "2026-01-01T00:00:00Z", vulns=[{"advisoryUrl": "https://x/GHSA-1"}]),
                    entry("2.0.0", "2026-10-01T00:00:00Z")]
-        v, r, _ = grade_nuget("Pkg", "1.0.0", entries, GH_OK, TODAY)
+        v, r, _ = grade_nuget("1.0.0", entries, GH_OK, TODAY)
         self.assertEqual("FAIL", v)
         self.assertTrue(any("GHSA-1" in x for x in r))
 
     def test_copyleft_fails_but_build_only_warns(self):
         entries = [entry("1.0.0", "2026-10-01T00:00:00Z", licence="LGPL-3.0-only")]
-        v, _, _ = grade_nuget("Pkg", "1.0.0", entries, GH_OK, TODAY)
+        v, _, _ = grade_nuget("1.0.0", entries, GH_OK, TODAY)
         self.assertEqual("FAIL", v)
-        v2, _, _ = grade_nuget("Pkg", "1.0.0", entries, GH_OK, TODAY, build_only=True)
+        v2, _, _ = grade_nuget("1.0.0", entries, GH_OK, TODAY, build_only=True)
         self.assertEqual("WARN", v2)
 
     def test_archived_and_stale_commit_fail(self):
         gh = {"archived": True, "last_commit": "2024-06-01", "open_prs": 80, "unanswered_recent": 4}
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], gh, TODAY)
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], gh, TODAY)
         self.assertEqual("FAIL", v)
         self.assertTrue(any("archived" in x for x in r))
         self.assertTrue(any("open PRs" in x for x in r))
 
     def test_compat_only_tfm_warns(self):
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("netstandard2.0",))], GH_OK, TODAY)
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("netstandard2.0",))], GH_OK, TODAY)
         self.assertEqual("WARN", v)
 
     def test_deprecated_fails(self):
-        v, _, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", deprecated=True)], GH_OK, TODAY)
+        v, _, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", deprecated=True)], GH_OK, TODAY)
         self.assertEqual("FAIL", v)
 
 class TestNpmGrading(unittest.TestCase):
     def test_npm_healthy(self):
         registry = {"dist-tags": {"latest": "1.2.0"}, "time": {"1.2.0": "2026-09-01T00:00:00Z"}, "license": "MIT"}
-        v, _, _ = grade_npm("pkg", registry, GH_OK, TODAY, vulns=[])
+        v, _, _ = grade_npm(registry, GH_OK, TODAY, vulns=[])
         self.assertEqual("PASS", v)
 
     def test_npm_old_fails(self):
         registry = {"dist-tags": {"latest": "1.2.0"}, "time": {"1.2.0": "2023-01-01T00:00:00Z"}, "license": "MIT"}
-        v, _, _ = grade_npm("pkg", registry, GH_OK, TODAY)
+        v, _, _ = grade_npm(registry, GH_OK, TODAY)
         self.assertEqual("FAIL", v)
 
 class TestPropsParsing(unittest.TestCase):

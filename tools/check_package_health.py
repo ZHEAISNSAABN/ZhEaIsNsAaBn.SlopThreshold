@@ -24,6 +24,7 @@ health-gate.json beside the props file:
   {"exemptions": {"SonarAnalyzer.CSharp": {"buildOnly": true}}}
 """
 import argparse
+import contextlib
 import datetime
 import json
 import os
@@ -77,28 +78,23 @@ def fetch_github(owner, repo):
     except Exception as e:
         data["error"] = f"github repo lookup failed: {e}"
         return data
-    try:
+    # Best-effort enrichment: a failed lookup leaves the field as None.
+    with contextlib.suppress(Exception):
         commits, _ = http_json(f"https://api.github.com/repos/{owner}/{repo}/commits?per_page=1", gh_headers())
         if commits:
             data["last_commit"] = commits[0]["commit"]["committer"]["date"][:10]
-    except Exception:
-        pass
-    try:
+    with contextlib.suppress(Exception):
         _, headers = http_json(f"https://api.github.com/repos/{owner}/{repo}/pulls?state=open&per_page=1", gh_headers())
         link = headers.get("Link", "")
         m = re.search(r'[?&]page=(\d+)>; rel="last"', link)
         data["open_prs"] = int(m.group(1)) if m else None
-    except Exception:
-        pass
-    try:
+    with contextlib.suppress(Exception):
         issues, _ = http_json(
             f"https://api.github.com/repos/{owner}/{repo}/issues?state=open&sort=created&direction=desc&per_page=10",
             gh_headers())
         cutoff = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
         data["unanswered_recent"] = sum(
             1 for i in issues if "pull_request" not in i and i.get("comments", 0) == 0 and i["created_at"][:10] < cutoff)
-    except Exception:
-        pass
     return data
 
 
@@ -272,10 +268,14 @@ def _grade_nuget_tfms(latest, build_only, fails, warns):
 
 
 def _verdict(fails, warns):
-    return "FAIL" if fails else ("WARN" if warns else "PASS")
+    if fails:
+        return "FAIL"
+    if warns:
+        return "WARN"
+    return "PASS"
 
 
-def grade_nuget(package_id, pinned_version, entries, github, today, build_only=False, vulns=None):
+def grade_nuget(pinned_version, entries, github, today, build_only=False, vulns=None):
     fails, warns = [], []
     stable = [e for e in entries if is_stable(e["version"])]
     if not stable:
@@ -346,7 +346,7 @@ def _grade_npm_vulns(vulns, pinned_version, latest_version, fails, warns, facts)
     grade_vulns(vulns, pinned_version or latest_version, fails, facts)
 
 
-def grade_npm(name, registry, github, today, pinned_version=None, vulns=None):
+def grade_npm(registry, github, today, pinned_version=None, vulns=None):
     fails, warns = [], []
     latest_version = registry.get("dist-tags", {}).get("latest")
     facts = {"latest": latest_version}
@@ -375,8 +375,10 @@ def write_evidence(props_path, results, today):
         comment = (f"<!-- checked {today.isoformat()} | last release {facts.get('last_release', '?')} "
                    f"| last commit {facts.get('last_commit', '?')} | licence {facts.get('licence', '?')} "
                    f"| verdict {verdict} -->")
+        # Tempered token in the comment body: it cannot consume the -->
+        # delimiter, so matching stays linear (no [^>]* / --> overlap).
         pattern = re.compile(
-            r'(?P<indent>[ \t]*)(<!-- checked [^>]*-->\n[ \t]*)?(?P<tag><PackageVersion\s+Include="'
+            r'(?P<indent>[ \t]*)(<!-- checked (?:[^>-]|-(?!->))*-->\n[ \t]*)?(?P<tag><PackageVersion\s+Include="'
             + re.escape(package_id) + r'"\s+Version="[^"]+"\s*/>)')
         text, n = pattern.subn(lambda m, comment=comment: f"{m.group('indent')}{comment}\n{m.group('indent')}{m.group('tag')}", text, count=1)
         if n == 0:
@@ -421,7 +423,11 @@ def fetch_nuspec_facts(package_id, version):
     except Exception:
         return {}
     facts = {}
-    m = re.search(r'<repository[^>]*url="([^"]+)"', xml)
+    # Tempered token: the prefix cannot consume whitespace starting the
+    # url attribute, so the partition is forced and matching stays linear
+    # (no [^>]* / url= overlap). The whitespace requirement also keeps
+    # url=" inside a longer attribute name (e.g. x-url=) from matching.
+    m = re.search(r'<repository(?:[^>\s]|\s(?!url="))*\surl="([^"]+)"', xml)
     if m:
         facts["repository"] = m.group(1)
     m = re.search(r'<license type="expression">([^<]+)</license>', xml)
@@ -442,7 +448,7 @@ def check_nuget_package(package_id, version, today, exemptions):
     github = fetch_github(*repo) if repo else None
     build_only = bool(exemptions.get(package_id, {}).get("buildOnly"))
     vulns = fetch_osv("NuGet", package_id, version or latest["version"])
-    verdict, reasons, facts = grade_nuget(package_id, version, entries, github, today, build_only, vulns=vulns)
+    verdict, reasons, facts = grade_nuget(version, entries, github, today, build_only, vulns=vulns)
     verdict, reasons = apply_bypass(package_id, verdict, reasons, exemptions, today)
     return package_id, version or facts.get("latest"), verdict, reasons, facts
 
@@ -490,7 +496,7 @@ def _check_npm_dependency(name, spec, today, exemptions):
     github = fetch_github(*repo) if repo else None
     pinned = _npm_pinned_version(spec)
     vulns = _npm_vulns(name, pinned)
-    verdict, reasons, facts = grade_npm(name, registry, github, today, pinned_version=pinned, vulns=vulns)
+    verdict, reasons, facts = grade_npm(registry, github, today, pinned_version=pinned, vulns=vulns)
     verdict, reasons = apply_bypass(name, verdict, reasons, exemptions, today)
     return name, facts.get("latest"), verdict, reasons, facts
 

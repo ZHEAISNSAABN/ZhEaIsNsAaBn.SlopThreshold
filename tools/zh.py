@@ -40,6 +40,20 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 
+STYLE_GUIDE_MD = "STYLE_GUIDE.md"
+VALIDATE_GUIDE_TAGS_PY = "validate_guide_tags.py"
+BYPASS_TAG_VALIDATOR_SCRIPT = "bypass-tag-validator/validate_guide_tags.py"
+CHECK_PACKAGE_HEALTH_PY = "check_package_health.py"
+HEALTH_GATE_CHECKER_SCRIPT = "health-gate-checker/check_package_health.py"
+DIRECTORY_PACKAGES_PROPS = "Directory.Packages.props"
+PACKAGE_JSON = "package.json"
+CHECK_CHARACTERS_PY = "check_characters.py"
+HUMAN_CHARACTERS_SCRIPT = "human-characters/check_characters.py"
+CSPROJ_GLOB = "*.csproj"
+SLN_GLOB = "*.sln*"
+CHECK_CI_CONFIG_PY = "check_ci_config.py"
+CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
+
 
 def find_tool(*relative_candidates):
     """Locate a house script: beside zh.py, in tools/, or in the staging layout."""
@@ -63,7 +77,7 @@ def staged_files():
 
 
 def find_guide():
-    for candidate in ["docs/STYLE_GUIDE.md", "STYLE_GUIDE.md"]:
+    for candidate in ["docs/STYLE_GUIDE.md", STYLE_GUIDE_MD]:
         if pathlib.Path(candidate).is_file():
             return candidate
     return None
@@ -74,7 +88,7 @@ def result(name, status, detail=""):
 
 
 def check_tags(args):
-    script = find_tool("validate_guide_tags.py", "bypass-tag-validator/validate_guide_tags.py")
+    script = find_tool(VALIDATE_GUIDE_TAGS_PY, BYPASS_TAG_VALIDATOR_SCRIPT)
     guide = args.guide or find_guide()
     if not script:
         return result("tags", "skip", "validator not found")
@@ -94,7 +108,7 @@ def _pin_applies(filename, staged_mode, staged):
 
 def _health_targets(staged_mode, staged):
     targets = []
-    for flag, filename in (("--props", "Directory.Packages.props"), ("--npm", "package.json")):
+    for flag, filename in (("--props", DIRECTORY_PACKAGES_PROPS), ("--npm", PACKAGE_JSON)):
         if _pin_applies(filename, staged_mode, staged):
             targets.append([flag, filename])
     return targets
@@ -119,7 +133,7 @@ def _health_results(script, targets):
 
 
 def check_health(args):
-    script = find_tool("check_package_health.py", "health-gate-checker/check_package_health.py")
+    script = find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT)
     if not script:
         return result("health", "skip", "health checker not found")
     staged = staged_files() if args.staged else []
@@ -142,7 +156,7 @@ def check_script(name, candidates, extra=None):
 
 def check_chars(args):
     """ST-FMT-13/14/15: human characters only (staged files in pre-commit)."""
-    script = find_tool("check_characters.py", "human-characters/check_characters.py")
+    script = find_tool(CHECK_CHARACTERS_PY, HUMAN_CHARACTERS_SCRIPT)
     if not script:
         return result("chars", "skip", "chars tool not installed yet")
     targets = staged_files() if args.staged else ["."]
@@ -163,7 +177,7 @@ def _pass_fail_result(name, ran):
 
 
 def _has_dotnet_project():
-    return bool(list(pathlib.Path(".").glob("*.sln*")) + list(pathlib.Path(".").glob("*.csproj")))
+    return bool(list(pathlib.Path(".").glob(SLN_GLOB)) + list(pathlib.Path(".").glob(CSPROJ_GLOB)))
 
 
 def _dotnet_format_cmd(args):
@@ -258,7 +272,7 @@ def _lint_hadolint():
 
 
 def _lint_skip_hint():
-    if pathlib.Path("package.json").is_file() and not pathlib.Path("node_modules").is_dir():
+    if pathlib.Path(PACKAGE_JSON).is_file() and not pathlib.Path("node_modules").is_dir():
         return "run npm ci first"
     return "no linters apply"
 
@@ -282,11 +296,11 @@ def check_secrets(args):
     return result("secrets", "pass" if code == 0 else "fail", "clean" if code == 0 else "leaks found")
 
 
-def check_build(args):
-    if shutil.which("dotnet") and (list(pathlib.Path(".").glob("*.sln*")) or list(pathlib.Path(".").glob("*.csproj"))):
+def check_build():
+    if shutil.which("dotnet") and (list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "build"])
         return result("build", "pass" if code == 0 else "fail", "dotnet build")
-    if pathlib.Path("package.json").is_file():
+    if pathlib.Path(PACKAGE_JSON).is_file():
         if not pathlib.Path("node_modules").is_dir():
             return result("build", "skip", "run npm ci first")
         code, _ = run(["npm", "run", "typecheck"])
@@ -294,8 +308,8 @@ def check_build(args):
     return result("build", "skip", "nothing to build")
 
 
-def check_test(args):
-    if shutil.which("dotnet") and (list(pathlib.Path(".").glob("*.sln*")) or list(pathlib.Path(".").glob("*.csproj"))):
+def check_test():
+    if shutil.which("dotnet") and (list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "test"])
         return result("test", "pass" if code == 0 else "fail", "dotnet test")
     return result("test", "skip", "no test runner detected")
@@ -359,14 +373,18 @@ def check_msg(args):
 
 
 
-def check_codeql(args):
+def check_codeql():
     """ST-SEC-16: CodeQL security scan. Manual/on-demand locally; CI runs it
     on PRs to UAT/Prod. Skips cleanly when the CodeQL CLI is not installed."""
     cli = shutil.which("codeql") or os.environ.get("CODEQL_CLI")
     if not cli:
         return result("codeql", "skip", "codeql CLI not installed (CI runs it on UAT/Prod PRs)")
-    lang = os.environ.get("ZH_CODEQL_LANGUAGE") or (
-        "csharp" if list(pathlib.Path(".").glob("*.sln*")) or list(pathlib.Path(".").rglob("*.csproj")) else "python")
+    lang = os.environ.get("ZH_CODEQL_LANGUAGE")
+    if not lang:
+        if list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").rglob(CSPROJ_GLOB)):
+            lang = "csharp"
+        else:
+            lang = "python"
     db = pathlib.Path("artifacts/codeql-db")
     sarif = pathlib.Path("artifacts/codeql.sarif")
     db.parent.mkdir(parents=True, exist_ok=True)
@@ -390,7 +408,7 @@ def check_codeql(args):
     return result("codeql", "pass", f"SARIF written ({sarif})")
 
 
-def cmd_pdf(args):
+def cmd_pdf():
     """Manual PDF export of the build report (reportlab; on demand only)."""
     script = find_tool("report_pdf.py", "tools/report_pdf.py")
     builder = find_tool("build_reports_site.py", "tools/build_reports_site.py")
@@ -419,17 +437,17 @@ def cmd_pdf(args):
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
-    "ci": lambda a: check_script("ci", ["check_ci_config.py", "ci-config-check/check_ci_config.py"]),
+    "ci": lambda a: check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT]),
     "health": check_health,
     "drift": lambda a: check_script("drift", ["check_sonar_drift.py", "sonar-drift-check/check_sonar_drift.py"]),
     "metrics": lambda a: check_script("metrics", ["mine_sonar_metrics.py", "sonar_metrics.py", "metrics-loop/mine_sonar_metrics.py"]),
     "format": check_format,
     "lint": check_lint,
     "secrets": check_secrets,
-    "build": check_build,
-    "test": check_test,
+    "build": lambda a: check_build(),
+    "test": lambda a: check_test(),
     "msg": check_msg,
-    "codeql": check_codeql,
+    "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
@@ -461,10 +479,10 @@ def pack_source():
 
 
 _ADOPT_TOOL_SOURCES = [
-    ("validate_guide_tags.py", ["bypass-tag-validator/validate_guide_tags.py", "tools/validate_guide_tags.py", "../tools/validate_guide_tags.py"]),
-    ("check_package_health.py", ["health-gate-checker/check_package_health.py", "tools/check_package_health.py", "../tools/check_package_health.py"]),
-    ("check_characters.py", ["human-characters/check_characters.py", "tools/check_characters.py", "../tools/check_characters.py"]),
-    ("check_ci_config.py", ["ci-config-check/check_ci_config.py", "tools/check_ci_config.py", "../tools/check_ci_config.py"]),
+    (VALIDATE_GUIDE_TAGS_PY, [BYPASS_TAG_VALIDATOR_SCRIPT, "tools/validate_guide_tags.py", "../tools/validate_guide_tags.py"]),
+    (CHECK_PACKAGE_HEALTH_PY, [HEALTH_GATE_CHECKER_SCRIPT, "tools/check_package_health.py", "../tools/check_package_health.py"]),
+    (CHECK_CHARACTERS_PY, [HUMAN_CHARACTERS_SCRIPT, "tools/check_characters.py", "../tools/check_characters.py"]),
+    (CHECK_CI_CONFIG_PY, [CI_CONFIG_CHECK_SCRIPT, "tools/check_ci_config.py", "../tools/check_ci_config.py"]),
     ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
 ]
 
@@ -501,7 +519,7 @@ def _adopt_frontend(source, target, kind, copied):
 def _adopt_starter(source, target, kind, copied):
     starter = source / "project-guide-starters" / f"{kind}-STYLE_GUIDE.md"
     if starter.is_file():
-        _adopt_copy(copied, target, starter, target / "docs" / "STYLE_GUIDE.md")
+        _adopt_copy(copied, target, starter, target / "docs" / STYLE_GUIDE_MD)
 
 
 def _adopt_tool(source, target, copied, name, candidates):
@@ -658,7 +676,7 @@ def _append_finding(findings, finding):
 
 
 def _hook_chars_finding(files):
-    script = find_tool("check_characters.py", "human-characters/check_characters.py")
+    script = find_tool(CHECK_CHARACTERS_PY, HUMAN_CHARACTERS_SCRIPT)
     if not script:
         return None
     code, out = run([sys.executable, str(script), *files])
@@ -675,10 +693,10 @@ def _hook_guide_finding(script, guide):
 
 
 def _hook_guide_findings(files):
-    guides = [f for f in files if f.endswith("STYLE_GUIDE.md")]
+    guides = [f for f in files if f.endswith(STYLE_GUIDE_MD)]
     if not guides:
         return []
-    script = find_tool("validate_guide_tags.py", "bypass-tag-validator/validate_guide_tags.py")
+    script = find_tool(VALIDATE_GUIDE_TAGS_PY, BYPASS_TAG_VALIDATOR_SCRIPT)
     if not script:
         return []
     findings = []
@@ -691,7 +709,7 @@ def _hook_workflow_findings(files):
     workflows = [f for f in files if ".github/workflows/" in f.replace("\\", "/")]
     if not workflows:
         return []
-    script = find_tool("check_ci_config.py", "ci-config-check/check_ci_config.py")
+    script = find_tool(CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT)
     if not script:
         return []
     code, out = run([sys.executable, str(script), *workflows])
@@ -709,10 +727,10 @@ def _hook_pkg_finding(script, pf):
 
 
 def _hook_pkg_findings(files):
-    pkg_files = [f for f in files if pathlib.Path(f).name in ("Directory.Packages.props", "package.json")]
+    pkg_files = [f for f in files if pathlib.Path(f).name in (DIRECTORY_PACKAGES_PROPS, PACKAGE_JSON)]
     if not pkg_files:
         return []
-    script = find_tool("check_package_health.py", "health-gate-checker/check_package_health.py")
+    script = find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT)
     if not script:
         return []
     findings = []
@@ -724,7 +742,7 @@ def _hook_pkg_findings(files):
 def _nearest_project(f):
     d = pathlib.Path(f).resolve().parent
     while d != d.parent:
-        hits = list(d.glob("*.csproj")) + list(d.glob("*.sln"))
+        hits = list(d.glob(CSPROJ_GLOB)) + list(d.glob("*.sln"))
         if hits:
             return str(hits[0])
         d = d.parent
@@ -821,12 +839,12 @@ def doctor(args):
         path = shutil.which(tool)
         version = ""
         if path:
-            code, out = run([tool, "--version"])
+            _, out = run([tool, "--version"])
             version = out.splitlines()[0][:40] if out else ""
         rows.append(result(tool, "pass" if path else "skip", version or "not installed"))
     rows.append(result("guide", "pass" if find_guide() else "skip", find_guide() or "no project guide"))
-    rows.append(result("validator", "pass" if find_tool("validate_guide_tags.py", "bypass-tag-validator/validate_guide_tags.py") else "skip", ""))
-    rows.append(result("health", "pass" if find_tool("check_package_health.py", "health-gate-checker/check_package_health.py") else "skip", ""))
+    rows.append(result("validator", "pass" if find_tool(VALIDATE_GUIDE_TAGS_PY, BYPASS_TAG_VALIDATOR_SCRIPT) else "skip", ""))
+    rows.append(result("health", "pass" if find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT) else "skip", ""))
     hook = pathlib.Path(".githooks/pre-commit").is_file()
     rows.append(result("hook", "pass" if hook else "skip", "installed" if hook else "run zh adopt"))
     return emit(rows, args.json)
@@ -884,7 +902,7 @@ def _composite_names(args):
 
 def _dispatch(args):
     if args.command == "pdf":
-        return cmd_pdf(args)
+        return cmd_pdf()
     if args.command == "hook":
         return hook(args)
     if args.command == "msg":

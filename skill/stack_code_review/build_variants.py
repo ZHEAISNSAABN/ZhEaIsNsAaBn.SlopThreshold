@@ -22,6 +22,11 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 DIST = HERE / "dist"
 
+SONAR_MD = "sonar.md"
+HOUSE_LIBRARIES_MD = "house-libraries.md"
+STYLE_GUIDE_MD = "style-guide.md"
+SKILL_MD = "SKILL.md"
+
 GENERIC_SECTION_0 = """## 0. Libraries - prefer maintained packages
 
 - **ST-LIB-01 [REQUIRED]** Before writing infrastructure code, check whether a maintained, health-gate-passing package already covers the need. If one does, use it; do not rewrite it in the project.
@@ -77,13 +82,13 @@ VARIANTS = {
     "v2-sonar": {
         "name": "stack_code_review_sonar",
         "description": "Review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code with a tiered style guide, a third-party health gate, and SonarQube awareness: gate reading, repeat mining into local enforcement, and severity-drift checks - without re-reporting what Sonar already owns.",
-        "modules": ["sonar.md"],
+        "modules": [SONAR_MD],
         "guide": "generic",
     },
     "v3-full": {
         "name": "stack_code_review_full",
         "description": "Full house edition (ZhEaIsNsAaBn SlopThreshold): review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings.",
-        "modules": ["sonar.md", "house-libraries.md"],
+        "modules": [SONAR_MD, HOUSE_LIBRARIES_MD],
         "guide": "full",
     },
 }
@@ -114,9 +119,9 @@ STANDARD_DESCRIPTIONS = {
 
 
 def build() -> int:
-    full_guide = (HERE / "references" / "style-guide.md").read_text(encoding="utf-8")
+    full_guide = (HERE / "references" / STYLE_GUIDE_MD).read_text(encoding="utf-8")
     generic = generic_guide(full_guide)
-    skill_md = (HERE / "SKILL.md").read_text(encoding="utf-8")
+    skill_md = (HERE / SKILL_MD).read_text(encoding="utf-8")
     failures = []
 
     if DIST.exists():
@@ -157,14 +162,14 @@ def _prepare_skill_md(skill_md: str, keep: str, cfg: dict) -> str:
     md = strip_blocks(skill_md, keep)
     # Local-machine links (this workspace's connector docs) never ship:
     # keep the link text, drop the target.
-    md = re.sub(r"\[([^\]]+)\]\((?:/|~)[^)]+\)", r"\1", md)
+    md = re.sub(r"\[([^\]]+)\]\([/~][^)]+\)", r"\1", md)
     return _prune_mode_blocks(md, cfg)
 
 
 def _prune_mode_blocks(md: str, cfg: dict) -> str:
-    if "sonar.md" not in cfg["modules"]:
+    if SONAR_MD not in cfg["modules"]:
         md = md.replace(_SONAR_MODE_BLOCK, "")
-    if "house-libraries.md" not in cfg["modules"]:
+    if HOUSE_LIBRARIES_MD not in cfg["modules"]:
         md = md.replace(_HOUSE_MODE_BLOCK, "")
     return md
 
@@ -178,7 +183,7 @@ def _make_variant_dirs(root: pathlib.Path, cfg: dict) -> None:
 def _copy_shared_files(root: pathlib.Path, cfg: dict, guide_text: str) -> None:
     for ref in CORE_REFERENCES:
         shutil.copy2(HERE / "references" / ref, root / "references" / ref)
-    (root / "references" / "style-guide.md").write_text(guide_text, encoding="utf-8")
+    (root / "references" / STYLE_GUIDE_MD).write_text(guide_text, encoding="utf-8")
     for module in cfg["modules"]:
         shutil.copy2(HERE / "modules" / module, root / "modules" / module)
 
@@ -196,8 +201,8 @@ def _check_links(label: str, md: str, shipped: set, failures: list) -> None:
 
 
 def _check_guide_rules(variant: str, guide_text: str, failures: list) -> None:
-    defined = set(re.findall(r"\*\*((?:ST|SG)-[A-Z-]+\d+) \[", guide_text))
-    referenced = set(re.findall(r"\(((?:ST|SG)-[A-Z-]+\d+)\)", guide_text))
+    defined = set(re.findall(r"\*\*(S[TG]-[A-Z-]+\d+) \[", guide_text))
+    referenced = set(re.findall(r"\((S[TG]-[A-Z-]+\d+)\)", guide_text))
     for missing in sorted(referenced - defined):
         failures.append(f"{variant}: guide references undefined rule {missing}")
 
@@ -227,7 +232,7 @@ def _build_muse_variant(variant: str, cfg: dict, skill_md: str, guide_text: str,
     _make_variant_dirs(root, cfg)
     (root / "skill.yaml").write_text(skill_yaml(cfg["name"], cfg["description"]), encoding="utf-8")
     md = _prepare_skill_md(skill_md, "muse", cfg)
-    (root / "SKILL.md").write_text(md, encoding="utf-8")
+    (root / SKILL_MD).write_text(md, encoding="utf-8")
     _copy_shared_files(root, cfg, guide_text)
     # Integrity: every linked file ships; scrubbed variants carry no house tokens.
     _check_links(variant, md, _shipped_files(root), failures)
@@ -243,7 +248,7 @@ def _validate_standard_identity(name: str, description: str, failures: list) -> 
 
 
 def _check_standard_body(name: str, root: pathlib.Path, failures: list) -> None:
-    body = (root / "SKILL.md").read_text(encoding="utf-8")
+    body = (root / SKILL_MD).read_text(encoding="utf-8")
     for token in _STANDARD_LEAK_TOKENS:
         if token in body:
             failures.append(f"standard/{name}: Muse-specific token {token!r} leaked")
@@ -257,7 +262,7 @@ def _build_standard_variant(variant: str, cfg: dict, skill_md: str, guide_text: 
     description = STANDARD_DESCRIPTIONS[variant]
     _validate_standard_identity(name, description, failures)
     frontmatter = f"---\nname: {name}\ndescription: {description}\nlicense: MIT\n---\n"
-    (root / "SKILL.md").write_text(frontmatter + md.lstrip("\n"), encoding="utf-8")
+    (root / SKILL_MD).write_text(frontmatter + md.lstrip("\n"), encoding="utf-8")
     _copy_shared_files(root, cfg, guide_text)
     _check_links(f"standard/{name}", md, _shipped_files(root), failures)
     _check_standard_body(name, root, failures)
