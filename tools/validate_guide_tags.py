@@ -676,7 +676,13 @@ def validate(project_text, rules, packages, today, *,
 
 
 def find_generalized(arg):
-    candidates = [arg] if arg else DEFAULT_GENERALIZED_CANDIDATES
+    candidates = [arg] if arg else list(DEFAULT_GENERALIZED_CANDIDATES)
+    if not arg:
+        # Pip layout: the guide ships inside the package next to tools/.
+        # It outranks the legacy workspace copy (last candidate) so a
+        # migrated repo validates against its pinned guide.
+        packaged = pathlib.Path(__file__).resolve().parent.parent / "guide" / "STYLE_GUIDE.md"
+        candidates = candidates[:-1] + [str(packaged), candidates[-1]]
     for c in candidates:
         if not c:
             continue

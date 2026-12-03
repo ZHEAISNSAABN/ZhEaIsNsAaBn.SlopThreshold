@@ -260,6 +260,29 @@ class CliTests(unittest.TestCase):
         self.assertIsNone(v.find_generalized("missing.md"))
         self.assertEqual(str(v.find_generalized("GEN.md")), "GEN.md")
 
+    def test_find_generalized_packaged_fallback(self):
+        # Pip layout: no repo candidate exists; the guide inside the
+        # package (../guide/STYLE_GUIDE.md beside tools/) is found.
+        tmp = tempfile.mkdtemp()
+        pkg_tools = pathlib.Path(tmp) / "slopthreshold" / "tools"
+        pkg_tools.mkdir(parents=True)
+        fake_validator = pkg_tools / "validate_guide_tags.py"
+        fake_validator.write_text("# placeholder\n", encoding="utf-8")
+        guide = pathlib.Path(tmp) / "slopthreshold" / "guide" / "STYLE_GUIDE.md"
+        guide.parent.mkdir(parents=True)
+        guide.write_text(GEN, encoding="utf-8")
+        repo = pathlib.Path(tmp) / "repo"
+        repo.mkdir()
+        old_cwd = os.getcwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, old_cwd)
+        from unittest import mock
+        hermetic = [c for c in v.DEFAULT_GENERALIZED_CANDIDATES if not c.startswith("~")]
+        with mock.patch.object(v, "__file__", str(fake_validator)), \
+             mock.patch.object(v, "DEFAULT_GENERALIZED_CANDIDATES", hermetic):
+            found = v.find_generalized(None)
+        self.assertEqual(found, guide)
+
 
 if __name__ == "__main__":
     unittest.main()
