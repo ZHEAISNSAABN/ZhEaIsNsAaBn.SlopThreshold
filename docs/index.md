@@ -15,7 +15,7 @@ built from this repo and served under
 
 ## The guide
 
-- [Style Guide](style-guide.md) — 258 rules (136 REQUIRED, 122 DEFAULT),
+- [Style Guide](style-guide.md) — 260 rules (136 REQUIRED, 124 DEFAULT),
   stable `ST-` IDs, the OVERRIDE/BYPASS tag system, the ZhEaIsNsAaBn
   library map, and the third-party health gate.
 
