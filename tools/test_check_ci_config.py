@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from check_ci_config import PINNED, check_file, is_action_file, iter_workflows, main, verify_pins
+from check_ci_config import PINNED, check_file, is_action_file, iter_props, iter_workflows, main, verify_pins
 
 SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 SUBPATH_REF = f"ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@{SHA}"
@@ -62,8 +62,53 @@ class TestCiConfig(unittest.TestCase):
         self.assertTrue(any("ST-CI-01" in m for _, _, m in check_file(p)))
 
     def test_pinned_action_passes(self):
-        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n")
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n")
         self.assertEqual(check_file(p), [])
+
+    def test_checkout_without_persist_credentials_fails(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n")
+        self.assertTrue(any("ST-CI-08" in m for _, _, m in check_file(p)))
+
+    def test_checkout_persist_true_needs_marker(self):
+        base = "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: true\n"
+        self.assertTrue(any("ST-CI-08" in m for _, _, m in check_file(self._file(base))))
+        marked = base.replace("persist-credentials: true", "persist-credentials: true # zh-persist-credentials-ok: release job pushes the tag")
+        self.assertFalse(any("ST-CI-08" in m for _, _, m in check_file(self._file(marked))))
+
+    def test_template_injection_in_run_block_fails(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: |\n          echo \"${{ github.event.issue.title }}\"\n")
+        self.assertTrue(any("ST-CI-09" in m for _, _, m in check_file(p)))
+
+    def test_template_injection_inline_run_fails(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ${{ github.ref_name }}\n")
+        self.assertTrue(any("ST-CI-09" in m for _, _, m in check_file(p)))
+
+    def test_untrusted_context_in_env_passes(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - env:\n          TITLE: ${{ github.event.issue.title }}\n        run: echo \"$TITLE\"\n")
+        self.assertFalse(any("ST-CI-09" in m for _, _, m in check_file(p)))
+
+    def test_safe_context_in_run_passes(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ${{ github.sha }} ${{ vars.CHANNEL }}\n")
+        self.assertFalse(any("ST-CI-09" in m for _, _, m in check_file(p)))
+
+    def test_secret_in_run_fails(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: curl -H \"Authorization: ${{ secrets.API_TOKEN }}\" https://example.dev\n")
+        self.assertTrue(any("ST-CI-09" in m for _, _, m in check_file(p)))
+
+    def test_version_override_fails(self):
+        root = self._repo({
+            ".github/workflows/ci.yml": "permissions: {}\n",
+            "Directory.Packages.props": "<Project>\n  <ItemGroup>\n    <PackageVersion Update=\"X\" VersionOverride=\"1.0\" />\n  </ItemGroup>\n</Project>\n",
+        })
+        self.assertEqual([str(p) for p in iter_props([str(root)])], [str(root / "Directory.Packages.props")])
+        self.assertEqual(main([str(root)]), 1)
+
+    def test_clean_props_pass(self):
+        root = self._repo({
+            ".github/workflows/ci.yml": "permissions: {}\n",
+            "Directory.Packages.props": "<Project>\n  <ItemGroup>\n    <PackageVersion Include=\"X\" Version=\"1.0\" />\n  </ItemGroup>\n</Project>\n",
+        })
+        self.assertEqual(main([str(root)]), 0)
 
     def test_missing_permissions_fails(self):
         p = self._file("name: CI\n")
@@ -191,7 +236,7 @@ class TestCiConfig(unittest.TestCase):
     def test_action_without_permissions_passes(self):
         p = self._action_file(
             "name: demo\nruns:\n  using: composite\n  steps:\n"
-            f"    - uses: actions/checkout@{SHA} # v7.0.1\n")
+            f"    - uses: actions/checkout@{SHA} # v7.0.1\n      with:\n        persist-credentials: false\n")
         self.assertEqual(check_file(p), [])
 
     def test_action_curl_pipe_bash_fails(self):
@@ -232,7 +277,7 @@ class TestCiConfig(unittest.TestCase):
     def test_main_repo_root_good_action_passes(self):
         root = self._repo({
             ".github/workflows/ci.yml": "name: CI\npermissions: {}\n",
-            ".github/actions/demo/action.yml": f"name: demo\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@{SHA}\n",
+            ".github/actions/demo/action.yml": f"name: demo\nruns:\n  using: composite\n  steps:\n    - uses: actions/checkout@{SHA}\n      with:\n        persist-credentials: false\n",
         })
         self.assertEqual(main([str(root)]), 0)
 

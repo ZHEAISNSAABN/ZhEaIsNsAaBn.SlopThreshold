@@ -1,6 +1,6 @@
 # Generalized Style Guide — .NET and Frontend
 
-**Version:** 2.1 (2026-12-02). Rule IDs are stable across versions; a rule whose meaning changes gets a new ID. v2.0 renamed the ID prefix from `SG-` to `ST-` (SlopThreshold) with numbers unchanged: `SG-CI-01` is now `ST-CI-01`. Project guides written against v1.x keep validating — the tag validator accepts legacy `SG-` tags and warns to rename them — but new tags use `ST-`.
+**Version:** 2.2 (2026-12-03). v2.2 adds the CI supply-chain rules ST-CI-08..12 and ST-DEP-12. Rule IDs are stable across versions; a rule whose meaning changes gets a new ID. v2.0 renamed the ID prefix from `SG-` to `ST-` (SlopThreshold) with numbers unchanged: `SG-CI-01` is now `ST-CI-01`. Project guides written against v1.x keep validating — the tag validator accepts legacy `SG-` tags and warns to rename them — but new tags use `ST-`.
 
 This guide is project-agnostic. It carries the shared house rules for .NET backends, libraries and frontends, plus the shared-library map. A project adopts it by referencing it from the project's own `STYLE_GUIDE.md`; project rules then add to it, override its defaults, or bypass its required rules with explicit tags (next section). If project code and this guide disagree and no valid tag covers the difference, the guide wins.
 
@@ -226,6 +226,7 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **ST-DEP-09 [REQUIRED]** Package source mapping pins each package ID pattern to its intended feed, with inherited sources cleared. A package arriving from the wrong feed fails restore.
 - **ST-DEP-10 [DEFAULT]** Releases generate an SBOM (CycloneDX or SPDX) from the locked dependency graph and keep it with the release artifacts.
 - **ST-DEP-11 [DEFAULT]** Security analyzers run at `AnalysisLevelSecurity=latest-all` (or the repo's agreed equivalent) so security rules are enforced by the build, not by review memory.
+- **ST-DEP-12 [REQUIRED]** Under central package management, `VersionOverride` is forbidden: versions live in `Directory.Packages.props` only. A per-project override silently bypasses the pinned, health-gated set.
 
 ## 11. Build and versioning
 
@@ -278,6 +279,11 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **ST-CI-05 [DEFAULT]** Every job declares `timeout-minutes`; concurrency groups cancel superseded runs on pull requests and integration branches; deployments run through protected environments.
 - **ST-CI-06 [DEFAULT]** Workflow files are code: they are reviewed like code (CODEOWNERS covers `.github/workflows`), linted (actionlint or equivalent), and publish/deploy workflow changes follow the same pull-request discipline as product code (ST-GIT-01).
 - **ST-CI-07 [REQUIRED]** Long-lived cloud or registry credentials in CI are forbidden where OIDC federation exists (Trusted Publishing, cloud OIDC roles). Stored tokens are scoped to one job's need, expire, and rotate on schedule (ST-SEC-14).
+- **ST-CI-08 [REQUIRED]** `actions/checkout` sets `persist-credentials: false`. The persisted token sits in git config where later steps and uploaded artifacts can leak it. A job that pushes authenticates explicitly (token input or environment) and records why beside the step.
+- **ST-CI-09 [REQUIRED]** `run:` scripts never interpolate untrusted contexts (`github.event.*`, `github.head_ref`, `github.ref`/`ref_name`, dispatch inputs, secrets) through `${{ }}`: template expansion happens before the shell parses, so attacker-controlled text becomes code. Pass values through `env:` and reference shell variables.
+- **ST-CI-10 [DEFAULT]** Pull requests run dependency review: a change that introduces a dependency with a high or critical advisory fails the pull request before merge.
+- **ST-CI-11 [DEFAULT]** Published packages carry build provenance attestations generated in the publish pipeline, so consumers can verify the artifact came from this repository and workflow.
+- **ST-CI-12 [DEFAULT]** Workflow files pass a dedicated security lint (zizmor or equivalent) in CI, offline where the tool supports it. The lint complements the deterministic checker; it does not replace it.
 
 ## 15. Security
 

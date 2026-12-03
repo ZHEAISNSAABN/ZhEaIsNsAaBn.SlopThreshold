@@ -42,6 +42,14 @@ jobs:
       reports_version_branch: ${{ steps.version.outputs.reports_version_branch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dependency review (ST-CI-10)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
 
       - name: Version facts
         id: version
@@ -77,8 +85,13 @@ jobs:
         shell: bash
         run: python3 tools/zh.py doctor
 
-      - name: CI config check (ST-SEC-15)
+      - name: CI config check (ST-SEC-15, ST-CI-01..05/08/09, ST-DEP-06)
         run: python3 tools/check_ci_config.py . --verify-pins
+
+      - name: Workflow security lint (zizmor, ST-CI-12)
+        run: |
+          python3 -m pip install zizmor==1.33.1
+          zizmor --offline --format plain .github/workflows
 
       - name: Stage downloadable files into the site
         shell: bash
@@ -380,10 +393,12 @@ jobs:
 
       - name: Post or update the gate comment
         shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           SARIF=$(ls artifacts/codeql/*.sarif 2>/dev/null | head -1 || true)
           if [ -n "$SARIF" ]; then cp "$SARIF" artifacts/codeql.sarif; fi
           python3 tools/pr_comment.py \
             --repo "${{ github.repository }}" \
-            --pr "${{ github.event.pull_request.number }}" \
+            --pr "$PR_NUMBER" \
             --reports-url "https://hassanragai.dev/BuildReports/slopthreshold/"

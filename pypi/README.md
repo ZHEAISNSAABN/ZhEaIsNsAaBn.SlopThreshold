@@ -4,7 +4,7 @@
 
 **The threshold slop doesn't cross.**
 
-SlopThreshold is a code-quality enforcement system: a 260-rule style guide
+SlopThreshold is a code-quality enforcement system: a 266-rule style guide
 for .NET and frontend stacks, build-time enforcement packs, git hooks and CI
 gates, and an AI review skill. This package ships the `zh` command line —
 the deterministic layer that runs the same checks locally, in hooks and in
