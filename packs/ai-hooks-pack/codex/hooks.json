@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 tools/zh.py hook",
+            "command": "bash scripts/zh.sh hook",
             "timeout": 120
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 tools/zh.py check --skip drift",
+            "command": "bash scripts/zh.sh check --skip drift",
             "timeout": 300
           }
         ]
