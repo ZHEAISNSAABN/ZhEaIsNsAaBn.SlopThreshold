@@ -108,7 +108,7 @@ jobs:
       # files/... links in the docs keep working.
       - name: Build documentation
         id: docs
-        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-docs@a138c3ceec71917a46f99d2527ee4b6ff007a321
+        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-docs@ee11e71d158e540f747e1193401f26ad3e59fad0
         with:
           mode: markdown
           src: docs
@@ -189,7 +189,7 @@ jobs:
       - name: Build reports site
         id: reports
         if: ${{ !cancelled() }}
-        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@a138c3ceec71917a46f99d2527ee4b6ff007a321
+        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@ee11e71d158e540f747e1193401f26ad3e59fad0
         with:
           manifest: artifacts/reports-input/manifest.json
           out-dir: artifacts/reports-site
@@ -227,7 +227,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != '' }}
     permissions:
       actions: read
-    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-reports.yml@a138c3ceec71917a46f99d2527ee4b6ff007a321
+    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-reports.yml@ee11e71d158e540f747e1193401f26ad3e59fad0
     with:
       artifact-name: reports-site
       site-present: ${{ needs.build.outputs.site }}
@@ -248,7 +248,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' && vars.CLOUDFLARE_ACCOUNT_ID != '' }}
     permissions:
       actions: read
-    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-docs.yml@a138c3ceec71917a46f99d2527ee4b6ff007a321
+    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-docs.yml@ee11e71d158e540f747e1193401f26ad3e59fad0
     with:
       artifact-name: docs-site
       site-present: ${{ needs.build.outputs.docs }}
