@@ -8,7 +8,7 @@
 
 
 SlopThreshold — the threshold slop doesn't cross. The Generalized Style
-Guide (258 rules), its enforcement packs, hooks and tools, and the
+Guide (260 rules), its enforcement packs, hooks and tools, and the
 `stack_code_review` AI review skill. This repository is the single
 source of truth for the guide and **publishes its own documentation**:
 CI renders the Markdown site in `docs/` with the shared ZhEaIsNsAaBn
