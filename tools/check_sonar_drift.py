@@ -161,9 +161,10 @@ def _validated_token(token: str, diag_id: str, lineno: int, result: Editorconfig
 
 
 def _normalize_severity(token: str) -> str | None:
-    if token == "silent":  # noqa: S105 - editorconfig severity word, not a credential
+    # editorconfig severity word, not a credential
+    if token == "silent":  # noqa: S105
         return "none"
-    if token == "default":  # noqa: S105 - editorconfig severity word, not a credential
+    if token == "default":  # noqa: S105
         return None
     return token
 
@@ -330,7 +331,7 @@ class SonarClient:
         self,
         base_url: str = DEFAULT_SONAR_URL,
         auth: str = "auto",
-        token_env: str = "SONAR_TOKEN",  # noqa: S107 - env var name, not a credential
+        token_env: str = "SONAR_TOKEN",  # noqa: S107
         timeout: int = 30,
         page_size: int = 500,
     ):

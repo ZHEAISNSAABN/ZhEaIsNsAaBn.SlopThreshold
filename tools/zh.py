@@ -293,7 +293,9 @@ def _lint_ruff(args, staged):
     if not (shutil.which("ruff") or _module_available("ruff")):
         return None
     code, out = run([sys.executable, "-m", "ruff", "check", *files])
-    return _pass_fail_result("ruff", code, out)
+    if code != 0 and out:
+        print(out)
+    return _pass_fail_result("ruff", [("ruff", code)])
 
 
 def _module_available(name):
@@ -843,6 +845,7 @@ def _collect_hook_findings(files):
     findings += _hook_workflow_findings(files)
     findings += _hook_pkg_findings(files)
     findings += _hook_cs_findings(files)
+    findings += _hook_ruff_findings(files)
     return findings
 
 
