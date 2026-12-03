@@ -43,45 +43,74 @@ def _result(slug, title, code, output, md=None):
             "code": code, "output": output, "md": md}
 
 
+_DRIFT_SECTIONS = (("missing_locally", "Active in Sonar, missing locally"),
+                   ("disabled_locally", "Active in Sonar, disabled locally"),
+                   ("local_not_active", "Local but inactive in Sonar"))
+
+
+def _drift_header(report, code):
+    return ["# Sonar profile drift vs pack", "",
+            f"Generated {report.get('generated_at', '')} - severity mode "
+            f"{report.get('severity_mode', '')}, fail-on {report.get('fail_on', '')}. "
+            f"Drift check exit code: {code}.", ""]
+
+
+def _counts_table(counts):
+    lines = ["| Metric | Count |", "|---|---|"]
+    for key in sorted(counts):
+        lines.append(f"| {key} | {counts[key]} |")
+    lines.append("")
+    return lines
+
+
+def _material_table(prof):
+    material = [m for m in prof.get("severity_mismatches") or [] if m.get("material")]
+    if not material:
+        return []
+    lines = ["### Material severity mismatches", "",
+             "| Rule | Pack | Sonar |", "|---|---|---|"]
+    for m in material:
+        lines.append(f"| {m.get('id', m.get('rule', '?'))} "
+                     f"| {m.get('local_severity', '?')} "
+                     f"| {m.get('sonar_severity', m.get('expected', '?'))} |")
+    lines.append("")
+    return lines
+
+
+def _rule_list_section(prof, key, title):
+    entries = prof.get(key) or []
+    if not entries:
+        return []
+    lines = [f"### {title} ({len(entries)})", "",
+             "| Rule | Severity | Type | Name |", "|---|---|---|---|"]
+    for e in entries[:60]:
+        lines.append(f"| {e.get('id', '?')} | {e.get('sonar_severity', '')} "
+                     f"| {e.get('type', '')} | {e.get('name', '')} |")
+    if len(entries) > 60:
+        lines.append(f"\n... and {len(entries) - 60} more (full list in the JSON below).")
+    lines.append("")
+    return lines
+
+
+def _profile_section(prof):
+    name = (prof.get("profile") or {}).get("name", "profile")
+    lines = [f"## Profile: {name}", ""]
+    lines.extend(_counts_table(prof.get("counts") or {}))
+    lines.extend(_material_table(prof))
+    for key, title in _DRIFT_SECTIONS:
+        lines.extend(_rule_list_section(prof, key, title))
+    return lines
+
+
 def _drift_markdown(code, out):
     """Render the drift JSON as a Markdown report (tables, not plain text)."""
     try:
         report = json.loads(out)
     except ValueError:
         return None
-    lines = ["# Sonar profile drift vs pack", "",
-             f"Generated {report.get('generated_at', '')} - severity mode "
-             f"{report.get('severity_mode', '')}, fail-on {report.get('fail_on', '')}. "
-             f"Drift check exit code: {code}.", ""]
+    lines = _drift_header(report, code)
     for prof in report.get("profiles") or []:
-        name = (prof.get("profile") or {}).get("name", "profile")
-        counts = prof.get("counts") or {}
-        lines += [f"## Profile: {name}", "", "| Metric | Count |", "|---|---|"]
-        for key in sorted(counts):
-            lines.append(f"| {key} | {counts[key]} |")
-        lines.append("")
-        material = [m for m in prof.get("severity_mismatches") or [] if m.get("material")]
-        if material:
-            lines += ["### Material severity mismatches", "",
-                      "| Rule | Pack | Sonar |", "|---|---|---|"]
-            for m in material:
-                lines.append(f"| {m.get('id', m.get('rule', '?'))} "
-                             f"| {m.get('local_severity', '?')} "
-                             f"| {m.get('sonar_severity', m.get('expected', '?'))} |")
-            lines.append("")
-        for key, title in (("missing_locally", "Active in Sonar, missing locally"),
-                           ("disabled_locally", "Active in Sonar, disabled locally"),
-                           ("local_not_active", "Local but inactive in Sonar")):
-            entries = prof.get(key) or []
-            if entries:
-                lines += [f"### {title} ({len(entries)})", "",
-                          "| Rule | Severity | Type | Name |", "|---|---|---|---|"]
-                for e in entries[:60]:
-                    lines.append(f"| {e.get('id', '?')} | {e.get('sonar_severity', '')} "
-                                 f"| {e.get('type', '')} | {e.get('name', '')} |")
-                if len(entries) > 60:
-                    lines.append(f"\n... and {len(entries) - 60} more (full list in the JSON below).")
-                lines.append("")
+        lines.extend(_profile_section(prof))
     lines += ["## Full JSON", "", "```json",
               json.dumps(report, indent=2)[:MAX_OUTPUT_CHARS], "```"]
     return "\n".join(lines) + "\n"
@@ -101,48 +130,60 @@ def _metrics_markdown(code, out):
 
 
 
+def _load_codeql():
+    import codeql_report
+    sarif = ROOT / "artifacts" / "codeql.sarif"
+    if not sarif.is_file():
+        return None
+    try:
+        return codeql_report.parse_sarif(sarif)
+    except (ValueError, OSError):
+        return None
+
+
+def _fetch_sonar_security(sonar_token):
+    if not sonar_token:
+        return None
+    try:
+        import urllib.request
+        host = os.environ.get("SONAR_HOST_URL", "https://sonar.hassanragai.dev").rstrip("/")
+        key = os.environ.get("SONAR_PROJECT_KEY", "")
+        if not key:
+            return None
+        req = urllib.request.Request(
+            f"{host}/api/measures/component?component={key}"
+            "&metricKeys=vulnerabilities,security_hotspots,security_rating")
+        req.add_header("Authorization", f"Bearer {sonar_token}")
+        req.add_header("User-Agent", "Mozilla/5.0")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        measures = {m["metric"]: m.get("value", "?") for m in
+                    data.get("component", {}).get("measures", [])}
+        return {"vulnerabilities": measures.get("vulnerabilities", "?"),
+                "security_hotspots": measures.get("security_hotspots", "?"),
+                "security_rating": measures.get("security_rating", "?")}
+    except Exception:
+        return None
+
+
+def _health_line(reports):
+    health = next((r for r in reports if r["slug"] == "health"), None)
+    if not health:
+        return None
+    return (f"Health gate status: **{health['status']}** - "
+            "advisories (OSV) fail the gate under ST-DEP-02; "
+            "see the health report for per-package detail.")
+
+
 def _security_report(reports, sonar_token):
     """The security-tab equivalent: CodeQL SARIF + Sonar security + secrets
     + dependency advisories in one Markdown page (ST-SEC-16)."""
     import codeql_report
-    codeql = None
-    sarif = ROOT / "artifacts" / "codeql.sarif"
-    if sarif.is_file():
-        try:
-            codeql = codeql_report.parse_sarif(sarif)
-        except (ValueError, OSError):
-            codeql = None
-    sonar = None
-    if sonar_token:
-        try:
-            import urllib.request
-            host = os.environ.get("SONAR_HOST_URL", "https://sonar.hassanragai.dev").rstrip("/")
-            key = os.environ.get("SONAR_PROJECT_KEY", "")
-            if key:
-                req = urllib.request.Request(
-                    f"{host}/api/measures/component?component={key}"
-                    "&metricKeys=vulnerabilities,security_hotspots,security_rating")
-                req.add_header("Authorization", f"Bearer {sonar_token}")
-                req.add_header("User-Agent", "Mozilla/5.0")
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                measures = {m["metric"]: m.get("value", "?") for m in
-                            data.get("component", {}).get("measures", [])}
-                sonar = {"vulnerabilities": measures.get("vulnerabilities", "?"),
-                         "security_hotspots": measures.get("security_hotspots", "?"),
-                         "security_rating": measures.get("security_rating", "?")}
-        except Exception:
-            sonar = None
-    health = next((r for r in reports if r["slug"] == "health"), None)
-    health_line = None
-    if health:
-        health_line = (f"Health gate status: **{health['status']}** - "
-                       "advisories (OSV) fail the gate under ST-DEP-02; "
-                       "see the health report for per-package detail.")
+    codeql = _load_codeql()
     md = codeql_report.security_markdown(
-        codeql=codeql, sonar=sonar,
+        codeql=codeql, sonar=_fetch_sonar_security(sonar_token),
         secrets="gitleaks runs in CI on every change (ST-SEC-14); a leak fails the build and is rotated.",
-        health=health_line)
+        health=_health_line(reports))
     errors = (codeql or {}).get("by_level", {}).get("error", 0)
     status = "fail" if errors else "pass"
     return {"slug": "security", "title": "Security (CodeQL, Sonar, secrets, advisories)",
@@ -215,6 +256,44 @@ def coverage_percent_known(path=COVERAGE_SUMMARY):
     return totals.get("percent_covered") is not None or data.get("percent_covered") is not None
 
 
+def _manifest_entry(report):
+    summary = SKIP_TEXT if report["status"] == "skip" else f"exit code {report['code']}"
+    entry = {"slug": report["slug"], "title": report["title"],
+             "status": report["status"], "summary": summary}
+    if report.get("md"):
+        entry["mdFile"] = f"{report['slug']}.md"
+    else:
+        entry["textFile"] = f"{report['slug']}.txt"
+    return entry
+
+
+def _health_badge(reports):
+    health = next((r for r in reports if r["slug"] == "health"), None)
+    if health is None:
+        return []
+    passing = health["status"] == "pass"
+    return [{"slug": "health", "label": "package health",
+             "message": "passing" if passing else "failing",
+             "status": "pass" if passing else "fail"}]
+
+
+def _manifest_badges(reports, version, rules_count, coverage_known):
+    badges = [
+        {"slug": "rules", "label": "SlopThreshold",
+         "message": f"{rules_count} rules", "status": "info", "icon": "brand"},
+        {"slug": "version", "label": "version",
+         "message": f"v{version}", "status": "info"},
+    ]
+    badges.extend(_health_badge(reports))
+    if not coverage_known:
+        # The publisher writes the coverage badge from --coverage-file when
+        # a percent is known; without one it writes none, so carry the
+        # "not run" badge here to keep badges/coverage.svg stable.
+        badges.append({"slug": "coverage", "label": "coverage",
+                       "message": "not run", "status": "skip"})
+    return badges
+
+
 def build_manifest(reports, *, version, branch, commit, rules_count, coverage_known):
     """Build the schema-v1 manifest dict from collected report results.
 
@@ -223,41 +302,14 @@ def build_manifest(reports, *, version, branch, commit, rules_count, coverage_kn
     before the publisher rendered the site.
     """
     failed = [r for r in reports if r["status"] == "fail"]
-    manifest_reports = []
-    for r in reports:
-        summary = SKIP_TEXT if r["status"] == "skip" else f"exit code {r['code']}"
-        entry = {"slug": r["slug"], "title": r["title"], "status": r["status"],
-                 "summary": summary}
-        if r.get("md"):
-            entry["mdFile"] = f"{r['slug']}.md"
-        else:
-            entry["textFile"] = f"{r['slug']}.txt"
-        manifest_reports.append(entry)
-    badges = [
-        {"slug": "rules", "label": "SlopThreshold",
-         "message": f"{rules_count} rules", "status": "info", "icon": "brand"},
-        {"slug": "version", "label": "version",
-         "message": f"v{version}", "status": "info"},
-    ]
-    health = next((r for r in reports if r["slug"] == "health"), None)
-    if health is not None:
-        badges.append({"slug": "health", "label": "package health",
-                       "message": "passing" if health["status"] == "pass" else "failing",
-                       "status": "pass" if health["status"] == "pass" else "fail"})
-    if not coverage_known:
-        # The publisher writes the coverage badge from --coverage-file when
-        # a percent is known; without one it writes none, so carry the
-        # "not run" badge here to keep badges/coverage.svg stable.
-        badges.append({"slug": "coverage", "label": "coverage",
-                       "message": "not run", "status": "skip"})
     return {
         "project": {"name": "ZhEaIsNsAaBn.SlopThreshold", "slug": "slopthreshold",
                     "version": version, "branch": branch, "commit": commit,
                     "status": "failed" if failed else "passed",
                     "repoUrl": REPO_URL},
-        "reports": manifest_reports,
+        "reports": [_manifest_entry(r) for r in reports],
         "coverage": {"threshold": 80, "href": "coverage/"},
-        "badges": badges,
+        "badges": _manifest_badges(reports, version, rules_count, coverage_known),
     }
 
 

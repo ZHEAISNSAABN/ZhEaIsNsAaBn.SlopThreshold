@@ -12,9 +12,13 @@ directory.
 Exit 1 when anything is flagged.
 """
 import argparse
+import json
+import os
 import pathlib
 import re
 import sys
+import urllib.error
+import urllib.request
 
 SHA_PIN = re.compile(r"uses:\s*([^\s#]+)")
 # owner/repo[/path...]@<40-hex>: plain actions, subpath actions
@@ -58,58 +62,134 @@ def is_action_file(path):
     return p.name in ("action.yml", "action.yaml")
 
 
-def check_file(path):
+def _normalized_key_line(line):
+    """Return (indent, stripped, is_list_item), or None to skip the line.
+
+    Blank lines and comment lines carry no mapping key and are skipped.
+    A list item ("- ...") counts as two extra columns of indent and its
+    marker is removed, matching how the nested mapping aligns.
+    """
+    if not line.strip():
+        return None
+    if line.strip().startswith("#"):
+        return None
+    indent = len(line) - len(line.lstrip())
+    stripped = line.strip()
+    if stripped.startswith("- "):
+        return (indent + 2, stripped[2:], True)
+    return (indent, stripped, False)
+
+
+def _reset_for_list_item(stack, indent, is_list_item):
+    """Start a fresh mapping context for a list item, in place.
+
+    Runs before the key test, exactly like the original inline code: a
+    list item opens a new context even when its text holds no key.
+    """
+    if not is_list_item:
+        return
+    stack[:] = [(i, s) for i, s in stack if i < indent]
+    stack.append((indent, {}))
+
+
+def _key_context(stack, indent):
+    """Return the mapping context dict for a key at this indent.
+
+    Contexts deeper than the key are closed; a new context opens when
+    the key sits deeper than every open context. Runs only for lines
+    that actually hold a key.
+    """
+    stack[:] = [(i, s) for i, s in stack if i <= indent]
+    if not stack or stack[-1][0] < indent:
+        stack.append((indent, {}))
+    return stack[-1][1]
+
+
+def _duplicate_key_findings(path, lines):
+    """Flag duplicate keys within one mapping (GitHub rejects the workflow).
+
+    Mapping contexts are tracked by indent; list items start a fresh
+    context.
+    """
     findings = []
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
-        return [(str(path), 0, f"unreadable: {exc}")]
-    text = "\n".join(lines)
-    # duplicate keys within one mapping (GitHub rejects the workflow).
-    # Track mapping contexts by indent; list items start a fresh context.
     stack = []  # (indent, {key: first_line})
     for lineno, line in enumerate(lines, 1):
-        if not line.strip() or line.strip().startswith("#"):
+        normalized = _normalized_key_line(line)
+        if normalized is None:
             continue
-        indent = len(line) - len(line.lstrip())
-        stripped = line.strip()
-        if stripped.startswith("- "):
-            indent += 2
-            stripped = stripped[2:]
-            stack = [(i, s) for i, s in stack if i < indent]
-            stack.append((indent, {}))
+        indent, stripped, is_list_item = normalized
+        _reset_for_list_item(stack, indent, is_list_item)
         m = re.match(r"^([A-Za-z0-9_-]+):", stripped)
         if not m:
             continue
-        stack = [(i, s) for i, s in stack if i <= indent]
-        if not stack or stack[-1][0] < indent:
-            stack.append((indent, {}))
-        ctx = stack[-1][1]
+        ctx = _key_context(stack, indent)
         key = m.group(1)
         if key in ctx:
             findings.append((str(path), lineno, f"ERROR duplicate YAML key '{key}' (first at line {ctx[key]}) - GitHub rejects the workflow"))
         ctx[key] = lineno
-    if not is_action_file(path):
-        if "permissions:" not in text:
-            findings.append((str(path), 1, "ERROR ST-CI-02: no top-level permissions declared (least-privilege token)"))
-        if "write-all" in text:
-            findings.append((str(path), 1, "ERROR ST-CI-02: permissions write-all is forbidden"))
-        if "pull_request_target" in text and "pull_request.head" in text:
-            findings.append((str(path), 1, "ERROR ST-CI-03: pull_request_target with PR head checkout runs untrusted code with secrets"))
+    return findings
+
+
+def _workflow_only_findings(path, text):
+    """ST-CI-02/03 checks; composite action files are exempt."""
+    if is_action_file(path):
+        return []
+    findings = []
+    if "permissions:" not in text:
+        findings.append((str(path), 1, "ERROR ST-CI-02: no top-level permissions declared (least-privilege token)"))
+    if "write-all" in text:
+        findings.append((str(path), 1, "ERROR ST-CI-02: permissions write-all is forbidden"))
+    if "pull_request_target" in text and "pull_request.head" in text:
+        findings.append((str(path), 1, "ERROR ST-CI-03: pull_request_target with PR head checkout runs untrusted code with secrets"))
+    return findings
+
+
+def _pattern_findings(path, lineno, line):
+    """Sonar literal findings (ST-SEC-15) for one line, in PATTERNS order."""
+    findings = []
+    for pattern, message in PATTERNS:
+        if pattern.search(line):
+            findings.append((str(path), lineno, "ERROR " + message))
+    return findings
+
+
+def _pin_finding(path, lineno, line):
+    """ST-CI-01 finding when a uses: ref is not pinned by full SHA."""
+    m = SHA_PIN.search(line)
+    if not m:
+        return None
+    ref = m.group(1).strip("\"'")
+    if ref.startswith(("./", "docker://")):
+        return None
+    if PINNED.match(ref):
+        return None
+    return (str(path), lineno, f"ERROR ST-CI-01: action not pinned by full SHA: {ref}")
+
+
+def _is_download_execute(line):
+    """True when the line pipes a curl/wget download into a shell."""
+    if re.search(r"curl[^|\n]*\|\s*(sudo\s+)?(bash|sh)\b", line):
+        return True
+    return re.search(r"wget[^|\n]*\|\s*(sudo\s+)?(bash|sh)\b", line) is not None
+
+
+def _line_findings(path, lines):
+    """Per-line findings: Sonar literals, pin check, download-and-execute."""
+    findings = []
     for lineno, line in enumerate(lines, 1):
-        stripped = line.strip()
-        if stripped.startswith("#"):
+        if line.strip().startswith("#"):
             continue
-        for pattern, message in PATTERNS:
-            if pattern.search(line):
-                findings.append((str(path), lineno, "ERROR " + message))
-        m = SHA_PIN.search(line)
-        if m:
-            ref = m.group(1).strip("\"'")
-            if not ref.startswith(("./", "docker://")) and not PINNED.match(ref):
-                findings.append((str(path), lineno, f"ERROR ST-CI-01: action not pinned by full SHA: {ref}"))
-        if re.search(r"curl[^|\n]*\|\s*(sudo\s+)?(bash|sh)\b", line) or re.search(r"wget[^|\n]*\|\s*(sudo\s+)?(bash|sh)\b", line):
+        findings.extend(_pattern_findings(path, lineno, line))
+        pin = _pin_finding(path, lineno, line)
+        if pin is not None:
+            findings.append(pin)
+        if _is_download_execute(line):
             findings.append((str(path), lineno, "ERROR ST-CI-04: download-and-execute in pipeline"))
+    return findings
+
+
+def _job_start_lines(lines):
+    """Line numbers where jobs start, inside the top-level jobs: mapping."""
     in_jobs = False
     jobs = []
     for i, ln in enumerate(lines, 1):
@@ -120,33 +200,155 @@ def check_file(path):
             in_jobs = False
         if in_jobs and re.match(r"^  [A-Za-z0-9_-]+:\s*$", ln):
             jobs.append(i)
+    return jobs
+
+
+def _timeout_finding(path, lines, text):
+    """ST-CI-05 warning when fewer timeout-minutes than jobs; else None."""
+    jobs = _job_start_lines(lines)
+    if not jobs:
+        return None
+    if is_action_file(path):
+        return None
     timeouts = text.count("timeout-minutes:")
-    if jobs and timeouts < len(jobs) and not is_action_file(path):
-        findings.append((str(path), 1, f"WARN ST-CI-05: {len(jobs) - timeouts} job(s) without timeout-minutes"))
+    if timeouts >= len(jobs):
+        return None
+    return (str(path), 1, f"WARN ST-CI-05: {len(jobs) - timeouts} job(s) without timeout-minutes")
+
+
+def check_file(path):
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        return [(str(path), 0, f"unreadable: {exc}")]
+    text = "\n".join(lines)
+    findings = []
+    findings.extend(_duplicate_key_findings(path, lines))
+    findings.extend(_workflow_only_findings(path, text))
+    findings.extend(_line_findings(path, lines))
+    timeout = _timeout_finding(path, lines, text)
+    if timeout is not None:
+        findings.append(timeout)
     return findings
+
+
+def _candidates_for_root(p):
+    """Workflow and action files under one root path, in scan order."""
+    if p.is_file():
+        return [p]
+    wf = p / ".github" / "workflows"
+    if not wf.is_dir():
+        return sorted(p.rglob("*.y*ml"))
+    candidates = sorted(wf.rglob("*.y*ml"))
+    actions = p / ".github" / "actions"
+    if actions.is_dir():
+        candidates += sorted(actions.glob("*/action.y*ml"))
+    return candidates
 
 
 def iter_workflows(roots):
     seen = set()
     for root in roots:
-        p = pathlib.Path(root)
-        if p.is_file():
-            candidates = [p]
-        else:
-            wf = p / ".github" / "workflows"
-            if wf.is_dir():
-                candidates = sorted(wf.rglob("*.y*ml"))
-                actions = p / ".github" / "actions"
-                if actions.is_dir():
-                    candidates += sorted(actions.glob("*/action.y*ml"))
-            else:
-                candidates = sorted(p.rglob("*.y*ml"))
-        for f in candidates:
+        for f in _candidates_for_root(pathlib.Path(root)):
             key = str(f)
-            if key not in seen:
-                seen.add(key)
-                yield f
+            if key in seen:
+                continue
+            seen.add(key)
+            yield f
 
+
+def _read_lines_replace(path):
+    """File lines with undecodable bytes replaced, or None if unreadable."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None  # check_file already reports unreadable files
+
+
+def _pin_ref_from_line(line):
+    """Return (ref, PIN_REF match) for a verifiable pin, else None.
+
+    Comment lines, lines without uses:, local/docker refs and unpinned
+    refs yield None; unpinned refs are check_file's ST-CI-01 finding.
+    """
+    if line.strip().startswith("#"):
+        return None
+    raw = SHA_PIN.search(line)
+    if not raw:
+        return None
+    ref = raw.group(1).strip("\"'")
+    if ref.startswith(("./", "docker://")):
+        return None
+    m = PIN_REF.match(ref)
+    if not m:
+        return None
+    return (ref, m)
+
+
+def _build_pin_request(owner, repo, sha):
+    """GitHub commit request for a pin, plus the explicit GH_TOKEN value.
+
+    GH_TOKEN wins over GITHUB_TOKEN; the explicit value is returned
+    because a same-organization 404 is an error again when it is set.
+    """
+    req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}")
+    req.add_header("User-Agent", "Mozilla/5.0")
+    req.add_header("Accept", "application/vnd.github+json")
+    explicit_token = os.environ.get("GH_TOKEN", "")
+    token = explicit_token or os.environ.get("GITHUB_TOKEN", "")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    return (req, explicit_token)
+
+
+def _is_private_same_org_404(exc, owner, explicit_token):
+    """True for a 404 that only means a private same-organization repo."""
+    if exc.code != 404:
+        return False
+    if explicit_token:
+        return False
+    return os.environ.get("GITHUB_REPOSITORY_OWNER", "").lower() == owner.lower()
+
+
+def _resolve_pin(path, lineno, ref, owner, repo, sha):
+    """Finding when a pinned SHA does not resolve on GitHub, else None."""
+    req, explicit_token = _build_pin_request(owner, repo, sha)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            json.loads(resp.read().decode("utf-8"))
+        return None
+    except urllib.error.HTTPError as exc:
+        if _is_private_same_org_404(exc, owner, explicit_token):
+            return (str(path), lineno, f"WARN pinned action {ref} is in a private same-organization repository and cannot be verified from here (ST-CI-01); set GH_TOKEN to verify it fully")
+        return (str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)")
+    except Exception:
+        return (str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)")
+
+
+def _verify_pin_line(path, lineno, line, seen):
+    """Finding for one line's pin, deduplicated through the seen set."""
+    pin = _pin_ref_from_line(line)
+    if pin is None:
+        return None
+    ref, m = pin
+    owner, repo, _subpath, sha = m.groups()
+    if (owner, repo, sha) in seen:
+        return None
+    seen.add((owner, repo, sha))
+    return _resolve_pin(path, lineno, ref, owner, repo, sha)
+
+
+def _verify_pins_in_file(path, seen):
+    """Pin-resolution findings for one file; unreadable files yield none."""
+    lines = _read_lines_replace(path)
+    if lines is None:
+        return []
+    findings = []
+    for lineno, line in enumerate(lines, 1):
+        finding = _verify_pin_line(path, lineno, line, seen)
+        if finding is not None:
+            findings.append(finding)
+    return findings
 
 
 def verify_pins(files):
@@ -165,52 +367,12 @@ def verify_pins(files):
     GH_TOKEN to a token that can read the organization repositories to
     verify private pins fully; with GH_TOKEN set, a 404 is an error again.
     """
-    import json as _json
-    import os as _os
-    import urllib.error
-    import urllib.request
     findings = []
     seen = set()
     for path in files:
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue  # check_file already reports unreadable files
-        for lineno, line in enumerate(lines, 1):
-            if line.strip().startswith("#"):
-                continue
-            raw = SHA_PIN.search(line)
-            if not raw:
-                continue
-            ref = raw.group(1).strip("\"'")
-            if ref.startswith(("./", "docker://")):
-                continue
-            m = PIN_REF.match(ref)
-            if not m:
-                continue  # unpinned refs are check_file's ST-CI-01 finding
-            owner, repo, _subpath, sha = m.groups()
-            if (owner, repo, sha) in seen:
-                continue
-            seen.add((owner, repo, sha))
-            req = urllib.request.Request(f"https://api.github.com/repos/{owner}/{repo}/commits/{sha}")
-            req.add_header("User-Agent", "Mozilla/5.0")
-            req.add_header("Accept", "application/vnd.github+json")
-            explicit_token = _os.environ.get("GH_TOKEN", "")
-            token = explicit_token or _os.environ.get("GITHUB_TOKEN", "")
-            if token:
-                req.add_header("Authorization", f"Bearer {token}")
-            try:
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    _json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as exc:
-                same_org = _os.environ.get("GITHUB_REPOSITORY_OWNER", "").lower() == owner.lower()
-                if exc.code == 404 and same_org and not explicit_token:
-                    findings.append((str(path), lineno, f"WARN pinned action {ref} is in a private same-organization repository and cannot be verified from here (ST-CI-01); set GH_TOKEN to verify it fully"))
-                else:
-                    findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)"))
-            except Exception:
-                findings.append((str(path), lineno, f"ERROR pinned action {ref} does not resolve to a commit on GitHub (ST-CI-01)"))
+        findings.extend(_verify_pins_in_file(path, seen))
     return findings
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="ST-SEC-15 CI config check")

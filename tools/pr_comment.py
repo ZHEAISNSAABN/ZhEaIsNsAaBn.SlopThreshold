@@ -32,34 +32,54 @@ SARIF = ROOT / "artifacts" / "codeql.sarif"
 STATUS_ICON = {"pass": "\u2705", "fail": "\u274c", "skip": "\u23ed\ufe0f", "info": "\u2139\ufe0f"}
 
 
+_FETCH_FAILED = object()
+
+_SONAR_METRICS = [("bugs", "bugs", ""), ("vulnerabilities", "vulnerabilities", ""),
+                  ("code smells", "code_smells", ""), ("coverage", "coverage", "%"),
+                  ("new violations", "new_violations", "")]
+
+
+def _sonar_scope(env):
+    if env.get("SONAR_PR"):
+        # PR analyses are stored under pullRequest=<n>; fall back to the
+        # base branch measures when no PR analysis exists yet.
+        return f"pullRequest={urllib.parse.quote(env['SONAR_PR'], safe='')}"
+    branch = env.get("SONAR_BRANCH") or "Dev"
+    return f"branch={urllib.parse.quote(branch, safe='')}"
+
+
+def _fetch_sonar_payload(url, token):
+    req = urllib.request.Request(url)
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("User-Agent", "slopthreshold-pr-comment")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return _FETCH_FAILED
+
+
+def _measures_by_metric(data):
+    measures = {}
+    for item in (data.get("component") or {}).get("measures") or []:
+        measures[item.get("metric")] = item.get("value")
+    return measures or None
+
+
 def _sonar_measures(env):
     token = env.get("SONAR_TOKEN") or ""
     host = (env.get("SONAR_HOST_URL") or "").rstrip("/")
     key = env.get("SONAR_PROJECT_KEY") or ""
     if not token or not host or not key:
         return None
-    branch = env.get("SONAR_BRANCH") or "Dev"
     metrics = ("alert_status,bugs,vulnerabilities,code_smells,coverage,"
                "new_violations,new_coverage,security_hotspots")
-    scope = f"branch={urllib.parse.quote(branch, safe='')}"
-    if env.get("SONAR_PR"):
-        # PR analyses are stored under pullRequest=<n>; fall back to the
-        # base branch measures when no PR analysis exists yet.
-        scope = f"pullRequest={urllib.parse.quote(env['SONAR_PR'], safe='')}"
     url = (f"{host}/api/measures/component?component={urllib.parse.quote(key, safe='')}"
-           f"&{scope}&metricKeys={metrics}")
-    req = urllib.request.Request(url)
-    req.add_header("Authorization", f"Bearer {token}")
-    req.add_header("User-Agent", "slopthreshold-pr-comment")
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except Exception:
+           f"&{_sonar_scope(env)}&metricKeys={metrics}")
+    data = _fetch_sonar_payload(url, token)
+    if data is _FETCH_FAILED:
         return None
-    measures = {}
-    for item in (data.get("component") or {}).get("measures") or []:
-        measures[item.get("metric")] = item.get("value")
-    return measures or None
+    return _measures_by_metric(data)
 
 
 def _codeql_summary():
@@ -71,48 +91,67 @@ def _codeql_summary():
     return summary_line(results), results
 
 
+def _failed_reports(reports):
+    return [r for r in reports if (r.get("status") or "").lower() == "fail"]
+
+
+def _verdict_line(project, gate_pass):
+    verdict = "\u2705 **Gate passing**" if gate_pass else "\u274c **Gate failing**"
+    commit = str(project.get("commit") or "")[:10]
+    return (f"{verdict} \u2014 commit `{commit}`"
+            f" \u00b7 guide v{project.get('version') or '?'}")
+
+
+def _check_row(report):
+    status = (report.get("status") or "info").lower()
+    icon = STATUS_ICON.get(status, STATUS_ICON["info"])
+    summary = str(report.get("summary") or "").replace("|", "\\|")
+    title = report.get("title") or report.get("slug")
+    suffix = f" \u2014 {summary}" if summary else ""
+    return f"| {title} | {icon} {status.upper()}{suffix} |"
+
+
+def _checks_table(reports, coverage):
+    lines = ["| Check | Result |", "|---|---|"]
+    for report in reports:
+        lines.append(_check_row(report))
+    if coverage.get("percent") is not None:
+        lines.append(f"| Coverage | {coverage['percent']}% (threshold {coverage.get('threshold', 80)}%) |")
+    return lines
+
+
+def _sonar_section(sonar):
+    if not sonar:
+        return ["**SonarQube:** not fetched for this run (scan runs on the home runner; "
+                "measures appear once it completes).", ""]
+    gate = {"OK": "\u2705 passing", "ERROR": "\u274c failing"}.get(
+        sonar.get("alert_status"), sonar.get("alert_status") or "?")
+    parts = [f"**SonarQube gate:** {gate}"]
+    for label, key, suffix in _SONAR_METRICS:
+        if sonar.get(key) is not None:
+            parts.append(f"{label} {sonar[key]}{suffix}")
+    return [" \u00b7 ".join(parts), ""]
+
+
+def _codeql_section(codeql):
+    if not codeql:
+        return []
+    line, results = codeql
+    errors = sum(1 for r in results if r.get("level") == "error")
+    icon = "\u274c" if errors else "\u2705"
+    return [f"**CodeQL (ST-SEC-16):** {icon} {line}", ""]
+
+
 def render_comment(manifest, sonar=None, codeql=None, reports_url=None):
     project = manifest.get("project") or {}
     reports = manifest.get("reports") or []
-    failed = [r for r in reports if (r.get("status") or "").lower() == "fail"]
-    gate_pass = not failed
-    lines = [MARKER, "## SlopThreshold gate", ""]
-    verdict = "\u2705 **Gate passing**" if gate_pass else "\u274c **Gate failing**"
-    lines.append(f"{verdict} \u2014 commit `{str(project.get('commit') or '')[:10]}`"
-                 f" \u00b7 guide v{project.get('version') or '?'}")
+    gate_pass = not _failed_reports(reports)
+    lines = [MARKER, "## SlopThreshold gate", "",
+             _verdict_line(project, gate_pass), ""]
+    lines.extend(_checks_table(reports, manifest.get("coverage") or {}))
     lines.append("")
-    lines.append("| Check | Result |")
-    lines.append("|---|---|")
-    for report in reports:
-        status = (report.get("status") or "info").lower()
-        icon = STATUS_ICON.get(status, STATUS_ICON["info"])
-        summary = str(report.get("summary") or "").replace("|", "\\|")
-        lines.append(f"| {report.get('title') or report.get('slug')} | {icon} {status.upper()}"
-                     + (f" \u2014 {summary}" if summary else "") + " |")
-    coverage = manifest.get("coverage") or {}
-    if coverage.get("percent") is not None:
-        lines.append(f"| Coverage | {coverage['percent']}% (threshold {coverage.get('threshold', 80)}%) |")
-    lines.append("")
-    if sonar:
-        gate = {"OK": "\u2705 passing", "ERROR": "\u274c failing"}.get(sonar.get("alert_status"), sonar.get("alert_status") or "?")
-        parts = [f"**SonarQube gate:** {gate}"]
-        for label, key, suffix in [("bugs", "bugs", ""), ("vulnerabilities", "vulnerabilities", ""),
-                                   ("code smells", "code_smells", ""), ("coverage", "coverage", "%"),
-                                   ("new violations", "new_violations", "")]:
-            if sonar.get(key) is not None:
-                parts.append(f"{label} {sonar[key]}{suffix}")
-        lines.append(" \u00b7 ".join(parts))
-        lines.append("")
-    else:
-        lines.append("**SonarQube:** not fetched for this run (scan runs on the home runner; "
-                     "measures appear once it completes).")
-        lines.append("")
-    if codeql:
-        line, results = codeql
-        errors = sum(1 for r in results if r.get("level") == "error")
-        icon = "\u274c" if errors else "\u2705"
-        lines.append(f"**CodeQL (ST-SEC-16):** {icon} {line}")
-        lines.append("")
+    lines.extend(_sonar_section(sonar))
+    lines.extend(_codeql_section(codeql))
     if reports_url:
         lines.append(f"Full reports: {reports_url}")
     lines.append("")

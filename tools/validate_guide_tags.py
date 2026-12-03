@@ -105,6 +105,40 @@ def parse_generalized_version(text):
     return None
 
 
+def _row_status(line):
+    """Status named by a table row's last non-empty cell, or None."""
+    cells = [c.strip() for c in line.split("|")]
+    for cell in reversed(cells):
+        if not cell:
+            continue
+        m = STATUS_RE.match(cell)
+        if m:
+            return m.group(1)
+        return None
+    return None
+
+
+def _merge_status(statuses, pkg, status):
+    """Keep the most restrictive status seen for one package."""
+    current = statuses.get(pkg)
+    if current is None or STATUS_SEVERITY[status] > STATUS_SEVERITY[current]:
+        statuses[pkg] = status
+
+
+def _apply_status_row(statuses, line):
+    """Fold one table row's status into the package-status map."""
+    if "|" not in line:
+        return
+    pkgs = PKG_RE.findall(line)
+    if not pkgs:
+        return
+    status = _row_status(line)
+    if status is None:
+        return
+    for pkg in pkgs:
+        _merge_status(statuses, pkg, status)
+
+
 def parse_package_statuses(text):
     """Map package ID -> Available/Planned/Held from package-map tables.
 
@@ -115,27 +149,55 @@ def parse_package_statuses(text):
     """
     statuses = {}
     for line in text.splitlines():
-        if "|" not in line:
-            continue
-        pkgs = PKG_RE.findall(line)
-        if not pkgs:
-            continue
-        cells = [c.strip() for c in line.split("|")]
-        status = None
-        for cell in reversed(cells):
-            if not cell:
-                continue
-            m = STATUS_RE.match(cell)
-            if m:
-                status = m.group(1)
-            break
-        if status is None:
-            continue
-        for pkg in pkgs:
-            current = statuses.get(pkg)
-            if current is None or STATUS_SEVERITY[status] > STATUS_SEVERITY[current]:
-                statuses[pkg] = status
+        _apply_status_row(statuses, line)
     return statuses
+
+
+def _consume_in_comment(rest):
+    """Consume text up to a comment end; return (rest, in_comment, kept)."""
+    end = rest.find("-->")
+    if end == -1:
+        return "", True, ""
+    return rest[end + 3:], False, ""
+
+
+def _consume_outside_comment(rest):
+    """Consume text up to a comment start; return (rest, in_comment, kept)."""
+    start = rest.find("<!--")
+    if start == -1:
+        return "", False, rest
+    prefix = rest[:start]
+    end = rest.find("-->", start + 4)
+    if end == -1:
+        return "", True, prefix
+    return rest[end + 3:], False, prefix
+
+
+def _consume_comment_chunk(rest, in_comment):
+    """Consume one comment-state chunk; return (rest, in_comment, kept)."""
+    if in_comment:
+        return _consume_in_comment(rest)
+    return _consume_outside_comment(rest)
+
+
+def _strip_comments_in_line(line, in_comment):
+    """Remove HTML comments from one line; return (result, in_comment)."""
+    result = ""
+    rest = line
+    while rest:
+        rest, in_comment, kept = _consume_comment_chunk(rest, in_comment)
+        result += kept
+    return result, in_comment
+
+
+def _strip_ignored_line(line, in_fence, in_comment):
+    """Strip one line; return (result, in_fence, in_comment)."""
+    if line.strip().startswith("```"):
+        return "", not in_fence, in_comment
+    if in_fence:
+        return "", in_fence, in_comment
+    result, in_comment = _strip_comments_in_line(line, in_comment)
+    return result, in_fence, in_comment
 
 
 def strip_ignored(text):
@@ -144,39 +206,9 @@ def strip_ignored(text):
     in_fence = False
     in_comment = False
     for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            in_fence = not in_fence
-            out.append("")
-            continue
-        if in_fence:
-            out.append("")
-            continue
-        # HTML comments (may span lines)
-        result = ""
-        rest = line
-        while rest:
-            if in_comment:
-                end = rest.find("-->")
-                if end == -1:
-                    rest = ""
-                else:
-                    in_comment = False
-                    rest = rest[end + 3:]
-            else:
-                start = rest.find("<!--")
-                if start == -1:
-                    result += rest
-                    rest = ""
-                else:
-                    result += rest[:start]
-                    end = rest.find("-->", start + 4)
-                    if end == -1:
-                        in_comment = True
-                        rest = ""
-                    else:
-                        rest = rest[end + 3:]
-        out.append(result)
+        stripped, in_fence, in_comment = _strip_ignored_line(
+            line, in_fence, in_comment)
+        out.append(stripped)
     return out
 
 
@@ -211,56 +243,88 @@ def _parse_review_date(raw):
         return None
 
 
+def _normalize_glob_pattern(pattern):
+    """Normalize separators and strip a leading ./ or / from a glob."""
+    pattern = pattern.replace("\\", "/").strip()
+    if pattern.startswith("./"):
+        pattern = pattern[2:]
+    if pattern.startswith("/"):
+        pattern = pattern[1:]
+    return pattern
+
+
+def _glob_class_end(pattern, i):
+    """Index of the ] closing the class at i, or len(pattern)."""
+    n = len(pattern)
+    j = i + 1
+    if j < n and pattern[j] in "!^":
+        j += 1
+    if j < n and pattern[j] == "]":
+        j += 1
+    while j < n and pattern[j] != "]":
+        j += 1
+    return j
+
+
+def _glob_class_fragment(pattern, i, j):
+    """Regex fragment for the class at i ending at j; return (frag, next)."""
+    if j >= len(pattern):
+        return re.escape("["), i + 1
+    body = pattern[i + 1:j]
+    if body.startswith("!"):
+        body = "^" + body[1:]
+    return "[" + body.replace("\\", "\\\\") + "]", j + 1
+
+
+def _glob_class(pattern, i):
+    """Regex fragment for the [...] class at i; return (frag, next)."""
+    return _glob_class_fragment(pattern, i, _glob_class_end(pattern, i))
+
+
+def _glob_double_star_token(pattern, i):
+    """Fragment for a ** token at i, or None; return (frag, next)."""
+    if pattern.startswith("**/", i):
+        return r"(?:.*/)?", i + 3
+    if pattern.startswith("/**", i) and i + 3 == len(pattern):
+        return r"(?:/.*)?", i + 3
+    if pattern.startswith("**", i):
+        return r".*", i + 2
+    return None
+
+
+def _glob_single_token(pattern, i):
+    """Fragment for a single-character token at i; return (frag, next)."""
+    ch = pattern[i]
+    if ch == "*":
+        return r"[^/]*", i + 1
+    if ch == "?":
+        return r"[^/]", i + 1
+    if ch == "[":
+        return _glob_class(pattern, i)
+    return re.escape(ch), i + 1
+
+
+def _glob_token(pattern, i):
+    """Regex fragment for the glob token at i; return (frag, next)."""
+    token = _glob_double_star_token(pattern, i)
+    if token is not None:
+        return token
+    return _glob_single_token(pattern, i)
+
+
 def _glob_regex(pattern):
     """Compile a repo-relative glob to an anchored regex.
 
     * matches within one path segment, ** crosses segments, ? matches
     one non-separator character, and [...] is a character class.
     """
-    pattern = pattern.replace("\\", "/").strip()
-    if pattern.startswith("./"):
-        pattern = pattern[2:]
-    if pattern.startswith("/"):
-        pattern = pattern[1:]
+    pattern = _normalize_glob_pattern(pattern)
     out = "^"
     i = 0
     n = len(pattern)
     while i < n:
-        if pattern.startswith("**/", i):
-            out += r"(?:.*/)?"
-            i += 3
-        elif pattern.startswith("/**", i) and i + 3 == n:
-            out += r"(?:/.*)?"
-            i += 3
-        elif pattern.startswith("**", i):
-            out += r".*"
-            i += 2
-        elif pattern[i] == "*":
-            out += r"[^/]*"
-            i += 1
-        elif pattern[i] == "?":
-            out += r"[^/]"
-            i += 1
-        elif pattern[i] == "[":
-            j = i + 1
-            if j < n and pattern[j] in "!^":
-                j += 1
-            if j < n and pattern[j] == "]":
-                j += 1
-            while j < n and pattern[j] != "]":
-                j += 1
-            if j >= n:
-                out += re.escape("[")
-                i += 1
-            else:
-                body = pattern[i + 1:j]
-                if body.startswith("!"):
-                    body = "^" + body[1:]
-                out += "[" + body.replace("\\", "\\\\") + "]"
-                i = j + 1
-        else:
-            out += re.escape(pattern[i])
-            i += 1
+        fragment, i = _glob_token(pattern, i)
+        out += fragment
     out += "$"
     return re.compile(out)
 
@@ -359,6 +423,199 @@ def _check_decision_line(line, idx, today, findings):
             "out; needs review date within 6 months (ST-DEP-03)"))
 
 
+def _resolve_repo_files(repo_root, findings):
+    """Repo file list for scope checks, or None when not requested."""
+    if repo_root is None:
+        return None
+    root = pathlib.Path(repo_root).expanduser()
+    if root.is_dir():
+        return collect_repo_files(root)
+    findings.append((
+        "ERROR", 1, f"repo root {repo_root} is not a directory"))
+    return []
+
+
+def _canonicalize_tag_target(kind, target, idx, findings):
+    """Warn on a legacy SG- tag target; return its canonical form."""
+    if kind not in ("OVERRIDE", "BYPASS"):
+        return target
+    if not target.startswith(LEGACY_PREFIX):
+        return target
+    findings.append((
+        "WARN", idx,
+        f"{kind} {target}: legacy SG- prefix; rename to "
+        f"{canonical_rule_id(target)} (guide v2.0)"))
+    return canonical_rule_id(target)
+
+
+def _check_scope_value(scope, kind, target, idx, repo_files, findings):
+    """Check one extracted scope value for emptiness and file matches."""
+    if not scope:
+        findings.append(("ERROR", idx, f"{kind} {target}: empty scope"))
+        return
+    if repo_files is None:
+        return
+    if not scope_matches(scope, repo_files):
+        findings.append((
+            "WARN", idx,
+            f"{kind} {target}: scope '{scope}' matches no files "
+            "under repo root"))
+
+
+def _extract_scope(body, kind, target, idx, repo_files, findings):
+    """Split a trailing [scope: ...] off body; return (scope, body)."""
+    sm = SCOPE_RE.search(body)
+    if not sm:
+        return "", body
+    scope = sm.group(1).strip()
+    body = body[:sm.start()].strip()
+    _check_scope_value(scope, kind, target, idx, repo_files, findings)
+    return scope, body
+
+
+def _check_duplicate(seen, kind, target, scope, idx, findings):
+    """Warn when the same (kind, target, scope) tag repeats."""
+    key = (kind, target, scope)
+    if key in seen:
+        findings.append(("WARN", idx, f"{kind} {target}: duplicate tag (first on line {seen[key]})"))
+        return
+    seen[key] = idx
+
+
+def _validate_override(target, body, idx, rules, findings):
+    """OVERRIDE checks: known DEFAULT rule with replacement and reason."""
+    if target not in rules:
+        findings.append(("ERROR", idx, f"OVERRIDE {target}: unknown rule ID"))
+        return
+    if rules[target] == "REQUIRED":
+        findings.append(("ERROR", idx, f"OVERRIDE {target}: rule is REQUIRED; use BYPASS with approver and review date"))
+    replacement, reason = split_reason(body)
+    if not replacement or not reason:
+        findings.append(("ERROR", idx, f"OVERRIDE {target}: needs '<replacement> - <reason>'"))
+
+
+def _check_bypass_reason(body, target, idx, findings):
+    """BYPASS check: a reason must be present."""
+    reason, _ = split_reason(body)
+    if not reason:
+        findings.append(("ERROR", idx, f"BYPASS {target}: missing reason"))
+
+
+def _check_bypass_approver(body, target, idx, findings):
+    """BYPASS check: an 'approved: <name>' approver must be present."""
+    am = APPROVED_RE.search(body)
+    if not am or not am.group(1).strip():
+        findings.append(("ERROR", idx, f"BYPASS {target}: missing 'approved: <name>'"))
+
+
+def _check_bypass_review(body, target, idx, today, findings):
+    """BYPASS check: review date present, real, unexpired, within 12 months."""
+    rm = REVIEW_RE.search(body)
+    if not rm:
+        findings.append(("ERROR", idx, f"BYPASS {target}: missing 'review: YYYY-MM-DD'"))
+        return
+    review = _parse_review_date(rm.group(1))
+    if review is None:
+        findings.append(("ERROR", idx, f"BYPASS {target}: review date {rm.group(1)} is not a real date"))
+        return
+    if review < today:
+        findings.append(("ERROR", idx, f"BYPASS {target}: review date {review} has expired"))
+        return
+    if (review - today).days > 366:
+        findings.append(("WARN", idx, f"BYPASS {target}: review date {review} is more than 12 months out"))
+
+
+def _check_bypass_security(target, idx, findings):
+    """Report a security-rule bypass as INFO so it stays visible."""
+    if target.startswith(SECURITY_PREFIXES):
+        findings.append(("INFO", idx, f"BYPASS {target}: security rule bypassed; reviews report this as a HIGH visibility finding"))
+
+
+def _validate_bypass(target, body, idx, rules, today, findings):
+    """BYPASS checks: known REQUIRED rule with reason, approver, review."""
+    if target not in rules:
+        findings.append(("ERROR", idx, f"BYPASS {target}: unknown rule ID"))
+        return
+    if rules[target] == "DEFAULT":
+        findings.append(("ERROR", idx, f"BYPASS {target}: rule is DEFAULT; use OVERRIDE"))
+    _check_bypass_reason(body, target, idx, findings)
+    _check_bypass_approver(body, target, idx, findings)
+    _check_bypass_review(body, target, idx, today, findings)
+    _check_bypass_security(target, idx, findings)
+
+
+def _check_bypass_lib_status(target, idx, statuses, findings):
+    """Warn when a bypassed package is Planned or Held."""
+    status = statuses.get(target)
+    if status in ("Planned", "Held"):
+        findings.append((
+            "WARN", idx,
+            f"BYPASS-LIB {target}: package is {status}; build "
+            "behind an interface instead (ST-LIB-02/ST-LIB-03)"))
+
+
+def _check_bypass_lib_alternative(body, target, idx, findings):
+    """BYPASS-LIB check: reason plus a non-empty alternative."""
+    if "alternative:" not in body.lower():
+        findings.append(("ERROR", idx, f"BYPASS-LIB {target}: missing 'alternative: <what replaces it>'"))
+        return
+    reason_part, _, alt_part = body.lower().partition("alternative:")
+    reason = reason_part.strip().rstrip("\u2014-").strip()
+    if not reason:
+        findings.append(("ERROR", idx, f"BYPASS-LIB {target}: missing reason"))
+    if not alt_part.strip():
+        findings.append(("ERROR", idx, f"BYPASS-LIB {target}: empty alternative"))
+
+
+def _validate_bypass_lib(target, body, idx, packages, statuses, findings):
+    """BYPASS-LIB checks: known package with reason and alternative."""
+    if target not in packages:
+        findings.append(("ERROR", idx, f"BYPASS-LIB {target}: package not in the generalized guide's package map"))
+        return
+    _check_bypass_lib_status(target, idx, statuses, findings)
+    _check_bypass_lib_alternative(body, target, idx, findings)
+
+
+def _validate_tag_kind(kind, target, body, idx, rules, packages,
+                       statuses, today, findings):
+    """Dispatch to the checks for one tag kind."""
+    if kind == "OVERRIDE":
+        _validate_override(target, body, idx, rules, findings)
+        return
+    if kind == "BYPASS":
+        _validate_bypass(target, body, idx, rules, today, findings)
+        return
+    _validate_bypass_lib(target, body, idx, packages, statuses, findings)
+
+
+def _process_tag_line(line, idx, in_overrides, seen, rules, packages,
+                      statuses, today, repo_files, findings):
+    """Run all tag checks for one line when it carries a tag."""
+    m = TAG_RE.match(line)
+    if not m:
+        return
+    kind, target, body = m.group(1), m.group(2), m.group(3).strip()
+    target = _canonicalize_tag_target(kind, target, idx, findings)
+    if not in_overrides:
+        findings.append(("WARN", idx, f"{kind} {target}: tag outside the 'Generalized guide overrides' section"))
+    scope, body = _extract_scope(
+        body, kind, target, idx, repo_files, findings)
+    _check_duplicate(seen, kind, target, scope, idx, findings)
+    _validate_tag_kind(kind, target, body, idx, rules, packages,
+                       statuses, today, findings)
+
+
+def _process_line(line, idx, in_overrides, seen, rules, packages,
+                  statuses, today, repo_files, findings):
+    """Process one project-guide line; return the overrides-section flag."""
+    _check_decision_line(line, idx, today, findings)
+    if line.startswith("## "):
+        return line.strip().lower() == "## generalized guide overrides"
+    _process_tag_line(line, idx, in_overrides, seen, rules, packages,
+                      statuses, today, repo_files, findings)
+    return in_overrides
+
+
 def validate(project_text, rules, packages, today, *,
              generalized_version=_UNSET, package_statuses=None, repo_root=None):
     """Return findings as (level, line_no, message) tuples.
@@ -374,107 +631,15 @@ def validate(project_text, rules, packages, today, *,
     findings = []  # (level, line_no, message)
     lines = strip_ignored(project_text)
     statuses = package_statuses or {}
-    repo_files = None
-    if repo_root is not None:
-        root = pathlib.Path(repo_root).expanduser()
-        if root.is_dir():
-            repo_files = collect_repo_files(root)
-        else:
-            findings.append((
-                "ERROR", 1, f"repo root {repo_root} is not a directory"))
-            repo_files = []
+    repo_files = _resolve_repo_files(repo_root, findings)
     if generalized_version is not _UNSET:
         _check_adoption(lines, generalized_version, findings)
     in_overrides = False
     seen = {}
     for idx, line in enumerate(lines, start=1):
-        _check_decision_line(line, idx, today, findings)
-        if line.startswith("## "):
-            in_overrides = line.strip().lower() == "## generalized guide overrides"
-            continue
-        m = TAG_RE.match(line)
-        if not m:
-            continue
-        kind, target, body = m.group(1), m.group(2), m.group(3).strip()
-        if kind in ("OVERRIDE", "BYPASS") and target.startswith(LEGACY_PREFIX):
-            findings.append((
-                "WARN", idx,
-                f"{kind} {target}: legacy SG- prefix; rename to "
-                f"{canonical_rule_id(target)} (guide v2.0)"))
-            target = canonical_rule_id(target)
-        if not in_overrides:
-            findings.append(("WARN", idx, f"{kind} {target}: tag outside the 'Generalized guide overrides' section"))
-        scope = ""
-        sm = SCOPE_RE.search(body)
-        if sm:
-            scope = sm.group(1).strip()
-            body = body[:sm.start()].strip()
-            if not scope:
-                findings.append(("ERROR", idx, f"{kind} {target}: empty scope"))
-            elif repo_files is not None and not scope_matches(scope, repo_files):
-                findings.append((
-                    "WARN", idx,
-                    f"{kind} {target}: scope '{scope}' matches no files "
-                    "under repo root"))
-        key = (kind, target, scope)
-        if key in seen:
-            findings.append(("WARN", idx, f"{kind} {target}: duplicate tag (first on line {seen[key]})"))
-        else:
-            seen[key] = idx
-
-        if kind == "OVERRIDE":
-            if target not in rules:
-                findings.append(("ERROR", idx, f"OVERRIDE {target}: unknown rule ID"))
-                continue
-            if rules[target] == "REQUIRED":
-                findings.append(("ERROR", idx, f"OVERRIDE {target}: rule is REQUIRED; use BYPASS with approver and review date"))
-            replacement, reason = split_reason(body)
-            if not replacement or not reason:
-                findings.append(("ERROR", idx, f"OVERRIDE {target}: needs '<replacement> - <reason>'"))
-        elif kind == "BYPASS":
-            if target not in rules:
-                findings.append(("ERROR", idx, f"BYPASS {target}: unknown rule ID"))
-                continue
-            if rules[target] == "DEFAULT":
-                findings.append(("ERROR", idx, f"BYPASS {target}: rule is DEFAULT; use OVERRIDE"))
-            reason, _ = split_reason(body)
-            if not reason:
-                findings.append(("ERROR", idx, f"BYPASS {target}: missing reason"))
-            am = APPROVED_RE.search(body)
-            if not am or not am.group(1).strip():
-                findings.append(("ERROR", idx, f"BYPASS {target}: missing 'approved: <name>'"))
-            rm = REVIEW_RE.search(body)
-            if not rm:
-                findings.append(("ERROR", idx, f"BYPASS {target}: missing 'review: YYYY-MM-DD'"))
-            else:
-                review = _parse_review_date(rm.group(1))
-                if review is None:
-                    findings.append(("ERROR", idx, f"BYPASS {target}: review date {rm.group(1)} is not a real date"))
-                elif review < today:
-                    findings.append(("ERROR", idx, f"BYPASS {target}: review date {review} has expired"))
-                elif (review - today).days > 366:
-                    findings.append(("WARN", idx, f"BYPASS {target}: review date {review} is more than 12 months out"))
-            if target.startswith(SECURITY_PREFIXES):
-                findings.append(("INFO", idx, f"BYPASS {target}: security rule bypassed; reviews report this as a HIGH visibility finding"))
-        else:  # BYPASS-LIB
-            if target not in packages:
-                findings.append(("ERROR", idx, f"BYPASS-LIB {target}: package not in the generalized guide's package map"))
-                continue
-            status = statuses.get(target)
-            if status in ("Planned", "Held"):
-                findings.append((
-                    "WARN", idx,
-                    f"BYPASS-LIB {target}: package is {status}; build "
-                    "behind an interface instead (ST-LIB-02/ST-LIB-03)"))
-            if "alternative:" not in body.lower():
-                findings.append(("ERROR", idx, f"BYPASS-LIB {target}: missing 'alternative: <what replaces it>'"))
-            else:
-                reason_part, _, alt_part = body.lower().partition("alternative:")
-                reason = reason_part.strip().rstrip("\u2014-").strip()
-                if not reason:
-                    findings.append(("ERROR", idx, f"BYPASS-LIB {target}: missing reason"))
-                if not alt_part.strip():
-                    findings.append(("ERROR", idx, f"BYPASS-LIB {target}: empty alternative"))
+        in_overrides = _process_line(
+            line, idx, in_overrides, seen, rules, packages,
+            statuses, today, repo_files, findings)
     findings.sort(key=lambda f: f[1])
     return findings
 
@@ -490,7 +655,8 @@ def find_generalized(arg):
     return None
 
 
-def main(argv=None):
+def _build_arg_parser():
+    """Build the command-line argument parser."""
     ap = argparse.ArgumentParser(description="Validate style-guide override/bypass tags.")
     ap.add_argument("project_guide", help="path to the project STYLE_GUIDE.md")
     ap.add_argument("--generalized", help="path to the Generalized Style Guide")
@@ -500,29 +666,89 @@ def main(argv=None):
     ap.add_argument("--today", help="override today's date (YYYY-MM-DD), for tests")
     ap.add_argument("--strict", action="store_true", help="warnings also fail")
     ap.add_argument("--json", action="store_true", help="emit JSON findings")
-    args = ap.parse_args(argv)
+    return ap
 
-    gen_path = find_generalized(args.generalized)
+
+def _load_generalized_guide(generalized_arg):
+    """Load the generalized guide; return (text, rules, packages) or None."""
+    gen_path = find_generalized(generalized_arg)
     if gen_path is None:
         print("ERROR: generalized guide not found; pass --generalized", file=sys.stderr)
-        return 2
+        return None
     gen_text = gen_path.read_text(encoding="utf-8")
     rules, packages = parse_generalized(gen_text)
     if not rules:
         print(f"ERROR: no rules parsed from {gen_path}", file=sys.stderr)
+        return None
+    return gen_text, rules, packages
+
+
+def _resolve_cli_repo_root(repo_root_arg):
+    """Resolve --repo-root; return (repo_root, ok)."""
+    if not repo_root_arg:
+        return None, True
+    repo_root = pathlib.Path(repo_root_arg).expanduser()
+    if repo_root.is_dir():
+        return repo_root, True
+    print(f"ERROR: --repo-root {repo_root_arg} is not a directory",
+          file=sys.stderr)
+    return None, False
+
+
+def _resolve_today(today_arg):
+    """Return the --today override date, or today's date."""
+    if today_arg:
+        return datetime.date.fromisoformat(today_arg)
+    return datetime.date.today()
+
+
+def _findings_at_level(findings, level):
+    """Findings at one severity level."""
+    return [f for f in findings if f[0] == level]
+
+
+def _emit_text_findings(findings, rules, packages):
+    """Print findings as text lines plus a summary line."""
+    for level, line_no, message in findings:
+        print(f"{level} line {line_no}: {message}")
+    print(f"{len(_findings_at_level(findings, 'ERROR'))} error(s), "
+          f"{len(_findings_at_level(findings, 'WARN'))} warning(s), "
+          f"{len(_findings_at_level(findings, 'INFO'))} info - "
+          f"checked against {len(rules)} rules, {len(packages)} packages")
+
+
+def _emit_findings(findings, rules, packages, as_json):
+    """Print findings as JSON or as text, per the --json flag."""
+    if as_json:
+        print(json.dumps([{"level": l, "line": n, "message": m} for l, n, m in findings], indent=1))
+        return
+    _emit_text_findings(findings, rules, packages)
+
+
+def _exit_code(findings, strict):
+    """Exit code for a finding set: 1 on errors (or warnings if strict)."""
+    if _findings_at_level(findings, "ERROR"):
+        return 1
+    if strict and _findings_at_level(findings, "WARN"):
+        return 1
+    return 0
+
+
+def main(argv=None):
+    args = _build_arg_parser().parse_args(argv)
+
+    loaded = _load_generalized_guide(args.generalized)
+    if loaded is None:
         return 2
+    gen_text, rules, packages = loaded
     generalized_version = parse_generalized_version(gen_text)
     package_statuses = parse_package_statuses(gen_text)
 
-    repo_root = None
-    if args.repo_root:
-        repo_root = pathlib.Path(args.repo_root).expanduser()
-        if not repo_root.is_dir():
-            print(f"ERROR: --repo-root {args.repo_root} is not a directory",
-                  file=sys.stderr)
-            return 2
+    repo_root, repo_ok = _resolve_cli_repo_root(args.repo_root)
+    if not repo_ok:
+        return 2
 
-    today = datetime.date.fromisoformat(args.today) if args.today else datetime.date.today()
+    today = _resolve_today(args.today)
     project_text = pathlib.Path(args.project_guide).expanduser().read_text(encoding="utf-8")
     findings = validate(
         project_text, rules, packages, today,
@@ -530,19 +756,8 @@ def main(argv=None):
         package_statuses=package_statuses,
         repo_root=repo_root)
 
-    errors = [f for f in findings if f[0] == "ERROR"]
-    warnings = [f for f in findings if f[0] == "WARN"]
-    if args.json:
-        print(json.dumps([{"level": l, "line": n, "message": m} for l, n, m in findings], indent=1))
-    else:
-        for level, line_no, message in findings:
-            print(f"{level} line {line_no}: {message}")
-        print(f"{len(errors)} error(s), {len(warnings)} warning(s), "
-              f"{len([f for f in findings if f[0] == 'INFO'])} info - "
-              f"checked against {len(rules)} rules, {len(packages)} packages")
-    if errors or (args.strict and warnings):
-        return 1
-    return 0
+    _emit_findings(findings, rules, packages, args.json)
+    return _exit_code(findings, args.strict)
 
 
 if __name__ == "__main__":
