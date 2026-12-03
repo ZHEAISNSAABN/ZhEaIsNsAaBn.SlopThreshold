@@ -390,7 +390,7 @@ def write_evidence(props_path, results, today):
 
 def load_exemptions(props_path):
     base = pathlib.Path(props_path).expanduser().parent if props_path else pathlib.Path.cwd()
-    candidate = resolve_under(base / "health-gate.json", base)
+    candidate = resolve_under("health-gate.json", base)
     if candidate.is_file():
         return json.loads(candidate.read_text(encoding="utf-8")).get("exemptions", {})
     return {}

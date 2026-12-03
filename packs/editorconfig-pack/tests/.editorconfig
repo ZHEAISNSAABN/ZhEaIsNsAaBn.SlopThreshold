@@ -10,4 +10,7 @@ dotnet_diagnostic.MA0051.severity = suggestion
 dotnet_diagnostic.S138.severity = suggestion
 dotnet_diagnostic.CA1502.severity = suggestion
 dotnet_diagnostic.S2325.severity = none
+# Test fixtures are public for NUnit discovery; IDE0005 needs GenerateDocumentationFile.
+dotnet_diagnostic.CA1515.severity = none
+dotnet_diagnostic.IDE0005.severity = none
 dotnet_diagnostic.CA1822.severity = none

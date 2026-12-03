@@ -77,7 +77,64 @@ def find_packages(text):
     """Backtick-quoted house package names in text, in order of appearance."""
     spans = text.split("`")[1::2]
     return [span for span in spans if _is_package_span(span)]
-TAG_RE = re.compile(r"^\s*[-*]\s+(OVERRIDE|BYPASS-LIB|BYPASS)\s+(\S+):\s*(.*)$")
+TAG_KINDS = ("OVERRIDE", "BYPASS-LIB", "BYPASS")
+
+
+def _skip_spaces(line, i):
+    """Index of the first non-space character at or after i."""
+    while i < len(line) and line[i].isspace():
+        i += 1
+    return i
+
+
+def _tag_keyword(line, i):
+    """Tag kind starting at i, or None; BYPASS-LIB wins over BYPASS."""
+    for kind in TAG_KINDS:
+        if line.startswith(kind, i):
+            return kind
+    return None
+
+
+def _tag_target(line, i):
+    """(target, body_start) for the '<target>:' token at i, or None.
+
+    The target is the non-space run up to its last colon, mirroring
+    the old (\\S+): capture without regex backtracking.
+    """
+    end = i
+    while end < len(line) and not line[end].isspace():
+        end += 1
+    colon = line.rfind(":", i, end)
+    if colon <= i:
+        return None
+    return line[i:colon], colon + 1
+
+
+def parse_tag_line(line):
+    """Parse '- KIND TARGET: body' into (kind, target, body), or None.
+
+    Linear scan replacing the old TAG_RE regex, whose (\\S+):
+    capture backtracked super-linearly on failing input (S8786).
+    """
+    i = _skip_spaces(line, 0)
+    if i >= len(line) or line[i] not in "-*":
+        return None
+    i += 1
+    if i >= len(line) or not line[i].isspace():
+        return None
+    i = _skip_spaces(line, i)
+    kind = _tag_keyword(line, i)
+    if kind is None:
+        return None
+    i += len(kind)
+    if i >= len(line) or not line[i].isspace():
+        return None
+    i = _skip_spaces(line, i)
+    found = _tag_target(line, i)
+    if found is None:
+        return None
+    target, body_start = found
+    return kind, target, line[_skip_spaces(line, body_start):]
 # Linear forms: the capture's first character excludes whitespace, so it
 # cannot compete with the leading \s* for the same characters (the old
 # \s*([^\]]*) / \s*([^,]+) shapes backtrack quadratically on failing
@@ -289,67 +346,150 @@ def _glob_class_end(pattern, i):
     return j
 
 
-def _glob_class_fragment(pattern, i, j):
-    """Regex fragment for the class at i ending at j; return (frag, next)."""
-    if j >= len(pattern):
-        return re.escape("["), i + 1
-    body = pattern[i + 1:j]
-    if body.startswith("!"):
-        body = "^" + body[1:]
-    return "[" + body.replace("\\", "\\\\") + "]", j + 1
+def _parse_class_body(body):
+    """(chars, ranges) for a [...] class body.
 
-
-def _glob_class(pattern, i):
-    """Regex fragment for the [...] class at i; return (frag, next)."""
-    return _glob_class_fragment(pattern, i, _glob_class_end(pattern, i))
-
-
-def _glob_double_star_token(pattern, i):
-    """Fragment for a ** token at i, or None; return (frag, next)."""
-    if pattern.startswith("**/", i):
-        return r"(?:.*/)?", i + 3
-    if pattern.startswith("/**", i) and i + 3 == len(pattern):
-        return r"(?:/.*)?", i + 3
-    if pattern.startswith("**", i):
-        return r".*", i + 2
-    return None
-
-
-def _glob_single_token(pattern, i):
-    """Fragment for a single-character token at i; return (frag, next)."""
-    ch = pattern[i]
-    if ch == "*":
-        return r"[^/]*", i + 1
-    if ch == "?":
-        return r"[^/]", i + 1
-    if ch == "[":
-        return _glob_class(pattern, i)
-    return re.escape(ch), i + 1
-
-
-def _glob_token(pattern, i):
-    """Regex fragment for the glob token at i; return (frag, next)."""
-    token = _glob_double_star_token(pattern, i)
-    if token is not None:
-        return token
-    return _glob_single_token(pattern, i)
-
-
-def _glob_regex(pattern):
-    """Compile a repo-relative glob to an anchored regex.
-
-    * matches within one path segment, ** crosses segments, ? matches
-    one non-separator character, and [...] is a character class.
+    A dash between two characters is a range; a reversed range
+    (z-a) is read as literal characters instead of raising, so a
+    malformed scope degrades to a no-match instead of a crash.
     """
-    pattern = _normalize_glob_pattern(pattern)
-    out = "^"
+    chars = set()
+    ranges = []
+    k = 0
+    while k < len(body):
+        if k + 2 < len(body) and body[k + 1] == "-" and body[k] <= body[k + 2]:
+            ranges.append((body[k], body[k + 2]))
+            k += 3
+        else:
+            chars.add(body[k])
+            k += 1
+    return chars, ranges
+
+
+def _glob_class_token(pattern, i):
+    """Class token for the [...] at i; return (token, next)."""
+    j = _glob_class_end(pattern, i)
+    if j >= len(pattern):
+        return ("lit", "["), i + 1
+    body = pattern[i + 1:j]
+    negated = body.startswith(("!", "^"))
+    if negated:
+        body = body[1:]
+    chars, ranges = _parse_class_body(body)
+    return ("class", negated, chars, ranges), j + 1
+
+
+def _glob_tokens(pattern):
+    """Token stream for a normalized glob, mirroring the old regex
+    translator token for token: **/ and trailing /** are segment
+    forms, other ** crosses segments, * and ? stay in a segment,
+    [...] is a character class, anything else is literal.
+    """
+    tokens = []
     i = 0
     n = len(pattern)
     while i < n:
-        fragment, i = _glob_token(pattern, i)
-        out += fragment
-    out += "$"
-    return re.compile(out)
+        if pattern.startswith("**/", i):
+            tokens.append(("dss",))
+            i += 3
+        elif pattern.startswith("/**", i) and i + 3 == n:
+            tokens.append(("sde",))
+            i += 3
+        elif pattern.startswith("**", i):
+            tokens.append(("ds",))
+            i += 2
+        elif pattern[i] == "*":
+            tokens.append(("star",))
+            i += 1
+        elif pattern[i] == "?":
+            tokens.append(("qmark",))
+            i += 1
+        elif pattern[i] == "[":
+            token, i = _glob_class_token(pattern, i)
+            tokens.append(token)
+        else:
+            tokens.append(("lit", pattern[i]))
+            i += 1
+    return tokens
+
+
+def _class_matches(token, ch):
+    """True when the class token matches the single character ch."""
+    _, negated, chars, ranges = token
+    inside = ch in chars or any(lo <= ch <= hi for lo, hi in ranges)
+    return inside != negated
+
+
+def _char_matches(token, ch):
+    """True when a one-character token (lit, qmark, class) matches ch."""
+    kind = token[0]
+    if kind == "lit":
+        return ch == token[1]
+    if kind == "qmark":
+        return ch != "/"
+    return _class_matches(token, ch)
+
+
+def _dss_row(row, path):
+    """Next DP row for **/: exit only empty or right after a slash."""
+    n = len(path)
+    nxt = [False] * (n + 1)
+    inside = False
+    for j in range(n, -1, -1):
+        if j < n:
+            inside = (path[j] == "/" and row[j + 1]) or inside
+        nxt[j] = row[j] or inside
+    return nxt
+
+
+def _sde_row(row, path):
+    """Next DP row for trailing /**: empty, or a slash and anything."""
+    n = len(path)
+    return [row[j] or (j < n and path[j] == "/") for j in range(n + 1)]
+
+
+def _ds_row(row, path):
+    """Next DP row for **: consume any characters, exit anywhere."""
+    n = len(path)
+    nxt = [False] * (n + 1)
+    for j in range(n, -1, -1):
+        nxt[j] = row[j] or (nxt[j + 1] if j < n else False)
+    return nxt
+
+
+def _star_row(row, path):
+    """Next DP row for *: consume within one segment, exit anywhere."""
+    n = len(path)
+    nxt = [False] * (n + 1)
+    for j in range(n, -1, -1):
+        nxt[j] = row[j] or (j < n and path[j] != "/" and nxt[j + 1])
+    return nxt
+
+
+def _char_row(token, row, path):
+    """Next DP row for a one-character token."""
+    nxt = [False] * (len(path) + 1)
+    for j, ch in enumerate(path):
+        nxt[j] = _char_matches(token, ch) and row[j + 1]
+    return nxt
+
+
+_ROW_BUILDERS = {"dss": _dss_row, "sde": _sde_row, "ds": _ds_row, "star": _star_row}
+
+
+def _glob_match(tokens, path):
+    """True when the token stream matches the whole path.
+
+    Bottom-up DP over (token, position): every state is O(1), so
+    adversarial patterns and paths stay linear where the old
+    generated regex backtracked quadratically.
+    """
+    row = [False] * (len(path) + 1)
+    row[len(path)] = True
+    for token in reversed(tokens):
+        builder = _ROW_BUILDERS.get(token[0])
+        row = builder(row, path) if builder else _char_row(token, row, path)
+    return row[0]
 
 
 def scope_matches(scope, rel_paths):
@@ -362,8 +502,8 @@ def scope_matches(scope, rel_paths):
     if not any(ch in scope for ch in "*?["):
         prefix = scope.rstrip("/") + "/"
         return any(rel == scope or rel.startswith(prefix) for rel in rel_paths)
-    regex = _glob_regex(scope)
-    return any(regex.match(rel) for rel in rel_paths)
+    tokens = _glob_tokens(_normalize_glob_pattern(scope))
+    return any(_glob_match(tokens, rel) for rel in rel_paths)
 
 
 def collect_repo_files(repo_root):
@@ -625,10 +765,10 @@ def _validate_tag_kind(kind, target, body, idx, ctx):
 
 def _process_tag_line(line, idx, in_overrides, ctx):
     """Run all tag checks for one line when it carries a tag."""
-    m = TAG_RE.match(line)
-    if not m:
+    parsed = parse_tag_line(line)
+    if parsed is None:
         return
-    kind, target, body = m.group(1), m.group(2), m.group(3).strip()
+    kind, target, body = parsed[0], parsed[1], parsed[2].strip()
     target = _canonicalize_tag_target(kind, target, idx, ctx.findings)
     if not in_overrides:
         ctx.findings.append(("WARN", idx, f"{kind} {target}: tag outside the 'Generalized guide overrides' section"))
