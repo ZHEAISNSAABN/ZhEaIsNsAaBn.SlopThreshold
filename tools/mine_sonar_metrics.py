@@ -897,11 +897,111 @@ def _method_lines(snapshot: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def shareable_summary(
+    snapshot: Dict[str, Any],
+    trend: Dict[str, Any],
+    suggestions: Dict[str, List[Dict[str, Any]]],
+    tool_version: str = "",
+    guide_version: str = "",
+    top_n: int = 10,
+) -> str:
+    """Compact, paste-ready metrics summary for guide-feedback issues.
+
+    Rule ids and counts only: no code, file paths, project keys, or
+    server data, so adopters can paste it into a public issue safely.
+    """
+    totals = snapshot["totals"]
+    per_rule = _per_rule(snapshot)
+    ranked = sorted(
+        per_rule.items(), key=lambda kv: (-kv[1]["total"], kv[0])
+    )[:top_n]
+    version_bits = []
+    if tool_version:
+        version_bits.append(f"slopthreshold {tool_version}")
+    if guide_version:
+        version_bits.append(f"guide v{guide_version}")
+    version_bits.append(f"date {snapshot['date']}")
+    lines = [
+        "slopthreshold metrics - shareable summary",
+        " | ".join(version_bits),
+        (
+            f"projects mined: {len(snapshot['projects'])} | issues: "
+            f"open {totals['open']}, resolved {totals['resolved']}, "
+            f"total {totals['total']} | distinct rules: {totals['distinct_rules']}"
+        ),
+        "top rules (rule: open/resolved/total):",
+    ]
+    for rule, entry in ranked:
+        lines.append(
+            f"  {rule}: {entry['open']}/{entry['resolved']}/{entry['total']}"
+        )
+    if trend.get("previous_date"):
+        lines.append(
+            f"trend vs {trend['previous_date']}: "
+            f"new rules {len(trend['new_rules'])}, "
+            f"gone quiet {len(trend['gone_quiet'])}"
+        )
+    else:
+        lines.append("trend: first snapshot (no previous)")
+    lines.append(
+        f"suggestions: relax {len(suggestions['relax_candidates'])}, "
+        f"add {len(suggestions['add_candidates'])}, "
+        f"still-firing {len(suggestions['still_firing'])}"
+    )
+    lines.append(
+        "(rule ids and counts only - no code, paths, project keys, or server data)"
+    )
+    return "\n".join(lines)
+
+
+def _shareable_lines(
+    snapshot: Dict[str, Any],
+    trend: Dict[str, Any],
+    suggestions: Dict[str, List[Dict[str, Any]]],
+    tool_version: str = "",
+    guide_version: str = "",
+) -> List[str]:
+    return [
+        "## Shareable summary",
+        "",
+        "Safe to paste into a guide-feedback issue: rule ids and counts",
+        "only, no code, paths, project keys, or server data.",
+        "",
+        "```text",
+        shareable_summary(
+            snapshot, trend, suggestions,
+            tool_version=tool_version, guide_version=guide_version,
+        ),
+        "```",
+        "",
+    ]
+
+
+def _read_version_file(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _guide_version(guide_path: Path) -> str:
+    try:
+        head = "\n".join(
+            guide_path.read_text(encoding="utf-8").splitlines()[:8]
+        )
+    except OSError:
+        return ""
+    match = re.search(r"\bv(\d+\.\d+)\b", head)
+    return match.group(1) if match else ""
+
+
 def render_report(
     snapshot: Dict[str, Any],
     trend: Dict[str, Any],
     suggestions: Dict[str, List[Dict[str, Any]]],
     top_n: int = 25,
+    tool_version: str = "",
+    guide_version: str = "",
 ) -> str:
     per_rule = _per_rule(snapshot)
     severities = snapshot.get("editorconfig", {}).get("severities", {})
@@ -916,6 +1016,9 @@ def render_report(
     lines.extend(_suggestions_lines(suggestions))
     lines.extend(_baseline_lines(per_rule))
     lines.extend(_method_lines(snapshot))
+    lines.extend(
+        _shareable_lines(snapshot, trend, suggestions, tool_version, guide_version)
+    )
     return "\n".join(lines)
 
 # --------------------------------------------------------------------------
@@ -1227,11 +1330,23 @@ def run(args: argparse.Namespace) -> int:
     previous = load_snapshot(previous_path) if previous_path else None
     trend = compute_trend(snapshot, previous)
     suggestions = make_suggestions(snapshot, trend, severities)
-    report = render_report(snapshot, trend, suggestions, top_n=args.top)
+    tool_version = _read_version_file(script_dir.parent / "VERSION")
+    guide_version = _guide_version(script_dir.parent / "docs" / "style-guide.md")
+    report = render_report(
+        snapshot, trend, suggestions, top_n=args.top,
+        tool_version=tool_version, guide_version=guide_version,
+    )
     snapshot_path, report_path = _write_outputs(
         snapshot_dir, report_dir, date, snapshot, report
     )
     _print_summary(snapshot_path, report_path, per_project, snapshot, trend, suggestions)
+    print()
+    print(
+        shareable_summary(
+            snapshot, trend, suggestions,
+            tool_version=tool_version, guide_version=guide_version,
+        )
+    )
     return 0
 
 
