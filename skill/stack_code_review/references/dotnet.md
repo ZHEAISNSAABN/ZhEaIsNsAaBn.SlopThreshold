@@ -19,7 +19,7 @@
 - **N+1** (queries in loops, lazy loading in loops) → `Include`, projection or batch query.
 - `AsNoTracking()` for read-only queries; **project** with `Select` instead of loading full entities.
 - `AsSplitQuery()` when several collection `Include`s cause cartesian explosion.
-- **Unbounded queries:** require pagination (`Skip`/`Take` with stable `OrderBy`, or keyset).
+- **Queries without bounds:** require pagination (`Skip`/`Take` with stable `OrderBy`, or keyset).
 - Client evaluation / `.ToList()` before filtering → move filtering to the database.
 - `FromSqlRaw` with string interpolation → `FromSql` / `FromSqlInterpolated` or parameters. Dapper: always parameters.
 - `DbContext` is not thread-safe: never shared across threads or held in singletons; one per scope/unit of work.
