@@ -136,8 +136,13 @@ def _sonar_section(sonar):
 def _codeql_section(codeql):
     if not codeql:
         return []
-    line, results = codeql
-    errors = sum(1 for r in results if r.get("level") == "error")
+    line, summary = codeql
+    # parse_sarif returns {"total", "by_level", "results"}; count errors
+    # from by_level instead of iterating the summary itself.
+    if isinstance(summary, dict):
+        errors = summary.get("by_level", {}).get("error", 0)
+    else:
+        errors = sum(1 for r in summary if isinstance(r, dict) and r.get("level") == "error")
     icon = "\u274c" if errors else "\u2705"
     return [f"**CodeQL (ST-SEC-16):** {icon} {line}", ""]
 
