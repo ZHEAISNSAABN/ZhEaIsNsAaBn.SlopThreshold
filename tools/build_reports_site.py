@@ -13,9 +13,10 @@ Badge ownership: the publisher writes the gate badge (from
 project.status), the coverage badge (from --coverage-file) and the
 SonarQube badge (from the fetched analysis, or "not configured").
 The manifest carries the badges only this repo can compute: the style
-guide rule count, the version and the package health gate, plus a
-"not run" coverage badge when no coverage percent is available for
-the publisher to parse.
+guide rule count, the version, the package health gate and the
+SkillSpector verdict (from the scan JSON the CI skillspector job drops
+in artifacts/reports-input/skillspector/), plus a "not run" coverage
+badge when no coverage percent is available for the publisher to parse.
 """
 import json
 import os
@@ -175,6 +176,72 @@ def _health_line(reports):
             "see the health report for per-package detail.")
 
 
+SKILLSPECTOR_DIR = OUT / "skillspector"
+SKILLSPECTOR_SKIP_TEXT = "SkillSpector scan results not present for this run."
+
+
+def _skillspector_results(results_dir=SKILLSPECTOR_DIR):
+    """Parse the per-edition SkillSpector JSON reports the CI job wrote.
+
+    Returns one dict per edition (name, score, severity, recommendation,
+    issue count), sorted by edition name; unparseable files are skipped
+    so a partial artifact degrades to "not run", never to a crash.
+    """
+    results_dir = pathlib.Path(results_dir)
+    results = []
+    if not results_dir.is_dir():
+        return results
+    for path in sorted(results_dir.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        risk = data.get("risk_assessment") or {}
+        results.append({
+            "edition": path.stem,
+            "score": risk.get("score", 0),
+            "severity": risk.get("severity", "?"),
+            "recommendation": risk.get("recommendation", "?"),
+            "issues": len(data.get("issues") or []),
+            "complete": bool((data.get("analysis_completeness") or {}).get("is_complete")),
+        })
+    return results
+
+
+def _skillspector_clean(results):
+    return bool(results) and all(
+        r["recommendation"] == "SAFE" and r["issues"] == 0 and r["complete"]
+        for r in results)
+
+
+def _skillspector_report(results_dir=SKILLSPECTOR_DIR):
+    """The SkillSpector card: NVIDIA's skill security scanner verdict per
+    shipped edition (static stage; CI fails on any finding)."""
+    results = _skillspector_results(results_dir)
+    if not results:
+        return {"slug": "skillspector", "title": "SkillSpector (agent skill security scan)",
+                "status": "skip", "code": 0, "output": SKILLSPECTOR_SKIP_TEXT}
+    lines = ["# SkillSpector (agent skill security scan)", "",
+             "NVIDIA SkillSpector, static stage (`--no-llm`), one scan per shipped "
+             "edition. CI fails on any finding or incomplete analysis, so a green "
+             "card means every edition scored SAFE with zero issues.", "",
+             "| Edition | Score | Severity | Recommendation | Issues | Complete |",
+             "|---|---|---|---|---|---|"]
+    for r in results:
+        lines.append(f"| {r['edition']} | {r['score']} | {r['severity']} "
+                     f"| {r['recommendation']} | {r['issues']} "
+                     f"| {'yes' if r['complete'] else 'no'} |")
+    lines.append("")
+    clean = _skillspector_clean(results)
+    worst = max(r["score"] for r in results)
+    summary = (f"SAFE {worst} ({len(results)} editions)" if clean
+               else f"findings present (worst score {worst})")
+    return {"slug": "skillspector", "title": "SkillSpector (agent skill security scan)",
+            "status": "pass" if clean else "fail", "code": 0 if clean else 1,
+            "output": "\n".join(lines), "md": "\n".join(lines) + "\n",
+            "summary": summary, "results": results}
+
+
 def _security_report(reports, sonar_token):
     """The security-tab equivalent: CodeQL SARIF + Sonar security + secrets
     + dependency advisories in one Markdown page (ST-SEC-16)."""
@@ -191,7 +258,7 @@ def _security_report(reports, sonar_token):
             "output": md, "md": md}
 
 
-def collect_reports(runner=run, sonar_token=None):
+def collect_reports(runner=run, sonar_token=None, skillspector_dir=SKILLSPECTOR_DIR):
     """Run every published check; return report results in site order."""
     if sonar_token is None:
         sonar_token = os.environ.get("SONAR_TOKEN", "")
@@ -242,6 +309,7 @@ def collect_reports(runner=run, sonar_token=None):
     reports.append(_result("ci-config", "CI config (ST-SEC-15, ST-CI-01..05)", code, out))
 
     reports.append(_security_report(reports, sonar_token))
+    reports.append(_skillspector_report(skillspector_dir))
 
     return reports
 
@@ -257,7 +325,12 @@ def coverage_percent_known(path=COVERAGE_SUMMARY):
 
 
 def _manifest_entry(report):
-    summary = SKIP_TEXT if report["status"] == "skip" else f"exit code {report['code']}"
+    if report.get("summary"):
+        summary = report["summary"]
+    elif report["status"] == "skip":
+        summary = report.get("output") or SKIP_TEXT
+    else:
+        summary = f"exit code {report['code']}"
     entry = {"slug": report["slug"], "title": report["title"],
              "status": report["status"], "summary": summary}
     if report.get("md"):
@@ -277,6 +350,20 @@ def _health_badge(reports):
              "status": "pass" if passing else "fail"}]
 
 
+def _skillspector_badge(reports):
+    report = next((r for r in reports if r["slug"] == "skillspector"), None)
+    if report is None or report["status"] == "skip":
+        return [{"slug": "skillspector", "label": "SkillSpector",
+                 "message": "not run", "status": "skip"}]
+    results = report.get("results") or []
+    worst = max((r["score"] for r in results), default=0)
+    if report["status"] == "pass":
+        return [{"slug": "skillspector", "label": "SkillSpector",
+                 "message": f"SAFE {worst}", "status": "pass"}]
+    return [{"slug": "skillspector", "label": "SkillSpector",
+             "message": f"findings ({worst})", "status": "fail"}]
+
+
 def _manifest_badges(reports, version, rules_count, coverage_known):
     badges = [
         {"slug": "rules", "label": "SlopThreshold",
@@ -285,6 +372,7 @@ def _manifest_badges(reports, version, rules_count, coverage_known):
          "message": f"v{version}", "status": "info"},
     ]
     badges.extend(_health_badge(reports))
+    badges.extend(_skillspector_badge(reports))
     if not coverage_known:
         # The publisher writes the coverage badge from --coverage-file when
         # a percent is known; without one it writes none, so carry the

@@ -139,7 +139,7 @@ class CollectReportsTests(unittest.TestCase):
             reports = brs.collect_reports(runner=self._runner(), sonar_token="tok")
         slugs = [r["slug"] for r in reports]
         self.assertEqual(slugs, ["unit-tests", "starters", "health", "drift", "metrics",
-                                 "characters", "ci-config", "security"])
+                                 "characters", "ci-config", "security", "skillspector"])
         drift = next(r for r in reports if r["slug"] == "drift")
         self.assertIn("Profile:", drift["md"])
 

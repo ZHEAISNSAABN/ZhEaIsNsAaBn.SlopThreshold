@@ -111,6 +111,85 @@ jobs:
           chmod +x hadolint
           find . -name 'Dockerfile*' -not -path './node_modules/*' -print0 | xargs -0 -r ./hadolint --config .hadolint.yaml
 
+  # NVIDIA SkillSpector (static stage) scans every shipped Agent Skill
+  # edition and fails on any finding or incomplete analysis. The scan
+  # JSON feeds the BuildReports SkillSpector card and badge (the
+  # pr-comment job downloads it below); SARIF lands in the Security
+  # tab. Repos without a skills/ directory skip cleanly.
+  skillspector:
+    name: SkillSpector skill security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Detect shipped skills
+        id: detect
+        shell: bash
+        run: |
+          mkdir -p artifacts/reports-input/skillspector artifacts/skillspector-sarif
+          if compgen -G "skills/*/SKILL.md" > /dev/null; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            ls -d skills/*/ | tee artifacts/reports-input/skillspector/scan-summary.txt
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "no skills/ directory with SKILL.md files; scan skipped" | tee artifacts/reports-input/skillspector/scan-summary.txt
+          fi
+
+      - name: Set up Python 3.13
+        if: steps.detect.outputs.present == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install SkillSpector (pinned)
+        if: steps.detect.outputs.present == 'true'
+        shell: bash
+        run: |
+          if [ -f tools/requirements-skillspector.txt ]; then
+            python -m pip install --require-hashes -r tools/requirements-skillspector.txt
+          else
+            python -m pip install skillspector==2.13.8
+          fi
+
+      - name: Scan shipped skills (fail on any finding)
+        if: steps.detect.outputs.present == 'true'
+        shell: bash
+        run: |
+          fail=0
+          for dir in skills/*/; do
+            [ -f "${dir}SKILL.md" ] || continue
+            name=$(basename "$dir")
+            echo "== $name =="
+            if ! skillspector scan "$dir" --no-llm --fail-on-findings --fail-on-incomplete --format json --output "artifacts/reports-input/skillspector/$name.json"; then
+              fail=1
+            fi
+            skillspector scan "$dir" --no-llm --format sarif --output "artifacts/skillspector-sarif/$name.sarif" || true
+          done
+          exit $fail
+
+      # SARIF uploads need a writable token; fork PRs get a read-only one,
+      # so uploads run on same-repo events only (the scan still gates).
+      - name: Upload SkillSpector SARIF
+        if: always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          sarif_file: artifacts/skillspector-sarif
+          category: skillspector
+
+      - name: Upload scan JSON for the reports build
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skillspector-json
+          path: artifacts/reports-input/skillspector
+          if-no-files-found: ignore
+
   codeql:
     name: CodeQL security scan (ST-SEC-16)
     # Promotion gate: PRs to UAT/Prod and manual dispatch only.
@@ -150,7 +229,7 @@ jobs:
   # in place on every push. Same-repo PRs only (fork tokens are read-only).
   pr-comment:
     name: PR gate comment
-    needs: [backend, frontend, security]
+    needs: [backend, frontend, security, skillspector]
     if: >-
       always() && github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository
@@ -159,6 +238,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -170,6 +250,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check for SkillSpector scan artifact
+        id: skillspector-check
+        env:
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          count=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '[.artifacts[] | select(.name == "skillspector-json")] | length')
+          if [ "$count" -gt 0 ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Download SkillSpector scan JSON
+        if: steps.skillspector-check.outputs.present == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skillspector-json
+          path: artifacts/reports-input/skillspector
 
       - name: Build the reports manifest and post the gate comment
         shell: bash

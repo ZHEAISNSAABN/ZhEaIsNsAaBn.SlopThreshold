@@ -3,7 +3,8 @@ import pathlib
 import tempfile
 import unittest
 
-from build_reports_site import build_manifest, collect_reports, write_outputs
+from build_reports_site import (_skillspector_report, build_manifest,
+                                collect_reports, write_outputs)
 
 
 def _report(slug, status, code=0, output="ok"):
@@ -81,12 +82,16 @@ class TestManifest(unittest.TestCase):
         def fake(cmd, cwd=None):
             return 0, "ok"
 
-        reports = collect_reports(runner=fake, sonar_token="")
+        with tempfile.TemporaryDirectory() as tmp:
+            reports = collect_reports(runner=fake, sonar_token="",
+                                      skillspector_dir=pathlib.Path(tmp))
         self.assertEqual([r["slug"] for r in reports],
                          ["unit-tests", "starters", "health", "drift",
-                          "metrics", "characters", "ci-config", "security"])
+                          "metrics", "characters", "ci-config", "security",
+                          "skillspector"])
         self.assertEqual(reports[3]["status"], "skip")
         self.assertEqual(reports[4]["status"], "skip")
+        self.assertEqual(reports[-1]["status"], "skip")
         self.assertTrue(all(r["status"] in ("pass", "skip") for r in reports))
 
     def test_collect_reports_stubbed_failure(self):
@@ -101,6 +106,70 @@ class TestManifest(unittest.TestCase):
         self.assertEqual(by_slug["drift"]["status"], "pass")
         m = self._manifest(reports)
         self.assertEqual(m["project"]["status"], "failed")
+
+
+def _scan_json(score=0, recommendation="SAFE", issues=0, complete=True):
+    return {"risk_assessment": {"score": score, "severity": "LOW",
+                                "recommendation": recommendation,
+                                "max_issue_severity": "NONE"},
+            "issues": [{"id": "SC2"}] * issues,
+            "analysis_completeness": {"is_complete": complete}}
+
+
+class TestSkillspectorReport(unittest.TestCase):
+    def _write(self, tmp, name, payload):
+        path = pathlib.Path(tmp) / f"{name}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_missing_results_skip_and_badge_not_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = _skillspector_report(pathlib.Path(tmp))
+        self.assertEqual(report["status"], "skip")
+        m = build_manifest([report], version="1.0.0", branch="Dev",
+                           commit="abc", rules_count=1, coverage_known=True)
+        badge = {b["slug"]: b for b in m["badges"]}["skillspector"]
+        self.assertEqual(badge["message"], "not run")
+        self.assertEqual(badge["status"], "skip")
+        self.assertEqual(m["project"]["status"], "passed")
+
+    def test_clean_editions_pass_with_safe_badge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write(tmp, "stack-code-review", _scan_json())
+            self._write(tmp, "stack-code-review-full", _scan_json())
+            (pathlib.Path(tmp) / "broken.json").write_text("nope", encoding="utf-8")
+            report = _skillspector_report(pathlib.Path(tmp))
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["summary"], "SAFE 0 (2 editions)")
+        self.assertIn("| stack-code-review | 0 | LOW | SAFE | 0 | yes |", report["md"])
+        m = build_manifest([report], version="1.0.0", branch="Dev",
+                           commit="abc", rules_count=1, coverage_known=True)
+        badge = {b["slug"]: b for b in m["badges"]}["skillspector"]
+        self.assertEqual(badge["message"], "SAFE 0")
+        self.assertEqual(badge["status"], "pass")
+        entry = m["reports"][0]
+        self.assertEqual(entry["mdFile"], "skillspector.md")
+        self.assertEqual(entry["summary"], "SAFE 0 (2 editions)")
+
+    def test_findings_fail_with_red_badge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write(tmp, "stack-code-review", _scan_json())
+            self._write(tmp, "stack-code-review-sonar",
+                        _scan_json(score=56, recommendation="DO_NOT_INSTALL", issues=2))
+            report = _skillspector_report(pathlib.Path(tmp))
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(report["code"], 1)
+        m = build_manifest([report], version="1.0.0", branch="Dev",
+                           commit="abc", rules_count=1, coverage_known=True)
+        self.assertEqual(m["project"]["status"], "failed")
+        badge = {b["slug"]: b for b in m["badges"]}["skillspector"]
+        self.assertEqual(badge["message"], "findings (56)")
+        self.assertEqual(badge["status"], "fail")
+
+    def test_incomplete_analysis_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write(tmp, "stack-code-review", _scan_json(complete=False))
+            report = _skillspector_report(pathlib.Path(tmp))
+        self.assertEqual(report["status"], "fail")
 
 
 if __name__ == "__main__":
