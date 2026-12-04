@@ -1,0 +1,114 @@
+name: Publish to PyPI
+
+# Trusted Publishing (OIDC): no API token stored anywhere. One-time setup on
+# pypi.org -> Publishing -> add a trusted publisher for this repo + workflow.
+# One publish job per project, each with its own environment: PyPI refuses two
+# pending publishers with the same owner/repo/workflow/environment, and a job's
+# OIDC token is scoped to a single project. Environments: pypi (slopthreshold),
+# pypi-zheaisnsaabn (meta-package). Each needs a matching PyPI publisher and a
+# GitHub environment of the same name (no secrets in either).
+on:
+  release:
+    types: [published]
+  push:
+    branches: [Dev, UAT]
+    paths:
+      - "pypi/**"
+      - "pypi-prefix/**"
+      - "tools/**"
+      - "packs/**"
+      - "docs/style-guide.md"
+      - "VERSION"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Compute version (Dev = .devN, UAT = rcN, release = stable)
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          base=$(cat VERSION)
+          case "$REF_NAME" in
+            Dev) echo "SLOPTHRESHOLD_VERSION=${base}.dev${RUN_NUMBER}" >> "$GITHUB_ENV" ;;
+            UAT) echo "SLOPTHRESHOLD_VERSION=${base}rc${RUN_NUMBER}" >> "$GITHUB_ENV" ;;
+            *)   echo "SLOPTHRESHOLD_VERSION=${base}" >> "$GITHUB_ENV" ;;
+          esac
+      - name: Assemble packages from repo files
+        run: |
+          python3 pypi/build_package.py
+          python3 pypi-prefix/build_package.py
+      - name: Build sdist and wheel (slopthreshold + zheaisnsaabn meta-package)
+        run: |
+          python -m pip install --require-hashes -r pypi/requirements-build.txt
+          python -m build pypi
+          python -m build pypi-prefix
+      - name: Attest build provenance (ST-CI-11)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            pypi/dist/*
+            pypi-prefix/dist/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: |
+            pypi/dist/
+            pypi-prefix/dist/
+
+  publish-slopthreshold:
+    needs: build
+    if: vars.PYPI_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: pypi
+      url: https://pypi.org/p/slopthreshold
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - name: Publish slopthreshold
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/pypi/dist/
+
+  publish-zheaisnsaabn:
+    needs: [build, publish-slopthreshold]
+    if: vars.PYPI_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: pypi-zheaisnsaabn
+      url: https://pypi.org/p/zheaisnsaabn
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - name: Publish zheaisnsaabn meta-package
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/pypi-prefix/dist/

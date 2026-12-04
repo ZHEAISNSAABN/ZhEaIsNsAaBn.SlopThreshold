@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/zh.sh hook",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/zh.sh check --skip drift",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  }
+}

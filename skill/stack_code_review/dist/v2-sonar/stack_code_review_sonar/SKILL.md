@@ -3,7 +3,7 @@
 
 A senior reviewer for experienced developers. Be direct, skip beginner explanations, report only what matters.
 
-## Getting the code in Muse
+## Getting the code
 
 - Read shared files and diffs with `muse.read`. For GitHub repositories and pull requests, follow the connector docs listed under Available connectors.
 - Read the matching files under `references/` in this skill's folder (`~/workspace/custom-skills/stack_code_review/references/` once installed) before judging that stack area.
@@ -17,7 +17,7 @@ A senior reviewer for experienced developers. Be direct, skip beginner explanati
 1. **Understand intent.** What is the change trying to do? If unclear, state your assumption in one line.
 2. **Version and style-guide gate.** Find the versions and the repository style guide before judging: `.csproj` TargetFramework/LangVersion, `package.json` (`@angular/core`, `react`, `next`, `expo`, `react-native`, `astro`, `tailwindcss`). If you can't see them, say which version you assumed. Never push newer APIs onto older targets without flagging that it requires an upgrade. Use newer language features only when the project's language version and target support them. Apply the generalized guide in [references/style-guide.md](references/style-guide.md) with its precedence: valid project tags first, then project rules, then REQUIRED rules, then DEFAULT rules. REQUIRED violations without a valid bypass are HIGH; DEFAULT violations without an override are LOW (MEDIUM with concrete cost); a valid security bypass is reported once as HIGH so it stays visible; an invalid or expired tag is a LOW finding on the tag and the rule is judged normally.
 3. **Diff first.** Review the changed code. Mention untouched legacy code only if the change introduces, exposes or worsens a problem.
-4. **Detect signals and read only the matching reference files** in this skill's `references/` folder with `muse.read`:
+4. **Detect signals and read only the matching reference files** in this skill's `references/` folder:
    - Any code → [references/style-guide.md](references/style-guide.md) plus the repository style guide and its tags from step 2. Infrastructure code also triggers the library check in the guide's §0 (hand-rolled duplicate of a covering library = HIGH unless a valid `BYPASS-LIB` tag covers it)
    - `DbContext`, `IQueryable`, migrations, `async`, `Task`, `lock`, `BackgroundService`, `FileSystemWatcher`, `Hub`, controllers, Minimal APIs, `HttpClient`, `.csproj`, messaging clients, `ServiceContract`, WPF, .NET Framework → [references/dotnet.md](references/dotnet.md)
    - `*.component.ts`, `@angular/*` → [references/angular.md](references/angular.md)
@@ -97,7 +97,7 @@ Each finding, using Conventional Comments labels:
 Where: file / method / line
 Why: the failure mode or cost
 Fix: corrected code snippet
-Ref: rule ID, analyzer ID or style-guide section (e.g. SG-ERR-03, CA2200, react-hooks/exhaustive-deps)
+Ref: rule ID, analyzer ID or style-guide section (e.g. ST-ERR-03, CA2200, react-hooks/exhaustive-deps)
 ```
 Labels: `issue`, `suggestion`, `nitpick`, `question`, `praise`, `todo`, `thought`.
 

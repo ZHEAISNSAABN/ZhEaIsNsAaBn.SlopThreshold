@@ -19,7 +19,7 @@
 - **N+1** (queries in loops, lazy loading in loops) → `Include`, projection or batch query.
 - `AsNoTracking()` for read-only queries; **project** with `Select` instead of loading full entities.
 - `AsSplitQuery()` when several collection `Include`s cause cartesian explosion.
-- **Unbounded queries:** require pagination (`Skip`/`Take` with stable `OrderBy`, or keyset).
+- **Queries without bounds:** require pagination (`Skip`/`Take` with stable `OrderBy`, or keyset).
 - Client evaluation / `.ToList()` before filtering → move filtering to the database.
 - `FromSqlRaw` with string interpolation → `FromSql` / `FromSqlInterpolated` or parameters. Dapper: always parameters.
 - `DbContext` is not thread-safe: never shared across threads or held in singletons; one per scope/unit of work.
@@ -74,3 +74,33 @@
 - WCF: secure bindings, message size limits, close/abort proxies correctly, no `using` on client proxies without handling faults.
 - WPF: UI updates on the Dispatcher; no blocking the UI thread; `ObservableCollection` changed only on the UI thread.
 - `web.config`: debug off, custom errors on, no secrets in plain text.
+
+## Responsibility and size (ST-PAT-09 to ST-PAT-13)
+
+Analyzers enforce the numeric caps (method 50 lines, cognitive 15,
+cyclomatic 10, parameters 7, nesting 3, file 1000) — never re-report those.
+The reviewer's job is the responsibility the numbers cannot see:
+
+- **Mixed levels:** a method that orchestrates (calls steps in sequence) and
+  also does step work inline (parsing, calculating, formatting) breaks
+  ST-PAT-09 even at 20 lines. Finding: name the two jobs, propose the split.
+- **"And" methods:** if the honest summary needs "and" — loads *and*
+  validates *and* sends — each clause is a separate method.
+- **Mixed-concern classes:** persistence plus formatting, transport plus
+  domain rules, validation plus orchestration in one class breaks
+  ST-PAT-10 regardless of line count. `*Manager`/`*Helper`/`*Util` names
+  that exist to cover mixed concerns are evidence, not naming style.
+- **Class cap:** no analyzer counts class lines; a class approaching 500
+  lines, or one whose members cluster into two unrelated groups, is a
+  finding with the proposed split named.
+- **Extraction quality:** splitting a 200-line method into five 40-line
+  methods that share mutable locals through fields is not a fix — the
+  pieces must be independently nameable and testable.
+
+## Human characters (ST-FMT-13/14/15)
+
+The `zh chars` checker owns the deterministic part (non-ASCII, invisible and
+bidi characters) - never re-report its findings. The reviewer's judgment
+calls: homoglyph identifiers that pass ASCII checks in another script's
+lookalike form, emoji or decorative symbols in comments, and non-ASCII
+literals that claim an ST-FMT-15 override the diff does not actually need.

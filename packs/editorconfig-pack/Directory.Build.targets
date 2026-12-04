@@ -1,8 +1,8 @@
 <Project>
 
-  <!-- Test-project relaxations (SG-TEST-10): no Async-suffix or XML-doc
+  <!-- Test-project relaxations (ST-TEST-10): no Async-suffix or XML-doc
        requirements in tests, no ConfigureAwait rule. CA1861 and IDE0028
-       stay on in tests — they are mined Sonar repeats there.
+       stay on in tests - they are mined Sonar repeats there.
        IsTestProject is set by Microsoft.NET.Test.Sdk; test projects that
        do not reference it set <IsTestProject>true</IsTestProject> in
        their csproj. The tests/.editorconfig carries the same relaxations

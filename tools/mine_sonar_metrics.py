@@ -5,9 +5,9 @@ Mines the house projects on sonar.hassanragai.dev via
 ``/api/issues/search?facets=rules`` (open and resolved separately), aggregates
 counts per rule, and writes:
 
-  * ``snapshots/YYYY-MM-DD.json`` — dated machine-readable snapshot
+  * ``snapshots/YYYY-MM-DD.json`` - dated machine-readable snapshot
     (per-project + totals per rule, open/resolved split).
-  * ``reports/YYYY-MM-DD.md`` — dated human report: top repeated rules,
+  * ``reports/YYYY-MM-DD.md`` - dated human report: top repeated rules,
     trend vs the previous snapshot (deltas, new rules, rules gone quiet),
     and severity-tuning suggestions cross-referenced against
     ``editorconfig-pack/.editorconfig``.
@@ -28,10 +28,16 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import os
 import sys
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from safe_paths import read_text_under, resolve_under  # noqa: E402
+from http_util import open_https  # noqa: E402
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 BASE_URL = "https://sonar.hassanragai.dev"
@@ -47,6 +53,7 @@ PROJECTS: Dict[str, str] = {
     "Libraries.V1": "ZHEAISNSAABN_ZhEaIsNsAaBn.Libraries.V1_0acb29d0-de5a-4470-8561-ba6218da007b",
     "MarketPulse": "ZHEAISNSAABN_ZhEaIsNsAaBn.MarketPulse_294a1803-0b28-4363-bd29-bb25f32f9158",
     "Sql": "ZHEAISNSAABN_ZhEaIsNsAaBn.Sql_706d02f9-2a15-4408-a166-5278b47aaaf7",
+    "SlopThreshold": "ZHEAISNSAABN_ZhEaIsNsAaBn.SlopThreshold_760b21a8-586b-4ab6-ad71-ef03efbb0272",
 }
 
 # Original mining baseline (2026-12-02, open + resolved across the four
@@ -80,6 +87,8 @@ ADD_MIN_DELTA = 2        # rising by at least this since previous snapshot -> ad
 ADD_NEW_MIN_TOTAL = 2    # brand-new rule with at least this many hits -> add candidate
 
 DOTNET_RULE_REPOS = {"csharpsquid", "external_roslyn"}
+
+NONE_BULLET = "- None."
 
 
 # --------------------------------------------------------------------------
@@ -201,25 +210,36 @@ def aggregate_counts(
     return totals
 
 
-def build_snapshot(
-    date: str,
-    per_project: Dict[str, Dict[str, Dict[str, int]]],
-    project_keys: Dict[str, str],
-    rule_metadata: Dict[str, Dict[str, str]],
-    editorconfig_severities: Dict[str, str],
-    editorconfig_path: str = "",
-    server: Optional[Dict[str, str]] = None,
-    mining_meta: Optional[Dict[str, Any]] = None,
-    generated_at: Optional[str] = None,
-) -> Dict[str, Any]:
+@dataclass
+class SnapshotData:
+    """Mined inputs for one snapshot (counts, keys, rule metadata)."""
+
+    per_project: Dict[str, Dict[str, Dict[str, int]]]
+    project_keys: Dict[str, str]
+    rule_metadata: Dict[str, Dict[str, str]]
+    editorconfig_severities: Dict[str, str]
+
+
+@dataclass
+class SnapshotMeta:
+    """Provenance recorded beside the mined counts in a snapshot."""
+
+    editorconfig_path: str = ""
+    server: Optional[Dict[str, str]] = None
+    mining_meta: Optional[Dict[str, Any]] = None
+    generated_at: Optional[str] = None
+
+
+def build_snapshot(date: str, data: SnapshotData, meta: Optional[SnapshotMeta] = None) -> Dict[str, Any]:
     """Assemble the dated snapshot document (see README for the schema)."""
-    per_rule = aggregate_counts(per_project)
+    meta = meta or SnapshotMeta()
+    per_rule = aggregate_counts(data.per_project)
     projects_doc: Dict[str, Any] = {}
-    for project, split in per_project.items():
+    for project, split in data.per_project.items():
         open_counts = dict(sorted(split.get("open", {}).items()))
         resolved_counts = dict(sorted(split.get("resolved", {}).items()))
         projects_doc[project] = {
-            "key": project_keys.get(project, ""),
+            "key": data.project_keys.get(project, ""),
             "open": open_counts,
             "resolved": resolved_counts,
             "totals": {
@@ -238,9 +258,9 @@ def build_snapshot(
             rule: {
                 "short_id": short_rule_id(rule),
                 "repo": rule_repo(rule),
-                "name": rule_metadata.get(rule, {}).get("name", short_rule_id(rule)),
-                "sonar_severity": rule_metadata.get(rule, {}).get("severity", ""),
-                "sonar_type": rule_metadata.get(rule, {}).get("type", ""),
+                "name": data.rule_metadata.get(rule, {}).get("name", short_rule_id(rule)),
+                "sonar_severity": data.rule_metadata.get(rule, {}).get("severity", ""),
+                "sonar_type": data.rule_metadata.get(rule, {}).get("type", ""),
                 "open": entry["open"],
                 "resolved": entry["resolved"],
                 "total": entry["total"],
@@ -252,17 +272,17 @@ def build_snapshot(
     return {
         "schema_version": 1,
         "date": date,
-        "generated_at_utc": generated_at
+        "generated_at_utc": meta.generated_at
         or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "server": server or {"base_url": BASE_URL, "version": "", "status": ""},
+        "server": meta.server or {"base_url": BASE_URL, "version": "", "status": ""},
         "projects": projects_doc,
         "totals": totals_doc,
         "editorconfig": {
-            "path": editorconfig_path,
-            "severities": dict(sorted(editorconfig_severities.items())),
+            "path": meta.editorconfig_path,
+            "severities": dict(sorted(data.editorconfig_severities.items())),
         },
         "baseline_reference": {"date": BASELINE_DATE, "counts_by_short_id": BASELINE_COUNTS},
-        "mining": mining_meta or {},
+        "mining": meta.mining_meta or {},
     }
 
 
@@ -342,31 +362,9 @@ def _suggested_severity(entry: Dict[str, Any]) -> str:
     return "warning" if entry.get("total", 0) >= 5 else "suggestion"
 
 
-def make_suggestions(
-    snapshot: Dict[str, Any],
-    trend: Dict[str, Any],
-    editorconfig_severities: Dict[str, str],
-) -> Dict[str, List[Dict[str, Any]]]:
-    """Severity-tuning suggestions. All output is advisory (suggestion only).
-
-    * relax_candidates — rules the pack already governs at error/warning
-      with zero new hits and no open issues remaining: with a previous
-      snapshot that means total and open deltas <= 0 and open == 0 now; on
-      the first snapshot it means the rule never fired at all in the mined
-      set (weak signal, labelled provisional).
-    * add_candidates — repeated rules the pack does not govern yet:
-      total >= ADD_MIN_TOTAL, or rising by >= ADD_MIN_DELTA, or brand new
-      with >= ADD_NEW_MIN_TOTAL hits. Non-.NET rules (docker, GitHub
-      Actions, ...) get a handling note instead of an editorconfig severity.
-    * still_firing — rules governed locally at *error* that still have
-      open Sonar issues: "pack not adopted or profile drift — investigate".
-    """
-    per_rule = _per_rule(snapshot)
-    deltas = trend.get("deltas", {})
-    has_previous = trend.get("previous_date") is not None
-    new_rules = set(trend.get("new_rules", []))
-
-    # Index current counts by short id too (a short id can span repos).
+def _index_by_short(
+    per_rule: Dict[str, Dict[str, Any]]
+) -> Dict[str, Dict[str, int]]:
     by_short: Dict[str, Dict[str, int]] = defaultdict(
         lambda: {"open": 0, "resolved": 0, "total": 0}
     )
@@ -375,52 +373,180 @@ def make_suggestions(
         bucket["open"] += entry["open"]
         bucket["resolved"] += entry["resolved"]
         bucket["total"] += entry["total"]
+    return by_short
 
+
+def _short_deltas(
+    deltas: Dict[str, Dict[str, int]], short: str
+) -> Tuple[int, int]:
+    total_delta = sum(
+        d["total_delta"] for r, d in deltas.items() if short_rule_id(r) == short
+    )
+    open_delta = sum(
+        d["open_delta"] for r, d in deltas.items() if short_rule_id(r) == short
+    )
+    return total_delta, open_delta
+
+
+def _relax_candidate_with_previous(
+    short: str,
+    severity: str,
+    counts: Dict[str, int],
+    deltas: Dict[str, Dict[str, int]],
+    previous_date: Any,
+) -> Optional[Dict[str, Any]]:
+    total_delta, open_delta = _short_deltas(deltas, short)
+    if total_delta > 0 or open_delta > 0 or counts["open"] != 0:
+        return None
+    return {
+        "rule": short,
+        "severity": severity,
+        "open": counts["open"],
+        "total": counts["total"],
+        "total_delta": total_delta,
+        "reason": (
+            f"zero new hits since {previous_date} and no open "
+            f"issues remain (total delta {total_delta:+d}, open delta "
+            f"{open_delta:+d}); candidate to relax one step - suggestion only"
+        ),
+    }
+
+
+def _relax_candidate_first(
+    short: str, severity: str, counts: Dict[str, int]
+) -> Optional[Dict[str, Any]]:
+    if counts["total"] != 0:
+        return None
+    return {
+        "rule": short,
+        "severity": severity,
+        "open": 0,
+        "total": 0,
+        "total_delta": None,
+        "reason": (
+            "never fired in the mined set; provisional relax "
+            "candidate (no previous snapshot yet - weak signal)"
+        ),
+    }
+
+
+def _relax_candidates(
+    editorconfig_severities: Dict[str, str],
+    by_short: Dict[str, Dict[str, int]],
+    deltas: Dict[str, Dict[str, int]],
+    has_previous: bool,
+    previous_date: Any,
+) -> List[Dict[str, Any]]:
     relax: List[Dict[str, Any]] = []
     for short, severity in sorted(editorconfig_severities.items()):
         if severity not in ("error", "warning"):
-            continue  # already at/below the softest useful level
+            continue
         counts = by_short.get(short, {"open": 0, "resolved": 0, "total": 0})
         if has_previous:
-            total_delta = sum(
-                d["total_delta"]
-                for r, d in deltas.items()
-                if short_rule_id(r) == short
+            candidate = _relax_candidate_with_previous(
+                short, severity, counts, deltas, previous_date
             )
-            open_delta = sum(
-                d["open_delta"] for r, d in deltas.items() if short_rule_id(r) == short
-            )
-            if total_delta <= 0 and open_delta <= 0 and counts["open"] == 0:
-                relax.append(
-                    {
-                        "rule": short,
-                        "severity": severity,
-                        "open": counts["open"],
-                        "total": counts["total"],
-                        "total_delta": total_delta,
-                        "reason": (
-                            f"zero new hits since {trend['previous_date']} and no open "
-                            f"issues remain (total delta {total_delta:+d}, open delta "
-                            f"{open_delta:+d}); candidate to relax one step — suggestion only"
-                        ),
-                    }
-                )
         else:
-            if counts["total"] == 0:
-                relax.append(
-                    {
-                        "rule": short,
-                        "severity": severity,
-                        "open": 0,
-                        "total": 0,
-                        "total_delta": None,
-                        "reason": (
-                            "never fired in the mined set; provisional relax "
-                            "candidate (no previous snapshot yet — weak signal)"
-                        ),
-                    }
-                )
+            candidate = _relax_candidate_first(short, severity, counts)
+        if candidate is not None:
+            relax.append(candidate)
+    return relax
 
+
+def _qualifies_for_add(
+    rule: str,
+    entry: Dict[str, Any],
+    delta: Optional[int],
+    new_rules: Any,
+) -> bool:
+    return (
+        entry["total"] >= ADD_MIN_TOTAL
+        or (delta is not None and delta >= ADD_MIN_DELTA)
+        or (rule in new_rules and entry["total"] >= ADD_NEW_MIN_TOTAL)
+    )
+
+
+def _add_candidate(
+    rule: str,
+    entry: Dict[str, Any],
+    delta: Optional[int],
+    new_rules: Any,
+) -> Dict[str, Any]:
+    short = short_rule_id(rule)
+    if is_dotnet_rule(rule):
+        suggested = _suggested_severity(entry)
+        handling = (
+            f"add `dotnet_diagnostic.{short}.severity = {suggested}` "
+            "to editorconfig-pack"
+        )
+    else:
+        handling = (
+            "not a .editorconfig diagnostic - handle via the "
+            "Dockerfile/CI snippets in editorconfig-pack/README.md"
+        )
+        suggested = ""
+    return {
+        "rule": rule,
+        "short_id": short,
+        "name": entry.get("name", short),
+        "open": entry["open"],
+        "total": entry["total"],
+        "total_delta": delta,
+        "is_new": rule in new_rules,
+        "suggested_severity": suggested,
+        "handling": handling,
+    }
+
+
+def _still_firing_reason(
+    has_previous: bool, delta: Optional[int], previous_date: Any
+) -> str:
+    if has_previous and delta is not None and delta > 0:
+        return (
+            f"{delta:+d} new hits since {previous_date} despite "
+            "local error severity - pack not adopted or profile drift - investigate"
+        )
+    if has_previous:
+        return (
+            "open backlog remains but no new hits since "
+            f"{previous_date} - may be pre-pack legacy; "
+            "pack not adopted or profile drift - investigate"
+        )
+    return (
+        "open issues exist despite local error severity - may be "
+        "pre-pack legacy; pack not adopted or profile drift - investigate"
+    )
+
+
+def _still_firing_candidate(
+    rule: str,
+    entry: Dict[str, Any],
+    severity: str,
+    delta: Optional[int],
+    has_previous: bool,
+    previous_date: Any,
+) -> Dict[str, Any]:
+    short = short_rule_id(rule)
+    return {
+        "rule": rule,
+        "short_id": short,
+        "name": entry.get("name", short),
+        "severity": severity,
+        "open": entry["open"],
+        "total": entry["total"],
+        "total_delta": delta,
+        "reason": _still_firing_reason(has_previous, delta, previous_date),
+    }
+
+
+def _add_and_still_firing(
+    per_rule: Dict[str, Dict[str, Any]],
+    editorconfig_severities: Dict[str, str],
+    deltas: Dict[str, Dict[str, int]],
+    new_rules: Any,
+    has_previous: bool,
+    previous_date: Any,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     add: List[Dict[str, Any]] = []
     still_firing: List[Dict[str, Any]] = []
     for rule, entry in sorted(
@@ -430,69 +556,58 @@ def make_suggestions(
         severity = editorconfig_severities.get(short)
         delta = deltas.get(rule, {}).get("total_delta")
         if severity is None:
-            qualifies = (
-                entry["total"] >= ADD_MIN_TOTAL
-                or (delta is not None and delta >= ADD_MIN_DELTA)
-                or (rule in new_rules and entry["total"] >= ADD_NEW_MIN_TOTAL)
-            )
-            if qualifies:
-                if is_dotnet_rule(rule):
-                    handling = f"add `dotnet_diagnostic.{short}.severity = {_suggested_severity(entry)}` to editorconfig-pack"
-                    suggested = _suggested_severity(entry)
-                else:
-                    handling = (
-                        "not a .editorconfig diagnostic — handle via the "
-                        "Dockerfile/CI snippets in editorconfig-pack/README.md"
-                    )
-                    suggested = ""
-                add.append(
-                    {
-                        "rule": rule,
-                        "short_id": short,
-                        "name": entry.get("name", short),
-                        "open": entry["open"],
-                        "total": entry["total"],
-                        "total_delta": delta,
-                        "is_new": rule in new_rules,
-                        "suggested_severity": suggested,
-                        "handling": handling,
-                    }
-                )
+            if _qualifies_for_add(rule, entry, delta, new_rules):
+                add.append(_add_candidate(rule, entry, delta, new_rules))
         elif severity == "error" and entry["open"] > 0:
-            if has_previous and delta is not None and delta > 0:
-                reason = (
-                    f"{delta:+d} new hits since {trend['previous_date']} despite "
-                    "local error severity — pack not adopted or profile drift — investigate"
-                )
-            elif has_previous:
-                reason = (
-                    "open backlog remains but no new hits since "
-                    f"{trend['previous_date']} — may be pre-pack legacy; "
-                    "pack not adopted or profile drift — investigate"
-                )
-            else:
-                reason = (
-                    "open issues exist despite local error severity — may be "
-                    "pre-pack legacy; pack not adopted or profile drift — investigate"
-                )
             still_firing.append(
-                {
-                    "rule": rule,
-                    "short_id": short,
-                    "name": entry.get("name", short),
-                    "severity": severity,
-                    "open": entry["open"],
-                    "total": entry["total"],
-                    "total_delta": delta,
-                    "reason": reason,
-                }
+                _still_firing_candidate(
+                    rule, entry, severity, delta, has_previous, previous_date
+                )
             )
+    return add, still_firing
+
+
+def make_suggestions(
+    snapshot: Dict[str, Any],
+    trend: Dict[str, Any],
+    editorconfig_severities: Dict[str, str],
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Severity-tuning suggestions. All output is advisory (suggestion only).
+
+    * relax_candidates - rules the pack already governs at error/warning
+      with zero new hits and no open issues remaining: with a previous
+      snapshot that means total and open deltas <= 0 and open == 0 now; on
+      the first snapshot it means the rule never fired at all in the mined
+      set (weak signal, labelled provisional).
+    * add_candidates - repeated rules the pack does not govern yet:
+      total >= ADD_MIN_TOTAL, or rising by >= ADD_MIN_DELTA, or brand new
+      with >= ADD_NEW_MIN_TOTAL hits. Non-.NET rules (docker, GitHub
+      Actions, ...) get a handling note instead of an editorconfig severity.
+    * still_firing - rules governed locally at *error* that still have
+      open Sonar issues: "pack not adopted or profile drift - investigate".
+    """
+    per_rule = _per_rule(snapshot)
+    deltas = trend.get("deltas", {})
+    has_previous = trend.get("previous_date") is not None
+    new_rules = set(trend.get("new_rules", []))
+    previous_date = trend.get("previous_date")
+    by_short = _index_by_short(per_rule)
+    relax = _relax_candidates(
+        editorconfig_severities, by_short, deltas, has_previous, previous_date
+    )
+    add, still_firing = _add_and_still_firing(
+        per_rule,
+        editorconfig_severities,
+        deltas,
+        new_rules,
+        has_previous,
+        previous_date,
+    )
     return {
         "relax_candidates": relax,
         "add_candidates": add,
         "still_firing": still_firing,
     }
-
 
 # --------------------------------------------------------------------------
 # Report rendering
@@ -503,36 +618,29 @@ def _md(text: Any) -> str:
 
 
 def _fmt_delta(value: Optional[int]) -> str:
-    return "—" if value is None else f"{value:+d}"
+    return "-" if value is None else f"{value:+d}"
 
 
-def render_report(
-    snapshot: Dict[str, Any],
-    trend: Dict[str, Any],
-    suggestions: Dict[str, List[Dict[str, Any]]],
-    top_n: int = 25,
-) -> str:
-    per_rule = _per_rule(snapshot)
-    severities = snapshot.get("editorconfig", {}).get("severities", {})
-    deltas = trend.get("deltas", {})
-    has_previous = trend.get("previous_date") is not None
-    totals = snapshot["totals"]
-    lines: List[str] = []
-
-    lines.append(f"# SonarQube metrics — {snapshot['date']}")
-    lines.append("")
+def _report_header_lines(snapshot: Dict[str, Any]) -> List[str]:
     server = snapshot.get("server", {})
-    lines.append(
-        f"Generated {snapshot.get('generated_at_utc', '')} · server "
+    generated = (
+        f"Generated {snapshot.get('generated_at_utc', '')} - server "
         f"{server.get('base_url', BASE_URL)} (version {server.get('version') or 'unknown'}, "
-        f"status {server.get('status') or 'unknown'}) · method: "
+        f"status {server.get('status') or 'unknown'}) - method: "
         "`/api/issues/search?facets=rules`, open and resolved mined separately."
     )
-    lines.append("")
-    lines.append("## Headline numbers")
-    lines.append("")
-    lines.append("| Project | Open | Resolved | Total | Distinct rules |")
-    lines.append("|---|---:|---:|---:|---:|")
+    return [f"# SonarQube metrics - {snapshot['date']}", "", generated, ""]
+
+
+def _headline_lines(
+    snapshot: Dict[str, Any], totals: Dict[str, Any]
+) -> List[str]:
+    lines: List[str] = [
+        "## Headline numbers",
+        "",
+        "| Project | Open | Resolved | Total | Distinct rules |",
+        "|---|---:|---:|---:|---:|",
+    ]
     for project, doc in snapshot["projects"].items():
         t = doc["totals"]
         lines.append(
@@ -543,16 +651,25 @@ def render_report(
         f"**{totals['total']}** | **{totals['distinct_rules']}** |"
     )
     lines.append("")
+    return lines
 
-    lines.append(f"## Top repeated rules (top {top_n} by total)")
-    lines.append("")
-    lines.append(
-        "| # | Rule | Name | Open | Resolved | Total | Δ total vs prev | editorconfig-pack | Projects |"
-    )
-    lines.append("|---:|---|---|---:|---:|---:|---:|---|---|")
+
+def _top_rules_lines(
+    per_rule: Dict[str, Dict[str, Any]],
+    severities: Dict[str, str],
+    deltas: Dict[str, Dict[str, int]],
+    has_previous: bool,
+    top_n: int,
+) -> List[str]:
+    lines: List[str] = [
+        f"## Top repeated rules (top {top_n} by total)",
+        "",
+        "| # | Rule | Name | Open | Resolved | Total | \u0394 total vs prev | editorconfig-pack | Projects |",
+        "|---:|---|---|---:|---:|---:|---:|---|---|",
+    ]
     ranked = sorted(per_rule.items(), key=lambda kv: (-kv[1]["total"], kv[0]))
     for idx, (rule, entry) in enumerate(ranked[:top_n], start=1):
-        severity = severities.get(short_rule_id(rule), "—")
+        severity = severities.get(short_rule_id(rule), "-")
         projects = ", ".join(
             f"{name} ({p['open']}+{p['resolved']})"
             for name, p in sorted(entry["projects"].items())
@@ -563,129 +680,188 @@ def render_report(
             f"{entry['resolved']} | {entry['total']} | {_fmt_delta(delta)} | {severity} | {_md(projects)} |"
         )
     lines.append("")
+    return lines
 
-    lines.append("## Trend vs previous snapshot")
+
+def _trend_changed_lines(deltas: Dict[str, Dict[str, int]]) -> List[str]:
+    changed = [
+        (rule, deltas[rule])
+        for rule in sorted(deltas, key=lambda r: (-abs(deltas[r]["total_delta"]), r))
+        if deltas[rule]["total_delta"] != 0 or deltas[rule]["open_delta"] != 0
+    ]
+    if not changed:
+        return ["No rule changed since the previous snapshot.", ""]
+    lines: List[str] = [
+        "| Rule | \u0394 open | \u0394 resolved | \u0394 total | Open now | Total now |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for rule, d in changed:
+        lines.append(
+            f"| {_md(rule)} | {_fmt_delta(d['open_delta'])} | {_fmt_delta(d['resolved_delta'])} | "
+            f"{_fmt_delta(d['total_delta'])} | {d['current_open']} | {d['current_total']} |"
+        )
     lines.append("")
+    return lines
+
+
+def _trend_new_rules_lines(
+    trend: Dict[str, Any], per_rule: Dict[str, Dict[str, Any]]
+) -> List[str]:
+    lines: List[str] = ["### New rules appearing", ""]
+    if trend["new_rules"]:
+        for rule in trend["new_rules"]:
+            e = per_rule[rule]
+            lines.append(
+                f"- `{rule}` - {_md(e.get('name', ''))}: {e['total']} hits "
+                f"({e['open']} open, {e['resolved']} resolved)"
+            )
+    else:
+        lines.append(NONE_BULLET)
+    lines.append("")
+    return lines
+
+
+def _trend_gone_quiet_lines(
+    trend: Dict[str, Any], deltas: Dict[str, Dict[str, int]]
+) -> List[str]:
+    lines: List[str] = ["### Rules gone quiet", ""]
+    if trend["gone_quiet"]:
+        for rule in trend["gone_quiet"]:
+            d = deltas[rule]
+            lines.append(
+                f"- `{rule}` - open {d['previous_open']} -> 0 "
+                f"(total {d['previous_total']} -> {d['current_total']})"
+            )
+    else:
+        lines.append(NONE_BULLET)
+    lines.append("")
+    return lines
+
+
+def _trend_disappeared_lines(
+    trend: Dict[str, Any], deltas: Dict[str, Dict[str, int]]
+) -> List[str]:
+    if not trend["disappeared"]:
+        return []
+    lines: List[str] = ["### Rules no longer present at all", ""]
+    for rule in trend["disappeared"]:
+        lines.append(f"- `{rule}` (was {deltas[rule]['previous_total']} total)")
+    lines.append("")
+    return lines
+
+
+def _trend_lines(
+    trend: Dict[str, Any],
+    per_rule: Dict[str, Dict[str, Any]],
+    deltas: Dict[str, Dict[str, int]],
+    has_previous: bool,
+) -> List[str]:
+    lines: List[str] = ["## Trend vs previous snapshot", ""]
     if not has_previous:
         lines.append(
-            "No previous snapshot exists yet — this run is the baseline for "
+            "No previous snapshot exists yet - this run is the baseline for "
             "future trend comparisons. Deltas, new-rule and gone-quiet "
             "sections start with the next run."
         )
         lines.append("")
-    else:
-        lines.append(f"Previous snapshot: **{trend['previous_date']}**.")
-        lines.append("")
-        changed = [
-            (rule, deltas[rule])
-            for rule in sorted(deltas, key=lambda r: (-abs(deltas[r]["total_delta"]), r))
-            if deltas[rule]["total_delta"] != 0 or deltas[rule]["open_delta"] != 0
-        ]
-        if changed:
-            lines.append("| Rule | Δ open | Δ resolved | Δ total | Open now | Total now |")
-            lines.append("|---|---:|---:|---:|---:|---:|")
-            for rule, d in changed:
-                lines.append(
-                    f"| {_md(rule)} | {_fmt_delta(d['open_delta'])} | {_fmt_delta(d['resolved_delta'])} | "
-                    f"{_fmt_delta(d['total_delta'])} | {d['current_open']} | {d['current_total']} |"
-                )
-            lines.append("")
-        else:
-            lines.append("No rule changed since the previous snapshot.")
-            lines.append("")
-        lines.append("### New rules appearing")
-        lines.append("")
-        if trend["new_rules"]:
-            for rule in trend["new_rules"]:
-                e = per_rule[rule]
-                lines.append(
-                    f"- `{rule}` — {_md(e.get('name', ''))}: {e['total']} hits "
-                    f"({e['open']} open, {e['resolved']} resolved)"
-                )
-        else:
-            lines.append("- None.")
-        lines.append("")
-        lines.append("### Rules gone quiet")
-        lines.append("")
-        if trend["gone_quiet"]:
-            for rule in trend["gone_quiet"]:
-                d = deltas[rule]
-                lines.append(
-                    f"- `{rule}` — open {d['previous_open']} → 0 "
-                    f"(total {d['previous_total']} → {d['current_total']})"
-                )
-        else:
-            lines.append("- None.")
-        lines.append("")
-        if trend["disappeared"]:
-            lines.append("### Rules no longer present at all")
-            lines.append("")
-            for rule in trend["disappeared"]:
-                lines.append(f"- `{rule}` (was {deltas[rule]['previous_total']} total)")
-            lines.append("")
-
-    lines.append("## Severity-tuning suggestions")
+        return lines
+    lines.append(f"Previous snapshot: **{trend['previous_date']}**.")
     lines.append("")
+    lines.extend(_trend_changed_lines(deltas))
+    lines.extend(_trend_new_rules_lines(trend, per_rule))
+    lines.extend(_trend_gone_quiet_lines(trend, deltas))
+    lines.extend(_trend_disappeared_lines(trend, deltas))
+    return lines
+
+
+def _relax_table_lines(items: List[Dict[str, Any]]) -> List[str]:
+    if not items:
+        return [NONE_BULLET, ""]
+    lines: List[str] = [
+        "| Rule | Current severity | Open | Total | \u0394 total | Why |",
+        "|---|---|---:|---:|---:|---|",
+    ]
+    for item in items:
+        lines.append(
+            f"| {item['rule']} | {item['severity']} | {item['open']} | {item['total']} | "
+            f"{_fmt_delta(item['total_delta'])} | {_md(item['reason'])} |"
+        )
+    lines.append("")
+    return lines
+
+
+def _add_table_lines(items: List[Dict[str, Any]]) -> List[str]:
+    if not items:
+        return [NONE_BULLET, ""]
+    lines: List[str] = [
+        "| Rule | Name | Open | Total | \u0394 total | Suggested severity | Handling |",
+        "|---|---|---:|---:|---:|---|---|",
+    ]
+    for item in items:
+        lines.append(
+            f"| {_md(item['rule'])} | {_md(item['name'])} | {item['open']} | {item['total']} | "
+            f"{_fmt_delta(item['total_delta'])} | {item['suggested_severity'] or '-'} | {_md(item['handling'])} |"
+        )
+    lines.append("")
+    return lines
+
+
+def _still_firing_table_lines(items: List[Dict[str, Any]]) -> List[str]:
+    if not items:
+        return ["- None. No error-severity rule has open issues.", ""]
+    lines: List[str] = [
+        "| Rule | Name | Open | Total | \u0394 total | Assessment |",
+        "|---|---|---:|---:|---:|---|",
+    ]
+    for item in items:
+        lines.append(
+            f"| {_md(item['rule'])} | {_md(item['name'])} | {item['open']} | {item['total']} | "
+            f"{_fmt_delta(item['total_delta'])} | {_md(item['reason'])} |"
+        )
+    lines.append("")
+    return lines
+
+
+def _suggestions_lines(
+    suggestions: Dict[str, List[Dict[str, Any]]]
+) -> List[str]:
+    lines: List[str] = [
+        "## Severity-tuning suggestions",
+        "",
+        "Advisory only - nothing here changes severities automatically. "
+        "Cross-reference: `editorconfig-pack/.editorconfig`.",
+        "",
+        "### Candidates to relax (zero new hits)",
+        "",
+    ]
+    lines.extend(_relax_table_lines(suggestions["relax_candidates"]))
     lines.append(
-        "Advisory only — nothing here changes severities automatically. "
-        "Cross-reference: `editorconfig-pack/.editorconfig`."
+        "### Candidates to add to editorconfig-pack (new/rising repeats not governed yet)"
     )
     lines.append("")
-    lines.append("### Candidates to relax (zero new hits)")
-    lines.append("")
-    if suggestions["relax_candidates"]:
-        lines.append("| Rule | Current severity | Open | Total | Δ total | Why |")
-        lines.append("|---|---|---:|---:|---:|---|")
-        for item in suggestions["relax_candidates"]:
-            lines.append(
-                f"| {item['rule']} | {item['severity']} | {item['open']} | {item['total']} | "
-                f"{_fmt_delta(item['total_delta'])} | {_md(item['reason'])} |"
-            )
-    else:
-        lines.append("- None.")
-    lines.append("")
-    lines.append("### Candidates to add to editorconfig-pack (new/rising repeats not governed yet)")
-    lines.append("")
-    if suggestions["add_candidates"]:
-        lines.append("| Rule | Name | Open | Total | Δ total | Suggested severity | Handling |")
-        lines.append("|---|---|---:|---:|---:|---|---|")
-        for item in suggestions["add_candidates"]:
-            lines.append(
-                f"| {_md(item['rule'])} | {_md(item['name'])} | {item['open']} | {item['total']} | "
-                f"{_fmt_delta(item['total_delta'])} | {item['suggested_severity'] or '—'} | {_md(item['handling'])} |"
-            )
-    else:
-        lines.append("- None.")
-    lines.append("")
+    lines.extend(_add_table_lines(suggestions["add_candidates"]))
     lines.append("### Still firing despite local error severity")
     lines.append("")
-    if suggestions["still_firing"]:
-        lines.append("| Rule | Name | Open | Total | Δ total | Assessment |")
-        lines.append("|---|---|---:|---:|---:|---|")
-        for item in suggestions["still_firing"]:
-            lines.append(
-                f"| {_md(item['rule'])} | {_md(item['name'])} | {item['open']} | {item['total']} | "
-                f"{_fmt_delta(item['total_delta'])} | {_md(item['reason'])} |"
-            )
-    else:
-        lines.append("- None. No error-severity rule has open issues.")
-    lines.append("")
+    lines.extend(_still_firing_table_lines(suggestions["still_firing"]))
+    return lines
 
-    lines.append(f"## Vs original mining baseline ({BASELINE_DATE})")
-    lines.append("")
-    lines.append(
+
+def _baseline_lines(per_rule: Dict[str, Dict[str, Any]]) -> List[str]:
+    lines: List[str] = [
+        f"## Vs original mining baseline ({BASELINE_DATE})",
+        "",
         "Reference only: the original 2026-12-02 mining (open + resolved, "
         "editorconfig-pack/README.md) vs this snapshot, by short rule id. "
         "Differences can reflect fixes, re-analyses, or SonarQube purging "
-        "closed issues — read alongside the trend section, not instead of it."
-    )
-    lines.append("")
+        "closed issues - read alongside the trend section, not instead of it.",
+        "",
+    ]
     by_short: Dict[str, int] = defaultdict(int)
     for rule, entry in per_rule.items():
         short = short_rule_id(rule)
         if is_dotnet_rule(rule) or short in NON_DOTNET_BASELINE_SHORTS:
             by_short[short] += entry["total"]
-    lines.append("| Rule | Baseline | Now | Δ |")
+    lines.append("| Rule | Baseline | Now | \u0394 |")
     lines.append("|---|---:|---:|---:|")
     for short in sorted(
         set(BASELINE_COUNTS) | set(by_short),
@@ -695,34 +871,155 @@ def render_report(
         now = by_short.get(short, 0)
         lines.append(f"| {short} | {base} | {now} | {_fmt_delta(now - base)} |")
     lines.append("")
+    return lines
 
-    lines.append("## Method & caveats")
-    lines.append("")
-    lines.append(
+
+def _method_lines(snapshot: Dict[str, Any]) -> List[str]:
+    lines: List[str] = [
+        "## Method & caveats",
+        "",
         "- Counts come from `/api/issues/search` rule facets per project, "
         "`resolved=false` (open) and `resolved=true` mined separately; each "
         "facet sum is checked against the paging total and rebuilt by paging "
-        "raw issues if they ever disagree."
-    )
-    lines.append(
-        "- Rule names/severities come from `/api/rules/show` per distinct rule."
-    )
-    lines.append(
+        "raw issues if they ever disagree.",
+        "- Rule names/severities come from `/api/rules/show` per distinct rule.",
         "- `total` = open + resolved as SonarQube currently stores them. "
         "Closed issues can be purged after re-analysis, so totals are not a "
         "strictly cumulative lifetime counter; trend deltas are still the "
-        "right signal for new hits between snapshots taken close together."
-    )
-    lines.append(
+        "right signal for new hits between snapshots taken close together.",
         "- Relax/add suggestions are heuristics over these counts, not "
-        "decisions: confirm against the style guide before editing the pack."
-    )
+        "decisions: confirm against the style guide before editing the pack.",
+    ]
     mining = snapshot.get("mining", {})
     for warning in mining.get("warnings", []):
         lines.append(f"- Mining warning: {_md(warning)}")
     lines.append("")
+    return lines
+
+
+def shareable_summary(
+    snapshot: Dict[str, Any],
+    trend: Dict[str, Any],
+    suggestions: Dict[str, List[Dict[str, Any]]],
+    tool_version: str = "",
+    guide_version: str = "",
+    top_n: int = 10,
+) -> str:
+    """Compact, paste-ready metrics summary for guide-feedback issues.
+
+    Rule ids and counts only: no code, file paths, project keys, or
+    server data, so adopters can paste it into a public issue safely.
+    """
+    totals = snapshot["totals"]
+    per_rule = _per_rule(snapshot)
+    ranked = sorted(
+        per_rule.items(), key=lambda kv: (-kv[1]["total"], kv[0])
+    )[:top_n]
+    version_bits = []
+    if tool_version:
+        version_bits.append(f"slopthreshold {tool_version}")
+    if guide_version:
+        version_bits.append(f"guide v{guide_version}")
+    version_bits.append(f"date {snapshot['date']}")
+    lines = [
+        "slopthreshold metrics - shareable summary",
+        " | ".join(version_bits),
+        (
+            f"projects mined: {len(snapshot['projects'])} | issues: "
+            f"open {totals['open']}, resolved {totals['resolved']}, "
+            f"total {totals['total']} | distinct rules: {totals['distinct_rules']}"
+        ),
+        "top rules (rule: open/resolved/total):",
+    ]
+    for rule, entry in ranked:
+        lines.append(
+            f"  {rule}: {entry['open']}/{entry['resolved']}/{entry['total']}"
+        )
+    if trend.get("previous_date"):
+        lines.append(
+            f"trend vs {trend['previous_date']}: "
+            f"new rules {len(trend['new_rules'])}, "
+            f"gone quiet {len(trend['gone_quiet'])}"
+        )
+    else:
+        lines.append("trend: first snapshot (no previous)")
+    lines.append(
+        f"suggestions: relax {len(suggestions['relax_candidates'])}, "
+        f"add {len(suggestions['add_candidates'])}, "
+        f"still-firing {len(suggestions['still_firing'])}"
+    )
+    lines.append(
+        "(rule ids and counts only - no code, paths, project keys, or server data)"
+    )
     return "\n".join(lines)
 
+
+def _shareable_lines(
+    snapshot: Dict[str, Any],
+    trend: Dict[str, Any],
+    suggestions: Dict[str, List[Dict[str, Any]]],
+    tool_version: str = "",
+    guide_version: str = "",
+) -> List[str]:
+    return [
+        "## Shareable summary",
+        "",
+        "Safe to paste into a guide-feedback issue: rule ids and counts",
+        "only, no code, paths, project keys, or server data.",
+        "",
+        "```text",
+        shareable_summary(
+            snapshot, trend, suggestions,
+            tool_version=tool_version, guide_version=guide_version,
+        ),
+        "```",
+        "",
+    ]
+
+
+def _read_version_file(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _guide_version(guide_path: Path) -> str:
+    try:
+        head = "\n".join(
+            guide_path.read_text(encoding="utf-8").splitlines()[:8]
+        )
+    except OSError:
+        return ""
+    match = re.search(r"\bv(\d+\.\d+)\b", head)
+    return match.group(1) if match else ""
+
+
+def render_report(
+    snapshot: Dict[str, Any],
+    trend: Dict[str, Any],
+    suggestions: Dict[str, List[Dict[str, Any]]],
+    top_n: int = 25,
+    tool_version: str = "",
+    guide_version: str = "",
+) -> str:
+    per_rule = _per_rule(snapshot)
+    severities = snapshot.get("editorconfig", {}).get("severities", {})
+    deltas = trend.get("deltas", {})
+    has_previous = trend.get("previous_date") is not None
+    totals = snapshot["totals"]
+    lines: List[str] = []
+    lines.extend(_report_header_lines(snapshot))
+    lines.extend(_headline_lines(snapshot, totals))
+    lines.extend(_top_rules_lines(per_rule, severities, deltas, has_previous, top_n))
+    lines.extend(_trend_lines(trend, per_rule, deltas, has_previous))
+    lines.extend(_suggestions_lines(suggestions))
+    lines.extend(_baseline_lines(per_rule))
+    lines.extend(_method_lines(snapshot))
+    lines.extend(
+        _shareable_lines(snapshot, trend, suggestions, tool_version, guide_version)
+    )
+    return "\n".join(lines)
 
 # --------------------------------------------------------------------------
 # Snapshot file handling
@@ -741,7 +1038,7 @@ def find_previous_snapshot(snapshot_dir: Path, current_date: str) -> Optional[Pa
                 candidates.append((match.group(1), path))
     if not candidates:
         return None
-    return sorted(candidates)[-1][1]
+    return max(candidates)[1]
 
 
 def load_snapshot(path: Path) -> Dict[str, Any]:
@@ -756,21 +1053,36 @@ def load_snapshot(path: Path) -> Dict[str, Any]:
 def _sonar_call(path: str) -> Dict[str, Any]:
     import urllib.request
 
-    sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
-    from dynamic_credentials import add_surrogate_to_request, read_json_response
+    try:
+        sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
+        from dynamic_credentials import add_surrogate_to_request, read_json_response
+    except ImportError:  # CI: no Muse credential helper; SONAR_TOKEN env is used
+        add_surrogate_to_request = None
+
+        def read_json_response(resp):
+            import json as _json
+            return _json.loads(resp.read().decode("utf-8"))
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args):  # noqa: D102
             raise RuntimeError("redirect refused, verify the endpoint")
 
-    request = urllib.request.Request(BASE_URL + path)
-    request.add_header("Accept", "application/json")
     # Cloudflare bans Python-urllib's default UA (Error 1010); send a browser UA.
-    request.add_header("User-Agent", BROWSER_UA)
-    add_surrogate_to_request(
-        request, CONNECTOR_NAME, allowed_hosts=["sonar.hassanragai.dev"]
-    )
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as resp:
+    headers = {"Accept": "application/json", "User-Agent": BROWSER_UA}
+    request_hook = None
+    token = os.environ.get("SONAR_TOKEN", "")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    elif add_surrogate_to_request is not None:
+        def request_hook(request):
+            add_surrogate_to_request(
+                request, CONNECTOR_NAME, allowed_hosts=["sonar.hassanragai.dev"]
+            )
+    else:
+        raise RuntimeError("no Sonar auth: set SONAR_TOKEN or run where the Muse credential helper exists")
+    opener = urllib.request.build_opener(NoRedirect())
+    with open_https(BASE_URL + path, headers=headers, timeout=30,
+                    opener=opener, request_hook=request_hook) as resp:
         return read_json_response(resp)
 
 
@@ -859,91 +1171,116 @@ def fetch_server_status() -> Dict[str, str]:
 # CLI
 # --------------------------------------------------------------------------
 
-def run(args: argparse.Namespace) -> int:
+def _prepare_out_dirs(
+    args: argparse.Namespace,
+) -> Tuple[Path, Path, Path]:
     script_dir = Path(__file__).resolve().parent
-    out_dir = Path(args.out_dir) if args.out_dir else script_dir
+    out_dir = resolve_under(args.out_dir, Path.cwd()) if args.out_dir else script_dir
     snapshot_dir = out_dir / "snapshots"
     report_dir = out_dir / "reports"
     snapshot_dir.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, exist_ok=True)
+    return script_dir, snapshot_dir, report_dir
 
-    date = args.date or datetime.now().astimezone().strftime("%Y-%m-%d")
 
+def _load_severities(
+    args: argparse.Namespace, script_dir: Path
+) -> Tuple[Path, Dict[str, str]]:
     editorconfig_path = (
         Path(args.editorconfig)
         if args.editorconfig
         else script_dir.parent / "editorconfig-pack" / ".editorconfig"
     )
-    severities: Dict[str, str] = {}
     if editorconfig_path.is_file():
         severities = parse_editorconfig_severities(
-            editorconfig_path.read_text(encoding="utf-8")
+            read_text_under(editorconfig_path, Path.cwd())
         )
-    else:
-        print(f"warning: editorconfig not found at {editorconfig_path}", file=sys.stderr)
+        return editorconfig_path, severities
+    print(f"warning: editorconfig not found at {editorconfig_path}", file=sys.stderr)
+    return editorconfig_path, {}
 
-    mining_meta: Dict[str, Any] = {"warnings": [], "projects": {}}
-    per_project: Dict[str, Dict[str, Dict[str, int]]] = {}
-    rule_metadata: Dict[str, Dict[str, str]] = {}
-    server: Dict[str, str] = {"base_url": BASE_URL, "version": "", "status": ""}
 
-    if args.offline_raw:
-        raw = json.loads(Path(args.offline_raw).read_text(encoding="utf-8"))
-        per_project = raw["per_project"]
-        rule_metadata = raw.get("rule_metadata", {})
-        server = raw.get("server", server)
-        mining_meta["offline_raw"] = str(args.offline_raw)
-        project_keys = {name: PROJECTS.get(name, "") for name in per_project}
-    else:
-        project_names = (
-            [p.strip() for p in args.projects.split(",") if p.strip()]
-            if args.projects
-            else list(PROJECTS)
-        )
-        unknown = [p for p in project_names if p not in PROJECTS]
-        if unknown:
-            print(f"error: unknown project(s): {', '.join(unknown)}", file=sys.stderr)
-            return 2
-        project_keys = {name: PROJECTS[name] for name in project_names}
-        server = fetch_server_status()
-        for name in project_names:
-            counts, meta = fetch_project_counts(project_keys[name])
-            per_project[name] = counts
-            mining_meta["projects"][name] = meta
-            mining_meta["warnings"].extend(meta.get("warnings", []))
-        all_rules = [
-            rule
-            for split in per_project.values()
-            for state_counts in split.values()
-            for rule in state_counts
-        ]
-        rule_metadata, meta_warnings = fetch_rule_metadata(all_rules)
-        mining_meta["warnings"].extend(meta_warnings)
-
-    snapshot = build_snapshot(
-        date=date,
-        per_project=per_project,
-        project_keys=project_keys,
-        rule_metadata=rule_metadata,
-        editorconfig_severities=severities,
-        editorconfig_path=str(editorconfig_path),
-        server=server,
-        mining_meta=mining_meta,
+def _load_offline_raw(
+    args: argparse.Namespace, mining_meta: Dict[str, Any]
+) -> Tuple[
+    Dict[str, Dict[str, Dict[str, int]]],
+    Dict[str, Dict[str, str]],
+    Dict[str, str],
+    Dict[str, str],
+]:
+    raw = json.loads(read_text_under(args.offline_raw, Path.cwd()))
+    per_project = raw["per_project"]
+    rule_metadata = raw.get("rule_metadata", {})
+    server = raw.get(
+        "server", {"base_url": BASE_URL, "version": "", "status": ""}
     )
+    mining_meta["offline_raw"] = str(args.offline_raw)
+    project_keys = {name: PROJECTS.get(name, "") for name in per_project}
+    return per_project, rule_metadata, server, project_keys
 
-    previous_path = find_previous_snapshot(snapshot_dir, date)
-    previous = load_snapshot(previous_path) if previous_path else None
-    trend = compute_trend(snapshot, previous)
-    suggestions = make_suggestions(snapshot, trend, severities)
-    report = render_report(snapshot, trend, suggestions, top_n=args.top)
 
+def _mine_live(
+    args: argparse.Namespace, mining_meta: Dict[str, Any]
+) -> Optional[
+    Tuple[
+        Dict[str, Dict[str, Dict[str, int]]],
+        Dict[str, Dict[str, str]],
+        Dict[str, str],
+        Dict[str, str],
+    ]
+]:
+    project_names = (
+        [p.strip() for p in args.projects.split(",") if p.strip()]
+        if args.projects
+        else list(PROJECTS)
+    )
+    unknown = [p for p in project_names if p not in PROJECTS]
+    if unknown:
+        print(f"error: unknown project(s): {', '.join(unknown)}", file=sys.stderr)
+        return None
+    project_keys = {name: PROJECTS[name] for name in project_names}
+    server = fetch_server_status()
+    per_project: Dict[str, Dict[str, Dict[str, int]]] = {}
+    for name in project_names:
+        counts, meta = fetch_project_counts(project_keys[name])
+        per_project[name] = counts
+        mining_meta["projects"][name] = meta
+        mining_meta["warnings"].extend(meta.get("warnings", []))
+    all_rules = [
+        rule
+        for split in per_project.values()
+        for state_counts in split.values()
+        for rule in state_counts
+    ]
+    rule_metadata, meta_warnings = fetch_rule_metadata(all_rules)
+    mining_meta["warnings"].extend(meta_warnings)
+    return per_project, rule_metadata, server, project_keys
+
+
+def _write_outputs(
+    snapshot_dir: Path,
+    report_dir: Path,
+    date: str,
+    snapshot: Dict[str, Any],
+    report: str,
+) -> Tuple[Path, Path]:
     snapshot_path = snapshot_dir / f"{date}.json"
     report_path = report_dir / f"{date}.md"
     snapshot_path.write_text(
         json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     report_path.write_text(report, encoding="utf-8")
+    return snapshot_path, report_path
 
+
+def _print_summary(
+    snapshot_path: Path,
+    report_path: Path,
+    per_project: Dict[str, Dict[str, Dict[str, int]]],
+    snapshot: Dict[str, Any],
+    trend: Dict[str, Any],
+    suggestions: Dict[str, List[Dict[str, Any]]],
+) -> None:
     totals = snapshot["totals"]
     print(f"snapshot: {snapshot_path}")
     print(f"report:   {report_path}")
@@ -958,6 +1295,57 @@ def run(args: argparse.Namespace) -> int:
         f"relax={len(suggestions['relax_candidates'])} "
         f"add={len(suggestions['add_candidates'])} "
         f"still_firing={len(suggestions['still_firing'])}"
+    )
+
+
+def run(args: argparse.Namespace) -> int:
+    script_dir, snapshot_dir, report_dir = _prepare_out_dirs(args)
+    date = args.date or datetime.now().astimezone().strftime("%Y-%m-%d")
+    editorconfig_path, severities = _load_severities(args, script_dir)
+    mining_meta: Dict[str, Any] = {"warnings": [], "projects": {}}
+    if args.offline_raw:
+        per_project, rule_metadata, server, project_keys = _load_offline_raw(
+            args, mining_meta
+        )
+    else:
+        live = _mine_live(args, mining_meta)
+        if live is None:
+            return 2
+        per_project, rule_metadata, server, project_keys = live
+    snapshot = build_snapshot(
+        date,
+        SnapshotData(
+            per_project=per_project,
+            project_keys=project_keys,
+            rule_metadata=rule_metadata,
+            editorconfig_severities=severities,
+        ),
+        SnapshotMeta(
+            editorconfig_path=str(editorconfig_path),
+            server=server,
+            mining_meta=mining_meta,
+        ),
+    )
+    previous_path = find_previous_snapshot(snapshot_dir, date)
+    previous = load_snapshot(previous_path) if previous_path else None
+    trend = compute_trend(snapshot, previous)
+    suggestions = make_suggestions(snapshot, trend, severities)
+    tool_version = _read_version_file(script_dir.parent / "VERSION")
+    guide_version = _guide_version(script_dir.parent / "docs" / "style-guide.md")
+    report = render_report(
+        snapshot, trend, suggestions, top_n=args.top,
+        tool_version=tool_version, guide_version=guide_version,
+    )
+    snapshot_path, report_path = _write_outputs(
+        snapshot_dir, report_dir, date, snapshot, report
+    )
+    _print_summary(snapshot_path, report_path, per_project, snapshot, trend, suggestions)
+    print()
+    print(
+        shareable_summary(
+            snapshot, trend, suggestions,
+            tool_version=tool_version, guide_version=guide_version,
+        )
     )
     return 0
 

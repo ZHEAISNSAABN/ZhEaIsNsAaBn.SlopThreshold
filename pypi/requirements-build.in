@@ -1,0 +1,2 @@
+# Build tooling for the PyPI publish workflow (ST-DEP-04 evidence: build 1.6.1 MIT, latest stable checked 2026-12-03 on PyPI).
+build==1.6.1

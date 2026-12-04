@@ -1,0 +1,3 @@
+# SkillSpector CI tooling (ST-DEP-01 licence Apache-2.0; ST-DEP-04 evidence checked 2026-12-04 on PyPI: latest stable release).
+# NVIDIA SkillSpector scans the shipped Agent Skills in CI; static stage only (--no-llm), fail on any finding.
+skillspector==2.13.8  # Apache-2.0; latest stable 2026-12-04

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Advisory only: after a merge, warn when dependency files changed so the
+# restore/install step is not forgotten. Never blocks.
+set -u
+changed=$(git diff-tree -r --name-only --no-commit-id ORIG_HEAD HEAD 2>/dev/null || true)
+echo "$changed" | grep -qE 'package(-lock)?\.json$' && echo "post-merge: package.json changed — run npm ci"
+echo "$changed" | grep -qE '\.csproj$|Directory\.Packages\.props$|packages\.lock\.json$' && echo "post-merge: .NET pins changed — run dotnet restore"
+echo "$changed" | grep -qE '^requirements-tools\.txt$' && echo "post-merge: tool pin changed — run bash scripts/install-tools.sh"
+exit 0

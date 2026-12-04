@@ -38,14 +38,18 @@ SUGGESTION_SEVERITIES = {
 def build_current_snapshot():
     raw = json.loads((FIXTURES / "raw_counts.json").read_text(encoding="utf-8"))
     return m.build_snapshot(
-        date="2026-12-02",
-        per_project=raw["per_project"],
-        project_keys={"Alpha": "alpha-key", "Beta": "beta-key"},
-        rule_metadata=raw["rule_metadata"],
-        editorconfig_severities=SUGGESTION_SEVERITIES,
-        editorconfig_path="fixture",
-        server=raw["server"],
-        generated_at="2026-12-02T00:00:00Z",
+        "2026-12-02",
+        m.SnapshotData(
+            per_project=raw["per_project"],
+            project_keys={"Alpha": "alpha-key", "Beta": "beta-key"},
+            rule_metadata=raw["rule_metadata"],
+            editorconfig_severities=SUGGESTION_SEVERITIES,
+        ),
+        m.SnapshotMeta(
+            editorconfig_path="fixture",
+            server=raw["server"],
+            generated_at="2026-12-02T00:00:00Z",
+        ),
     )
 
 
@@ -214,7 +218,7 @@ class TestSuggestions(unittest.TestCase):
         self.assertIn("csharpsquid:S2306", firing)
         self.assertEqual(firing["csharpsquid:S2306"]["open"], 3)
         self.assertIn(
-            "pack not adopted or profile drift — investigate",
+            "pack not adopted or profile drift - investigate",
             firing["csharpsquid:S2306"]["reason"],
         )
         self.assertIn("no new hits", firing["csharpsquid:S2306"]["reason"])
@@ -240,7 +244,7 @@ class TestReport(unittest.TestCase):
         suggestions = m.make_suggestions(snapshot, trend, SUGGESTION_SEVERITIES)
         report = m.render_report(snapshot, trend, suggestions)
         for needle in (
-            "# SonarQube metrics — 2026-12-02",
+            "# SonarQube metrics - 2026-12-02",
             "## Headline numbers",
             "## Top repeated rules",
             "csharpsquid:S6966",
@@ -252,7 +256,7 @@ class TestReport(unittest.TestCase):
             "### Candidates to relax",
             "### Candidates to add to editorconfig-pack",
             "### Still firing despite local error severity",
-            "pack not adopted or profile drift — investigate",
+            "pack not adopted or profile drift - investigate",
             "## Vs original mining baseline (2026-12-02)",
             "## Method & caveats",
         ):
@@ -284,12 +288,18 @@ class TestSnapshotDiscovery(unittest.TestCase):
 
 class TestOfflineRun(unittest.TestCase):
     def test_offline_raw_end_to_end_writes_snapshot_and_report(self):
+        import os
+
         with tempfile.TemporaryDirectory() as tmp:
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(tmp)
+            (Path(tmp) / "raw_counts.json").write_text(
+                (FIXTURES / "raw_counts.json").read_text(encoding="utf-8"), encoding="utf-8")
             rc = m.main(
                 [
                     "--date", "2026-12-02",
                     "--out-dir", tmp,
-                    "--offline-raw", str(FIXTURES / "raw_counts.json"),
+                    "--offline-raw", str(Path(tmp) / "raw_counts.json"),
                 ]
             )
             self.assertEqual(rc, 0)
@@ -303,3 +313,43 @@ class TestOfflineRun(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestShareableSummary(unittest.TestCase):
+    def setUp(self):
+        self.snapshot = build_current_snapshot()
+        self.trend = m.compute_trend(self.snapshot, None)
+        self.suggestions = m.make_suggestions(
+            self.snapshot, self.trend, SUGGESTION_SEVERITIES
+        )
+
+    def test_block_carries_versions_totals_and_top_rules(self):
+        block = m.shareable_summary(
+            self.snapshot, self.trend, self.suggestions,
+            tool_version="2.2.0", guide_version="2.2",
+        )
+        totals = self.snapshot["totals"]
+        self.assertIn("slopthreshold 2.2.0", block)
+        self.assertIn("guide v2.2", block)
+        self.assertIn(f"total {totals['total']}", block)
+        self.assertIn("top rules (rule: open/resolved/total):", block)
+        self.assertIn("trend: first snapshot", block)
+
+    def test_block_leaks_no_private_data(self):
+        block = m.shareable_summary(
+            self.snapshot, self.trend, self.suggestions,
+            tool_version="2.2.0", guide_version="2.2",
+        )
+        self.assertNotIn(m.BASE_URL, block)
+        for doc in self.snapshot["projects"].values():
+            if doc["key"]:
+                self.assertNotIn(doc["key"], block)
+        self.assertNotIn("editorconfig", block)
+
+    def test_report_embeds_shareable_section(self):
+        report = m.render_report(
+            self.snapshot, self.trend, self.suggestions,
+            tool_version="2.2.0", guide_version="2.2",
+        )
+        self.assertIn("## Shareable summary", report)
+        self.assertIn("slopthreshold metrics - shareable summary", report)

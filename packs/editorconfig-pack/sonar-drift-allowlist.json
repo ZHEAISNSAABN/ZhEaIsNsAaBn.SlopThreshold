@@ -1,0 +1,10 @@
+{
+  "S101": "House stricter: PascalCase types enforced as warning (ST naming rules); Sonar profile MINOR/suggestion.",
+  "S1481": "House stricter: unused locals are warnings locally (TreatWarningsAsErrors makes them build errors); Sonar MINOR.",
+  "S6444": "House stricter: regex timeouts required (ReDoS defence, ST-SEC); Sonar MINOR.",
+  "S6672": "House stricter: logger generic type must match enclosing type; Sonar MINOR.",
+  "S8969": "House stricter: redundant null-forgiving operators flagged as warning; Sonar MINOR.",
+  "S104": "House cap (ST-PAT-11): file <= 1000 lines enforced locally; rule inactive in Sonar profile.",
+  "S134": "House cap (ST-PAT-12): nesting <= 3 enforced locally; rule inactive in Sonar profile.",
+  "S138": "House cap (ST-PAT-11): method <= 50 lines enforced locally; rule inactive in Sonar profile."
+}
