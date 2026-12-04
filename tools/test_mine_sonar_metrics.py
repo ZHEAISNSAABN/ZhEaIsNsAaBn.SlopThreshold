@@ -313,3 +313,43 @@ class TestOfflineRun(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestShareableSummary(unittest.TestCase):
+    def setUp(self):
+        self.snapshot = build_current_snapshot()
+        self.trend = m.compute_trend(self.snapshot, None)
+        self.suggestions = m.make_suggestions(
+            self.snapshot, self.trend, SUGGESTION_SEVERITIES
+        )
+
+    def test_block_carries_versions_totals_and_top_rules(self):
+        block = m.shareable_summary(
+            self.snapshot, self.trend, self.suggestions,
+            tool_version="2.2.0", guide_version="2.2",
+        )
+        totals = self.snapshot["totals"]
+        self.assertIn("slopthreshold 2.2.0", block)
+        self.assertIn("guide v2.2", block)
+        self.assertIn(f"total {totals['total']}", block)
+        self.assertIn("top rules (rule: open/resolved/total):", block)
+        self.assertIn("trend: first snapshot", block)
+
+    def test_block_leaks_no_private_data(self):
+        block = m.shareable_summary(
+            self.snapshot, self.trend, self.suggestions,
+            tool_version="2.2.0", guide_version="2.2",
+        )
+        self.assertNotIn(m.BASE_URL, block)
+        for doc in self.snapshot["projects"].values():
+            if doc["key"]:
+                self.assertNotIn(doc["key"], block)
+        self.assertNotIn("editorconfig", block)
+
+    def test_report_embeds_shareable_section(self):
+        report = m.render_report(
+            self.snapshot, self.trend, self.suggestions,
+            tool_version="2.2.0", guide_version="2.2",
+        )
+        self.assertIn("## Shareable summary", report)
+        self.assertIn("slopthreshold metrics - shareable summary", report)
