@@ -50,7 +50,7 @@ jobs:
           mkdir -p artifacts/reports-input/skillspector artifacts/skillspector-sarif
           if compgen -G "skills/*/SKILL.md" > /dev/null; then
             echo "present=true" >> "$GITHUB_OUTPUT"
-            ls -d skills/*/ | tee artifacts/reports-input/skillspector/scan-summary.txt
+            printf '%s\n' skills/*/ | tee artifacts/reports-input/skillspector/scan-summary.txt
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
             echo "no skills/ directory with SKILL.md files; scan skipped" | tee artifacts/reports-input/skillspector/scan-summary.txt
