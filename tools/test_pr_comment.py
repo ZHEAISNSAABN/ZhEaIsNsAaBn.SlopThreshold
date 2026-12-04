@@ -58,24 +58,18 @@ def test_render_codeql_summary_dict_clean():
     assert "CodeQL (ST-SEC-16):** \u2705 0 result(s)" in body
 
 
-def test_codeql_summary_reads_real_sarif_shape(tmp_path=None):
+def test_codeql_summary_reads_real_sarif_shape(tmp_path, monkeypatch):
     # End to end through codeql_report.parse_sarif with a minimal SARIF.
-    import tempfile
     sarif = {"runs": [{"results": [
         {"level": "error", "ruleId": "py/test",
          "message": {"text": "boom"},
          "locations": [{"physicalLocation": {
              "artifactLocation": {"uri": "tools/x.py"},
              "region": {"startLine": 3}}}]}]}]}
-    with tempfile.TemporaryDirectory() as tmp:
-        path = pathlib.Path(tmp) / "codeql.sarif"
-        path.write_text(json.dumps(sarif), encoding="utf-8")
-        original = pr_comment.SARIF
-        pr_comment.SARIF = path
-        try:
-            line, summary = pr_comment._codeql_summary()
-        finally:
-            pr_comment.SARIF = original
+    path = tmp_path / "codeql.sarif"
+    path.write_text(json.dumps(sarif), encoding="utf-8")
+    monkeypatch.setattr(pr_comment, "SARIF", path)
+    line, summary = pr_comment._codeql_summary()
     assert summary["by_level"] == {"error": 1}
     body = pr_comment.render_comment(MANIFEST, sonar=None, codeql=(line, summary))
     assert "\u274c" in body.split("CodeQL (ST-SEC-16):**")[1].split("\n")[0]
