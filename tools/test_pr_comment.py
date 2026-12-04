@@ -41,6 +41,40 @@ def test_render_passing_with_sonar_and_codeql():
     assert "CodeQL (ST-SEC-16):** \u2705 0 errors, 1 warning" in body
 
 
+def test_render_codeql_summary_dict_with_errors():
+    # Regression (PR #49): _codeql_summary returns parse_sarif's dict
+    # {"total", "by_level", "results"}; _codeql_section must not iterate it.
+    summary = {"total": 2, "by_level": {"error": 1, "warning": 1},
+               "results": [{"level": "error"}, {"level": "warning"}]}
+    body = pr_comment.render_comment(MANIFEST, sonar=None,
+                                     codeql=("2 result(s) (1 error, 1 warning)", summary))
+    assert "CodeQL (ST-SEC-16):** \u274c 2 result(s) (1 error, 1 warning)" in body
+
+
+def test_render_codeql_summary_dict_clean():
+    summary = {"total": 0, "by_level": {}, "results": []}
+    body = pr_comment.render_comment(MANIFEST, sonar=None,
+                                     codeql=("0 result(s)", summary))
+    assert "CodeQL (ST-SEC-16):** \u2705 0 result(s)" in body
+
+
+def test_codeql_summary_reads_real_sarif_shape(tmp_path, monkeypatch):
+    # End to end through codeql_report.parse_sarif with a minimal SARIF.
+    sarif = {"runs": [{"results": [
+        {"level": "error", "ruleId": "py/test",
+         "message": {"text": "boom"},
+         "locations": [{"physicalLocation": {
+             "artifactLocation": {"uri": "tools/x.py"},
+             "region": {"startLine": 3}}}]}]}]}
+    path = tmp_path / "codeql.sarif"
+    path.write_text(json.dumps(sarif), encoding="utf-8")
+    monkeypatch.setattr(pr_comment, "SARIF", path)
+    line, summary = pr_comment._codeql_summary()
+    assert summary["by_level"] == {"error": 1}
+    body = pr_comment.render_comment(MANIFEST, sonar=None, codeql=(line, summary))
+    assert "\u274c" in body.split("CodeQL (ST-SEC-16):**")[1].split("\n")[0]
+
+
 def test_upsert_updates_existing_marker_comment():
     calls = []
 
