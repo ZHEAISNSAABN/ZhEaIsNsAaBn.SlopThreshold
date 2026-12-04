@@ -14,6 +14,8 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh secrets     gitleaks scan
   zh build       build what the repo contains
   zh test        run the repo's tests
+  zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
+  zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
 Composite commands (one per moment; humans and hooks run these):
   zh check       tags + health + format + lint + secrets (+ drift)
@@ -472,6 +474,80 @@ def check_codeql():
         return result("codeql", "fail" if errors else "pass",
                       codeql_report.summary_line(summary) + f" ({sarif})")
     return result("codeql", "pass", f"SARIF written ({sarif})")
+
+
+def _skill_dirs(root):
+    """Skill directories under root: root itself when it is a skill, else
+    every immediate subdirectory carrying a SKILL.md."""
+    root = pathlib.Path(root)
+    if (root / "SKILL.md").is_file():
+        return [root]
+    if not root.is_dir():
+        return []
+    return sorted(d for d in root.iterdir() if (d / "SKILL.md").is_file())
+
+
+def _skillspector_scan(cli, skill_dir, out_dir):
+    """Run one static SkillSpector scan; return (exit code, result row).
+
+    The JSON report is written under out_dir (the same folder the CI job
+    feeds the reports build from), so a local `zh pdf`/reports run shows
+    the same card CI publishes."""
+    code, out = run([cli, "scan", str(skill_dir), "--no-llm",
+                     "--fail-on-findings", "--fail-on-incomplete",
+                     "--format", "json"])
+    name = skill_dir.name
+    if code not in (0, 1):
+        return code, result("skillspector", "fail", f"{name}: scanner error (exit {code})")
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return 2, result("skillspector", "fail", f"{name}: scanner returned no JSON report")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / f"{name}.json").write_text(
+        json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    risk = data.get("risk_assessment") or {}
+    issues = len(data.get("issues") or [])
+    detail = (f"{name}: {risk.get('recommendation', '?')} "
+              f"score {risk.get('score', '?')}, {issues} issue(s)")
+    return code, result("skillspector", "pass" if code == 0 else "fail", detail)
+
+
+def cmd_skillspector(args):
+    """NVIDIA SkillSpector scan of the shipped agent skills. Manual-only
+    (never in a composite, like zh codeql): CI runs the same scan as a
+    hard gate. Exit 2 when there is nothing to scan or the scanner is
+    not installed; otherwise the scanner's verdict (0 clean, 1 findings)."""
+    root = args.kind or "skills"
+    skill_dirs = _skill_dirs(root)
+    if not skill_dirs:
+        note = f"no agent skills found under {root}/ (nothing to scan)"
+        if args.json:
+            print(json.dumps({"results": [result("skillspector", "skip", note)],
+                              "verdict": "setup"}, indent=1))
+        else:
+            print(f"zh skillspector: {note}")
+        return 2
+    cli = shutil.which("skillspector") or os.environ.get("SKILLSPECTOR_CLI")
+    if not cli:
+        note = "skillspector CLI not installed (pip install skillspector)"
+        if args.json:
+            print(json.dumps({"results": [result("skillspector", "skip", note)],
+                              "verdict": "setup"}, indent=1))
+        else:
+            print(f"zh skillspector: {note}")
+        return 2
+    out_dir = pathlib.Path("artifacts/reports-input/skillspector")
+    rows = []
+    worst = 0
+    for skill_dir in skill_dirs:
+        code, row = _skillspector_scan(cli, skill_dir, out_dir)
+        rows.append(row)
+        worst = max(worst, code)
+    if worst == 2:
+        emit(rows, args.json)
+        return 2
+    return emit(rows, args.json)
 
 
 def cmd_pdf():
@@ -962,7 +1038,7 @@ def hook(args):
 
 def doctor(args):
     rows = []
-    for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "python3"]:
+    for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "python3", "skillspector"]:
         path = shutil.which(tool)
         version = ""
         if path:
@@ -1010,8 +1086,8 @@ def _hook_args_from_argv(argv):
 
 def _build_parser():
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
-    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "pdf"])
-    ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend) or msg file path")
+    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "pdf", "skillspector"])
+    ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend), msg file path, or skills root (skillspector)")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
     ap.add_argument("--staged", action="store_true", help="scope file checks to staged files")
@@ -1048,6 +1124,8 @@ def _composite_names(args):
 def _dispatch(args):
     if args.command == "pdf":
         return cmd_pdf()
+    if args.command == "skillspector":
+        return cmd_skillspector(args)
     if args.command == "hook":
         return hook(args)
     if args.command == "msg":

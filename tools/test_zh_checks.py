@@ -348,6 +348,64 @@ class CodeqlPdfEmitTests(ZhTestCase):
             self.assertEqual(out["status"], "pass")
             self.assertIn("codeql.sarif", out["detail"])
 
+    def test_skillspector_no_skills_exit_2(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(zh.cmd_skillspector(args()), 2)
+        self.assertIn("no agent skills found", buf.getvalue())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(zh.cmd_skillspector(args(json=True)), 2)
+        self.assertEqual(json.loads(buf.getvalue())["verdict"], "setup")
+
+    def test_skillspector_cli_missing_exit_2(self):
+        self.write("skills/demo/SKILL.md", "---\nname: demo\n---\n")
+        with mock.patch.object(zh.shutil, "which", return_value=None), \
+             mock.patch.dict(os.environ, {}, clear=True):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(zh.cmd_skillspector(args()), 2)
+        self.assertIn("not installed", buf.getvalue())
+
+    def test_skillspector_clean_pass_writes_json(self):
+        self.write("skills/demo/SKILL.md", "---\nname: demo\n---\n")
+        payload = json.dumps({"risk_assessment": {"score": 0, "recommendation": "SAFE"},
+                              "issues": []})
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/skillspector"), \
+             mock.patch.object(zh, "run", return_value=(0, payload)):
+            self.assertEqual(zh.cmd_skillspector(args()), 0)
+        written = pathlib.Path("artifacts/reports-input/skillspector/demo.json")
+        self.assertTrue(written.is_file())
+        self.assertEqual(json.loads(written.read_text())["risk_assessment"]["score"], 0)
+
+    def test_skillspector_findings_pass_through_exit_1(self):
+        self.write("skills/demo/SKILL.md", "---\nname: demo\n---\n")
+        payload = json.dumps({"risk_assessment": {"score": 56,
+                                                  "recommendation": "DO_NOT_INSTALL"},
+                              "issues": [{"id": "SC2"}]})
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/skillspector"), \
+             mock.patch.object(zh, "run", return_value=(1, payload)):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(zh.cmd_skillspector(args(json=True)), 1)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["verdict"], "fail")
+        self.assertIn("DO_NOT_INSTALL", data["results"][0]["detail"])
+
+    def test_skillspector_scanner_error_exit_2(self):
+        self.write("skills/demo/SKILL.md", "---\nname: demo\n---\n")
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/skillspector"), \
+             mock.patch.object(zh, "run", return_value=(2, "boom")):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(zh.cmd_skillspector(args()), 2)
+        self.assertIn("scanner error", buf.getvalue())
+
+    def test_skill_dirs_single_skill_root(self):
+        self.write("one/SKILL.md", "---\nname: one\n---\n")
+        self.assertEqual([d.name for d in zh._skill_dirs("one")], ["one"])
+        self.assertEqual(zh._skill_dirs("missing"), [])
+
     def test_cmd_pdf_paths(self):
         with mock.patch.object(zh, "find_tool", return_value=None):
             self.assertEqual(zh.cmd_pdf(), 2)
