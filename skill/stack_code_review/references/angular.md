@@ -53,7 +53,7 @@ Source: Angular team's official AI best-practices file (https://angular.dev/asse
 - Pick the flattening operator on purpose: `switchMap` for search, `exhaustMap` for submit, `concatMap` for ordered writes.
 
 ## Security
-- **Never `bypassSecurityTrust*`** on user-controlled data. Treat it as **BLOCKER**.
+- **Never the DomSanitizer bypass-trust methods** on user-controlled data. Treat it as **BLOCKER**.
 - No **`innerHTML`** with unsanitized input; no direct DOM manipulation via `ElementRef.nativeElement`.
 - Use `HttpClient` **XSRF** support for cookie-auth APIs. Keep secrets out of `environment.ts`, since the bundle is public.
 

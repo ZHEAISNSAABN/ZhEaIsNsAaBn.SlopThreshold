@@ -1,0 +1,43 @@
+name: Guide feedback
+description: A rule that is too noisy, missing, or at the wrong severity - with metrics if you have them.
+title: "[guide] "
+labels: ["guide-feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the feedback. Rule-quality reports are strongest with
+        numbers: if you run SonarQube, `zh metrics` ends with a
+        "shareable summary" block (rule ids and counts only - no code,
+        paths, project keys, or server data). Paste it below.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What felt wrong?
+      options:
+        - A rule fires too often / is noise for our code
+        - A rule is missing (nothing caught this)
+        - A rule's severity or tier feels wrong
+        - A pack does not catch a rule early enough
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: Rule id(s)
+      description: ST- ids from the guide and/or Sonar rule keys, e.g. ST-PAT-09, csharpsquid:S3776.
+      placeholder: "ST-..."
+  - type: textarea
+    id: summary
+    attributes:
+      label: Shareable summary from `zh metrics` (optional)
+      description: Paste the whole block, starting with "slopthreshold metrics - shareable summary".
+      render: text
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What the code looked like, why the finding was wrong or missing, and what you expected instead. A minimal example helps; no proprietary code needed.
+    validations:
+      required: true

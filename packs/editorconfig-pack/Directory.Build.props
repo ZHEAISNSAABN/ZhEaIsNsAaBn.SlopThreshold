@@ -1,6 +1,6 @@
 <Project>
 
-  <!-- Generalized Style Guide v1.1 — shared build settings (SG-BUILD, SG-DEP).
+  <!-- Generalized Style Guide v1.1 - shared build settings (SG-BUILD, ST-DEP).
        Copy to the repository root. Project files override single values
        where the project guide records an OVERRIDE/BYPASS tag. -->
 
@@ -19,16 +19,16 @@
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
 
-    <!-- SG-DEP-07: lock files. Applications keep this on and CI restores
+    <!-- ST-DEP-07: lock files. Applications keep this on and CI restores
          in locked mode. Libraries may set it false in their csproj. -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
 
-    <!-- SG-DEP-08: NuGet audit, transitive included; high/critical fail. -->
+    <!-- ST-DEP-08: NuGet audit, transitive included; high/critical fail. -->
     <NuGetAuditMode>all</NuGetAuditMode>
     <NuGetAuditLevel>moderate</NuGetAuditLevel>
     <WarningsAsErrors>$(WarningsAsErrors);NU1903;NU1904</WarningsAsErrors>
 
-    <!-- SG-ASYNC-03 / SG-FMT-10: libraries treat ConfigureAwait and
+    <!-- ST-ASYNC-03 / ST-FMT-10: libraries treat ConfigureAwait and
          missing XML docs as errors; applications keep them as warnings
          (CS1591 is silenced for non-packable projects below). -->
     <WarningsAsErrors Condition="'$(IsPackable)' == 'true'">$(WarningsAsErrors);CA2007;CS1591</WarningsAsErrors>

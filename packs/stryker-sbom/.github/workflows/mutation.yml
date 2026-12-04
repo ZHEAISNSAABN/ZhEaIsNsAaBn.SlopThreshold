@@ -1,7 +1,7 @@
 name: mutation
 
-# SG-TEST-11: mutation testing (Stryker.NET) grades test quality on critical
-# paths — diff-scoped runs on pull requests, full runs nightly.
+# ST-TEST-11: mutation testing (Stryker.NET) grades test quality on critical
+# paths - diff-scoped runs on pull requests, full runs nightly.
 # Surviving mutants on auth, money or access-control paths become tests;
 # 100% is not the target (thresholds live in stryker-config.json).
 
@@ -21,12 +21,12 @@ permissions: {}
 
 env:
   # PLACEHOLDER: folder of the test project that carries stryker-config.json.
-  # Stryker runs from the test project directory (single test project) — see
+  # Stryker runs from the test project directory (single test project) - see
   # README "Adoption" for the multi-test-project layout.
   TEST_PROJECT_DIR: tests/YourProject.Tests
   # PLACEHOLDER: solution restored (locked) before Stryker builds.
   SOLUTION_PATH: YourSolution.sln
-  # SG-BUILD-02 exact pin; SG-DEP-04 evidence: dotnet-stryker 5.2.0,
+  # ST-BUILD-02 exact pin; ST-DEP-04 evidence: dotnet-stryker 5.2.0,
   # Apache-2.0, published 2026-11-29, checked 2026-12-02.
   STRYKER_VERSION: 5.2.0
 
@@ -67,7 +67,7 @@ jobs:
           echo "DIFF_BASE=$(git merge-base HEAD "origin/$BASE_REF")" >> "$GITHUB_ENV"
       - name: Mutation test (changed code only)
         working-directory: ${{ env.TEST_PROJECT_DIR }}
-        # Exit code is non-zero below thresholds.break (80) — the job fails.
+        # Exit code is non-zero below thresholds.break (80) - the job fails.
         run: dotnet stryker --since:"$DIFF_BASE" --output StrykerOutput
       - name: Upload mutation report
         if: always()

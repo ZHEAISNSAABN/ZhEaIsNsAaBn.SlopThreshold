@@ -1,0 +1,3 @@
+{
+  "drift_args": ["--editorconfig", "packs/editorconfig-pack/.editorconfig", "--allowlist", "packs/editorconfig-pack/sonar-drift-allowlist.json", "--fail-on", "material"]
+}

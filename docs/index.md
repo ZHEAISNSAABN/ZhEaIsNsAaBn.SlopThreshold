@@ -1,17 +1,22 @@
-# ZhEaIsNsAaBn Style Guide
+# ZhEaIsNsAaBn SlopThreshold
 
-The house rules for building software the ZhEaIsNsAaBn way: one generalized
-style guide, the enforcement packs that make most of it automatic, and the
-code-review skill that judges the rest.
+**Status: Beta.** SlopThreshold is in active development; the first stable
+release is v2.2.0. Until then, prerelease builds are on PyPI
+(`pip install --pre slopthreshold`) and these docs track the Dev branch.
+
+**The threshold slop doesn't cross.** SlopThreshold is the house system
+for building software the ZhEaIsNsAaBn way: one generalized style guide,
+the enforcement packs that make most of it automatic, the hooks and CI
+that gate every change, and the code-review skill that judges the rest.
 
 This repository publishes its own documentation. What you are reading is
 built from this repo and served under
-`hassanragai.dev/Documentations/StyleGuide/`.
+`hassanragai.dev/Documentations/SlopThreshold/`.
 
 ## The guide
 
-- [Style Guide](style-guide.md) — 232 rules (119 REQUIRED, 113 DEFAULT),
-  stable `SG-` IDs, the OVERRIDE/BYPASS tag system, the ZhEaIsNsAaBn
+- [Style Guide](style-guide.md) — 266 rules (139 REQUIRED, 127 DEFAULT),
+  stable `ST-` IDs, the OVERRIDE/BYPASS tag system, the ZhEaIsNsAaBn
   library map, and the third-party health gate.
 
 ## The three layers
@@ -22,7 +27,7 @@ built from this repo and served under
 2. **At commit and CI** — [three-layer wiring](files/packs/three-layer-wiring/README.md):
    pre-commit hook plus the quality workflow. Deterministic checks only.
 3. **At PR review** — SonarQube's quality gate plus the
-   [stack_code_review skill](files/skill/stack_code_review/SKILL.md), which
+   [stack_code_review skill](files/skill/stack_code_review/SKILL.source.md), which
    spends its attention only on judgment calls the machines cannot make.
 
 ## The skill, in three editions
@@ -44,7 +49,7 @@ One source, three installable variants (built by
 - `tools/validate_guide_tags.py` — checks a project guide's OVERRIDE/BYPASS
   tags against this guide.
 - `tools/check_package_health.py` — grades NuGet/npm pins against the
-  SG-DEP health gate.
+  ST-DEP health gate.
 
 ## Adopting it in a repo
 

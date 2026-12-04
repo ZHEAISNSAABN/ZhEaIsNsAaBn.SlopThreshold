@@ -1,0 +1,25 @@
+version = 1
+revision = 5
+requires-python = ">=3.10"
+
+[options]
+prerelease-mode = "allow"
+
+[[package]]
+name = "slopthreshold"
+version = "2.1.0.dev24"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/41/ab/2b2be0af50aeebf89d288521b586a68d3983d886405ef4d6681cac8827b0/slopthreshold-2.1.0.dev24.tar.gz", hash = "sha256:7e2b6bdd7e33a73a81ac42de15e5df8082aaedb150df5467da55b57e61a2f746", size = 104598, upload-time = "2026-12-03T12:27:24.835Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/17/77/bdcf2b2753193eab98528ba03d61ee82988180003ac04479679038b0cc3c/slopthreshold-2.1.0.dev24-py3-none-any.whl", hash = "sha256:7265a8bf685f89be667528c2df7a8f7c1bfeeaac7d2f7e3ce50a0b7fb0da0859", size = 121265, upload-time = "2026-12-03T12:27:23.613Z" },
+]
+
+[[package]]
+name = "zheaisnsaabn"
+source = { editable = "." }
+dependencies = [
+    { name = "slopthreshold" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "slopthreshold" }]

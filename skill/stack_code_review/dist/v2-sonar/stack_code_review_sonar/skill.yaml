@@ -1,2 +1,3 @@
 name: stack_code_review_sonar
-description: Review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code with a tiered style guide, a third-party health gate, and SonarQube awareness: gate reading, repeat mining into local enforcement, and severity-drift checks — without re-reporting what Sonar already owns.
+description: >-
+  Review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code with a tiered style guide, a third-party health gate, and SonarQube awareness: gate reading, repeat mining into local enforcement, and severity-drift checks - without re-reporting what Sonar already owns.

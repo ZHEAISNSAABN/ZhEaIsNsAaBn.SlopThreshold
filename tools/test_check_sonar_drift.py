@@ -203,9 +203,12 @@ class TestDriftClassification(unittest.TestCase):
 
 class TestAllowlistLoading(unittest.TestCase):
     def test_text_and_json_formats(self):
+        import os
         import tempfile
 
         with tempfile.TemporaryDirectory() as tmp:
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(tmp)
             text_path = Path(tmp) / "allow.txt"
             text_path.write_text("# comment\nS1234 staged for later\nS99 # intentional\n")
             self.assertEqual(
@@ -253,22 +256,29 @@ class TestRunCheckAndMain(unittest.TestCase):
         return path
 
     def test_run_check_clean(self):
+        import os
         import tempfile
 
         active = [sonar_rule("S1", "BLOCKER")]
         with tempfile.TemporaryDirectory() as tmp:
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(tmp)
             path = self._editorconfig(tmp, {"S1": "error"})
-            report = drift.run_check(FakeClient(active, active), path, projects={"P": "key-1"})
+            report = drift.run_check(
+                FakeClient(active, active), path, drift.DriftOptions(projects={"P": "key-1"}))
         self.assertFalse(report["drift"])
         self.assertEqual(report["profiles"][0]["counts"]["matched"], 1)
         json.dumps(report)  # JSON-serializable
         self.assertIn("VERDICT: CLEAN", drift.render_text(report))
 
     def test_main_exit_codes(self):
+        import os
         import tempfile
 
         active = [sonar_rule("S1", "BLOCKER"), sonar_rule("S2", "MAJOR")]
         with tempfile.TemporaryDirectory() as tmp:
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(tmp)
             path = self._editorconfig(tmp, {"S1": "error"})
             code = drift.main(
                 ["--editorconfig", str(path), "--projects", "P=key-1", "--summary-only"],

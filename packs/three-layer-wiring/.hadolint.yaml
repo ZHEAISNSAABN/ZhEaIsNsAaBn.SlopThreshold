@@ -1,4 +1,4 @@
-# SG-BUILD-06: containers run as non-root (DL3002). Threshold: warnings fail.
+# ST-BUILD-06: containers run as non-root (DL3002). Threshold: warnings fail.
 failure-threshold: warning
 trustedRegistries:
   - mcr.microsoft.com

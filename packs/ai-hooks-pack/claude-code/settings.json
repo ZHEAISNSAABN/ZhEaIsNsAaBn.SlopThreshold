@@ -1,0 +1,32 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/zh.sh hook",
+            "timeout": 120
+          },
+          {
+            "type": "command",
+            "command": "bash scripts/zh.sh hook --context",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash scripts/zh.sh check --skip drift",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  }
+}

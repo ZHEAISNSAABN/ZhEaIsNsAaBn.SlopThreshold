@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Layer 2, push moment: full check + build via zh (tests stay in CI by
+# default; ZH_PREPUSH_TESTS=1 adds them). ZH_HOOKS=off skips.
+set -u
+[ "${ZH_HOOKS:-on}" = "off" ] && exit 0
+if [ "${ZH_PREPUSH_TESTS:-0}" = "1" ]; then
+  bash scripts/zh.sh pr
+else
+  bash scripts/zh.sh pr --skip test
+fi
+rc=$?
+if [ "$rc" = "127" ]; then
+  echo "pre-push: zh not installed; run bash scripts/install-tools.sh. Skipping local checks (CI enforces)."
+  exit 0
+fi
+exit "$rc"

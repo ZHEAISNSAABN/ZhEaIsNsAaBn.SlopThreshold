@@ -1,10 +1,20 @@
-# EditorConfig pack — Generalized Style Guide v1.1
+# EditorConfig pack — Generalized Style Guide v1.2
 
 Build-time enforcement for the Generalized Style Guide, built from the
 SonarQube history of the house projects (mined 2026-12-02: Essentials,
 Libraries.V1, MarketPulse, Sql — open plus resolved issues). The point:
 every repeated Sonar finding fails the local build or the editor, before
 the PR quality gate ever sees it.
+
+## Size thresholds (ST-PAT-09 to ST-PAT-13, guide v1.2)
+
+Hard caps, enforced at build: method 50 lines (`MA0051` with
+`maximum_lines_per_method = 50`, plus `S138`), file 1000 lines (`S104`), cognitive
+complexity 15 (`S3776`), cyclomatic complexity 10 (`CA1502`), parameters 7
+(`S107`), nesting depth 3 (`S134`). Class 500 lines has no direct analyzer
+rule; it is enforced by the review skill's responsibility check
+(ST-PAT-09/ST-PAT-10) and the file cap. Tests keep the caps as suggestions
+(long arrange blocks move into builders, ST-TEST-08).
 
 ## Adopt
 
@@ -33,28 +43,28 @@ Counts are open + resolved across the four mined projects. PR-only rounds
 | S2306 async/await as identifiers | 82 | SonarAnalyzer in build, error |
 | S6966 awaitable method should be used | 51 | SonarAnalyzer + CA1849, warning |
 | IDE0022 expression body | 20 | editorconfig style, warning |
-| S3776 cognitive complexity | 16 | SonarAnalyzer (threshold 15 = SG-TEST-08) |
+| S3776 cognitive complexity | 16 | SonarAnalyzer (threshold 15 = ST-TEST-08) |
 | S3358 nested ternary | 16 | SonarAnalyzer, warning |
-| CA1031 catch general exception | 16 | Roslyn, warning (SG-ERR-03) |
-| S107 too many parameters | 14 | SonarAnalyzer (threshold 7 = SG-TEST-08) |
+| CA1031 catch general exception | 16 | Roslyn, warning (ST-ERR-03) |
+| S107 too many parameters | 14 | SonarAnalyzer (threshold 7 = ST-TEST-08) |
 | S4136 overloads grouped | 12 | SonarAnalyzer, suggestion |
 | IDE0028 collection initialization | 8 + PR | editorconfig style, warning |
 | S2326 unused type parameters | 8 | SonarAnalyzer, warning |
 | IDE0007 use var | 7 | editorconfig style, warning |
 | S101 PascalCase types | 6 | naming rules + S101, warning |
 | S1192 duplicated string literals | 6 | SonarAnalyzer, suggestion |
-| S1135 TODO tags | 5 | suggestion; TODOs need issues (SG-FMT-12) |
+| S1135 TODO tags | 5 | suggestion; TODOs need issues (ST-FMT-12) |
 | S3267 loops to LINQ | 4 | SonarAnalyzer, suggestion |
 | S2743 static fields in generic types | 4 | SonarAnalyzer, warning |
 | S8969 redundant null-forgiving | 4 | SonarAnalyzer, warning |
 | S2365 properties copying collections | 4 | SonarAnalyzer, warning |
 | S3871 exception types public | 3 | SonarAnalyzer, warning |
 | SYSLIB1045 GeneratedRegex | 3 | Roslyn, warning |
-| docker:S6471 containers run as root | 3 | Dockerfile snippet below (SG-BUILD-06) |
+| docker:S6471 containers run as root | 3 | Dockerfile snippet below (ST-BUILD-06) |
 | S3011 reflection accessibility | 2 | SonarAnalyzer, warning |
 | S2436 too many generic parameters | 2 | SonarAnalyzer, suggestion |
 | CA1716 keyword-conflicting identifiers | 2 | Roslyn, warning |
-| S6562 DateTimeKind on new DateTime | 2 | SonarAnalyzer, warning (SG-TIME-03) |
+| S6562 DateTimeKind on new DateTime | 2 | SonarAnalyzer, warning (ST-TIME-03) |
 | S6444 regex timeout | 2 | SonarAnalyzer, warning |
 | S3220 params overload ambiguity | 2 | SonarAnalyzer, suggestion |
 | S127 loop stop condition | 2 | SonarAnalyzer, warning |
@@ -63,7 +73,7 @@ Counts are open + resolved across the four mined projects. PR-only rounds
 | githubactions:S7636 secrets in run | 2 + PR | CI snippet below |
 | githubactions:S8233/S8264 job permissions | 3 | CI snippet below |
 | CA1861 constant array arguments | PR | Roslyn, warning (also in tests) |
-| S125 commented-out code | 1 | SonarAnalyzer, warning (SG-FMT-11) |
+| S125 commented-out code | 1 | SonarAnalyzer, warning (ST-FMT-11) |
 | S2245 insecure Random | 1 | SonarAnalyzer + CA5394, warning |
 | S2178 short-circuit logic | 1 | SonarAnalyzer, warning |
 | S3218 inner class shadowing | 1 | SonarAnalyzer, warning |
@@ -78,9 +88,9 @@ Counts are open + resolved across the four mined projects. PR-only rounds
 | IDE0021 expression-body constructor | 1 | editorconfig style, warning |
 | CS9236 lambda binding | 1 | compiler warning (already build-visible) |
 
-Not build-enforceable, handled elsewhere: new-code coverage (SG-GATE-01)
+Not build-enforceable, handled elsewhere: new-code coverage (ST-GATE-01)
 is a test-writing discipline — run the local scanner before push
-(SG-GATE-02):
+(ST-GATE-02):
 
 ```text
 dotnet sonarscanner begin /k:"<project-key>" /d:sonar.host.url="https://sonar.hassanragai.dev" /d:sonar.token="$SONAR_TOKEN"
@@ -109,7 +119,7 @@ jobs:
         run: dotnet restore --locked-mode
 ```
 
-Containers run as a non-root user (SG-BUILD-06):
+Containers run as a non-root user (ST-BUILD-06):
 
 ```dockerfile
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
@@ -119,7 +129,7 @@ USER $APP_UID
 ## ReSharper/Rider profile items
 
 Spaced parentheses (`if ( x )`), spaced attribute brackets and
-column-aligned `=` (SG-FMT-01/02) have no Visual Studio/Roslyn
+column-aligned `=` (ST-FMT-01/02) have no Visual Studio/Roslyn
 editorconfig keys. The pack carries best-effort `resharper_*` keys;
 the exact profile lives in Rider settings. Reviews flag deviations at
 LOW/nitpick only where tooling does not catch them.
@@ -128,4 +138,4 @@ LOW/nitpick only where tooling does not catch them.
 
 Pack version tracks the guide: v1.1 (2026-12-02). Analyzer pins carry
 health-gate evidence in `Directory.Packages.props`; re-check quarterly
-(SG-DEP-05).
+(ST-DEP-05).

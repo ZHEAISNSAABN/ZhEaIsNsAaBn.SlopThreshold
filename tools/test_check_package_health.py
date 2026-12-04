@@ -15,60 +15,60 @@ def entry(version, published, licence="MIT", tfms=("net8.0",), vulns=None, depre
 
 class TestNuGetGrading(unittest.TestCase):
     def test_healthy_passes(self):
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], GH_OK, TODAY)
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], GH_OK, TODAY, vulns=[])
         self.assertEqual("PASS", v)
 
     def test_old_release_fails(self):
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2024-01-01T00:00:00Z")], GH_OK, TODAY)
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2024-01-01T00:00:00Z")], GH_OK, TODAY)
         self.assertEqual("FAIL", v)
-        self.assertTrue(any("SG-DEP-02" in x for x in r))
+        self.assertTrue(any("ST-DEP-02" in x for x in r))
 
     def test_warn_band(self):
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2025-08-01T00:00:00Z")], GH_OK, TODAY)
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2025-08-01T00:00:00Z")], GH_OK, TODAY)
         self.assertEqual("WARN", v)
 
     def test_prerelease_only_fails(self):
-        v, _, _ = grade_nuget("Pkg", None, [entry("1.0.0-beta.1", "2026-10-01T00:00:00Z")], GH_OK, TODAY)
+        v, _, _ = grade_nuget(None, [entry("1.0.0-beta.1", "2026-10-01T00:00:00Z")], GH_OK, TODAY)
         self.assertEqual("FAIL", v)
 
     def test_advisory_on_pinned_fails(self):
         entries = [entry("1.0.0", "2026-01-01T00:00:00Z", vulns=[{"advisoryUrl": "https://x/GHSA-1"}]),
                    entry("2.0.0", "2026-10-01T00:00:00Z")]
-        v, r, _ = grade_nuget("Pkg", "1.0.0", entries, GH_OK, TODAY)
+        v, r, _ = grade_nuget("1.0.0", entries, GH_OK, TODAY)
         self.assertEqual("FAIL", v)
         self.assertTrue(any("GHSA-1" in x for x in r))
 
     def test_copyleft_fails_but_build_only_warns(self):
         entries = [entry("1.0.0", "2026-10-01T00:00:00Z", licence="LGPL-3.0-only")]
-        v, _, _ = grade_nuget("Pkg", "1.0.0", entries, GH_OK, TODAY)
+        v, _, _ = grade_nuget("1.0.0", entries, GH_OK, TODAY)
         self.assertEqual("FAIL", v)
-        v2, _, _ = grade_nuget("Pkg", "1.0.0", entries, GH_OK, TODAY, build_only=True)
+        v2, _, _ = grade_nuget("1.0.0", entries, GH_OK, TODAY, build_only=True)
         self.assertEqual("WARN", v2)
 
     def test_archived_and_stale_commit_fail(self):
         gh = {"archived": True, "last_commit": "2024-06-01", "open_prs": 80, "unanswered_recent": 4}
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], gh, TODAY)
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], gh, TODAY)
         self.assertEqual("FAIL", v)
         self.assertTrue(any("archived" in x for x in r))
         self.assertTrue(any("open PRs" in x for x in r))
 
     def test_compat_only_tfm_warns(self):
-        v, r, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("netstandard2.0",))], GH_OK, TODAY)
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("netstandard2.0",))], GH_OK, TODAY)
         self.assertEqual("WARN", v)
 
     def test_deprecated_fails(self):
-        v, _, _ = grade_nuget("Pkg", "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", deprecated=True)], GH_OK, TODAY)
+        v, _, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", deprecated=True)], GH_OK, TODAY)
         self.assertEqual("FAIL", v)
 
 class TestNpmGrading(unittest.TestCase):
     def test_npm_healthy(self):
         registry = {"dist-tags": {"latest": "1.2.0"}, "time": {"1.2.0": "2026-09-01T00:00:00Z"}, "license": "MIT"}
-        v, _, _ = grade_npm("pkg", registry, GH_OK, TODAY)
+        v, _, _ = grade_npm(registry, GH_OK, TODAY, vulns=[])
         self.assertEqual("PASS", v)
 
     def test_npm_old_fails(self):
         registry = {"dist-tags": {"latest": "1.2.0"}, "time": {"1.2.0": "2023-01-01T00:00:00Z"}, "license": "MIT"}
-        v, _, _ = grade_npm("pkg", registry, GH_OK, TODAY)
+        v, _, _ = grade_npm(registry, GH_OK, TODAY)
         self.assertEqual("FAIL", v)
 
 class TestPropsParsing(unittest.TestCase):
@@ -91,3 +91,26 @@ class TestBypass(unittest.TestCase):
         ex = {"rxjs": {"bypass": {"approved": "A", "review": "2026-01-01"}}}
         v, _ = apply_bypass("rxjs", "FAIL", ["old release"], ex, TODAY)
         self.assertEqual("FAIL", v)
+
+class TestVulns(unittest.TestCase):
+    def test_parse_osv_extracts_fixed_and_cve(self):
+        from check_package_health import parse_osv_vulns
+        payload = {"vulns": [{"id": "GHSA-5crp-9r3c-p9vr", "aliases": ["CVE-2024-21907"],
+                              "database_specific": {"severity": "HIGH"},
+                              "affected": [{"ranges": [{"events": [{"introduced": "0"}, {"fixed": "13.0.1"}]}]}]}]}
+        vulns = parse_osv_vulns(payload)
+        self.assertEqual(1, len(vulns))
+        self.assertEqual("CVE-2024-21907", vulns[0]["cve"])
+        self.assertEqual("13.0.1", vulns[0]["fixed"])
+        self.assertEqual("high", vulns[0]["severity"])
+
+    def test_withdrawn_vulns_skipped(self):
+        from check_package_health import parse_osv_vulns
+        self.assertEqual([], parse_osv_vulns({"vulns": [{"id": "X", "withdrawn": "2026-01-01"}]}))
+
+    def test_grade_vulns_fails_with_fix_hint(self):
+        from check_package_health import grade_vulns
+        fails, facts = [], {}
+        grade_vulns([{"id": "GHSA-x", "cve": "CVE-1", "severity": "high", "fixed": "2.0.0"}], "1.0.0", fails, facts)
+        self.assertIn("fixed in 2.0.0", fails[0])
+        self.assertEqual(1, facts["vulns"])

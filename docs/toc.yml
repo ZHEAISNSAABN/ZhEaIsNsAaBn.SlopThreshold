@@ -2,3 +2,21 @@
   href: index.md
 - name: Style Guide
   href: style-guide.md
+- name: AI hooks
+  href: ai-hooks.md
+- name: Packs and skill
+  items:
+    - name: EditorConfig pack
+      href: files/packs/editorconfig-pack/README.md
+    - name: Frontend lint pack
+      href: files/packs/frontend-lint-pack/README.md
+    - name: Three-layer wiring
+      href: files/packs/three-layer-wiring/README.md
+    - name: Review skill
+      href: files/skill/stack_code_review/SKILL.md
+    - name: Starter guide (app)
+      href: files/packs/project-guide-starters/app-STYLE_GUIDE.md
+    - name: Starter guide (library)
+      href: files/packs/project-guide-starters/library-STYLE_GUIDE.md
+    - name: Starter guide (frontend)
+      href: files/packs/project-guide-starters/frontend-STYLE_GUIDE.md
