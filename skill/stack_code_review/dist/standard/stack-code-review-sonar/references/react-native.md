@@ -54,4 +54,4 @@ Sources: Expo's official agent skills (`expo/skills`, MIT) and AI docs (docs.exp
 
 ## Enforcement (recommend in repo)
 - `eslint-config-expo` (or `@react-native/eslint-config`), `eslint-plugin-react-hooks` recommended, `typescript-eslint` strict.
-- `npx expo-doctor` in CI.
+- `expo-doctor` in CI, pinned as a devDependency.
