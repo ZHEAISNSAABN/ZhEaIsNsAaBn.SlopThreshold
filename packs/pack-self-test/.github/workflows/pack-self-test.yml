@@ -7,17 +7,17 @@ name: pack-self-test
 # actionlint/hadolint/gitleaks fixtures.
 #
 # Adoption: copy this file to the repository root .github/workflows/ and
-# adjust the stack-code-review-install/ path prefix if the packs live
+# adjust the slopthreshold-install/ path prefix if the packs live
 # elsewhere (or set PACK_ROOT for the runner step).
 
 on:
   workflow_dispatch:
   pull_request:
     paths:
-      - 'stack-code-review-install/**'
+      - 'slopthreshold-install/**'
   push:
     paths:
-      - 'stack-code-review-install/**'
+      - 'slopthreshold-install/**'
 
 permissions: {}
 
@@ -33,11 +33,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          global-json-file: stack-code-review-install/editorconfig-pack/global.json
+          global-json-file: slopthreshold-install/editorconfig-pack/global.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - name: Run pack self-test
         env:
-          PACK_ROOT: ${{ github.workspace }}/stack-code-review-install
-        run: python3 stack-code-review-install/pack-self-test/run_local.py
+          PACK_ROOT: ${{ github.workspace }}/slopthreshold-install
+        run: python3 slopthreshold-install/pack-self-test/run_local.py

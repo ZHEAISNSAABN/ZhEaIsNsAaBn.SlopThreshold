@@ -84,26 +84,26 @@ jobs:
 
       # SARIF uploads need a writable token; fork PRs get a read-only one,
       # so uploads run on same-repo events only (the scan still gates).
-      - name: Upload SkillSpector SARIF (stack-code-review)
+      - name: Upload SkillSpector SARIF (slopthreshold-review)
         if: always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
-          sarif_file: artifacts/skillspector-sarif/stack-code-review.sarif
-          category: skillspector/stack-code-review
+          sarif_file: artifacts/skillspector-sarif/slopthreshold-review.sarif
+          category: skillspector/slopthreshold-review
 
-      - name: Upload SkillSpector SARIF (stack-code-review-sonar)
+      - name: Upload SkillSpector SARIF (slopthreshold-review-sonar)
         if: always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
-          sarif_file: artifacts/skillspector-sarif/stack-code-review-sonar.sarif
-          category: skillspector/stack-code-review-sonar
+          sarif_file: artifacts/skillspector-sarif/slopthreshold-review-sonar.sarif
+          category: skillspector/slopthreshold-review-sonar
 
-      - name: Upload SkillSpector SARIF (stack-code-review-full)
+      - name: Upload SkillSpector SARIF (slopthreshold-review-zheaisnsaabn)
         if: always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
-          sarif_file: artifacts/skillspector-sarif/stack-code-review-full.sarif
-          category: skillspector/stack-code-review-full
+          sarif_file: artifacts/skillspector-sarif/slopthreshold-review-zheaisnsaabn.sarif
+          category: skillspector/slopthreshold-review-zheaisnsaabn
 
       - name: Upload scan JSON for the reports build
         if: always()
@@ -168,10 +168,10 @@ jobs:
       - name: Skill variants rebuild cleanly
         shell: bash
         run: |
-          python3 skill/stack_code_review/build_variants.py
+          python3 skill/slopthreshold_review/build_variants.py
           rm -rf skills && mkdir skills
-          cp -r skill/stack_code_review/dist/standard/stack-code-review skill/stack_code_review/dist/standard/stack-code-review-sonar skill/stack_code_review/dist/standard/stack-code-review-full skills/
-          git diff --exit-code -- skill/stack_code_review/dist skills
+          cp -r skill/slopthreshold_review/dist/standard/slopthreshold-review skill/slopthreshold_review/dist/standard/slopthreshold-review-sonar skill/slopthreshold_review/dist/standard/slopthreshold-review-zheaisnsaabn skills/
+          git diff --exit-code -- skill/slopthreshold_review/dist skills
 
       - name: zh smoke test
         shell: bash
@@ -234,13 +234,13 @@ jobs:
       - name: Ruff (layer 1 Python lint)
         run: |
           python3 -m pip install --quiet --require-hashes -r tools/requirements-test.txt
-          python3 -m ruff check tools/ skill/stack_code_review/build_variants.py
+          python3 -m ruff check tools/ skill/slopthreshold_review/build_variants.py
 
       - name: Test coverage and Allure results
         id: coverage
         run: |
           python3 -m pip install --quiet --require-hashes -r tools/requirements-test.txt
-          python3 -m coverage run --source=tools,skill/stack_code_review,pypi,pypi-prefix/src -m pytest tools -q --alluredir=artifacts/allure-results --junitxml=artifacts/junit.xml -p no:cacheprovider
+          python3 -m coverage run --source=tools,skill/slopthreshold_review,pypi,pypi-prefix/src -m pytest tools -q --alluredir=artifacts/allure-results --junitxml=artifacts/junit.xml -p no:cacheprovider
           python3 -m coverage xml -o artifacts/coverage.xml
           python3 -m coverage json -o artifacts/coverage-summary.json
           python3 -m coverage html -d artifacts/reports-input/coverage

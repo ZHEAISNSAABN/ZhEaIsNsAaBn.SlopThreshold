@@ -1,5 +1,17 @@
-- name: Home
+- name: Start here
   href: index.md
+- name: Choose your edition
+  href: choose-edition.md
+- name: Install
+  href: install.md
+- name: First review
+  href: first-review.md
+- name: Adopt in a repo
+  href: adopt.md
+- name: SonarQube
+  href: sonar.md
+- name: Troubleshooting
+  href: troubleshooting.md
 - name: Style Guide
   href: style-guide.md
 - name: AI hooks
@@ -12,8 +24,8 @@
       href: files/packs/frontend-lint-pack/README.md
     - name: Three-layer wiring
       href: files/packs/three-layer-wiring/README.md
-    - name: Review skill
-      href: files/skill/stack_code_review/SKILL.md
+    - name: Review skill source
+      href: files/skill/slopthreshold_review/SKILL.md
     - name: Starter guide (app)
       href: files/packs/project-guide-starters/app-STYLE_GUIDE.md
     - name: Starter guide (library)
