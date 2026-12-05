@@ -161,7 +161,7 @@ DEFAULT_GENERALIZED_CANDIDATES = [
     "GENERALIZED_STYLE_GUIDE.md",
     "tools/STYLE_GUIDE.generalized.md",
     "docs/style-guide.md",
-    "~/workspace/stack-code-review-install/generalized-style-guide/STYLE_GUIDE.md",
+    "~/workspace/slopthreshold-review-install/generalized-style-guide/STYLE_GUIDE.md",
 ]
 
 # Sentinel for validate(): callers that predate v2 and pass no
