@@ -95,6 +95,20 @@ class BuildVariantsTests(unittest.TestCase):
         self.assertNotIn("Muse only line.", body)
         self.assertIn("All variants built", buf.getvalue())
 
+    def test_muse_editions_name_their_own_folder(self):
+        (self.here / "SKILL.source.md").write_text(
+            SKILL + "\n<!-- muse-only -->\nRefs: `~/workspace/custom-skills/stack_code_review/references/`\n<!-- /muse-only -->\n",
+            encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(bv.build(), 0)
+        dist = self.here / "dist"
+        v1 = (dist / "v1-public" / "stack_code_review" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("custom-skills/stack_code_review/references/", v1)
+        v3 = (dist / "v3-full" / "stack_code_review_full" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("custom-skills/stack_code_review_full/references/", v3)
+        self.assertNotIn("custom-skills/stack_code_review/references/", v3)
+
     def test_house_token_leak_fails(self):
         (self.here / "references" / "dotnet.md").write_text("uses ZhEaIsNsAaBn.Sql\n", encoding="utf-8")
         buf = io.StringIO()

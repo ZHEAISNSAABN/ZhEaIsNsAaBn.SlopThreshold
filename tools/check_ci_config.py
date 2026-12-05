@@ -443,6 +443,9 @@ def _candidates_for_root(p):
     if not wf.is_dir():
         return [f for f in sorted(p.rglob("*.y*ml")) if not _skipped(f)]
     candidates = [f for f in sorted(wf.rglob("*.y*ml")) if not _skipped(f)]
+    # Shipped pack workflow templates are held to the same rules as the
+    # repo's own workflows (ST-CI-08 included): scan packs/*/.github too.
+    candidates += [f for f in sorted(p.glob("packs/*/.github/workflows/*.y*ml")) if not _skipped(f)]
     actions = p / GITHUB_DIR / "actions"
     if actions.is_dir():
         candidates += sorted(actions.glob("*/action.y*ml"))

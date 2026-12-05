@@ -23,7 +23,7 @@ import sys
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from http_util import open_https  # noqa: E402
+from http_util import no_redirect_opener, open_https  # noqa: E402
 
 MARKER = "<!-- slopthreshold-gate -->"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -53,7 +53,9 @@ def _sonar_scope(env):
 def _fetch_sonar_payload(url, token):
     headers = {"Authorization": f"Bearer {token}", "User-Agent": "slopthreshold-pr-comment"}
     try:
-        with open_https(url, headers=headers, timeout=30) as resp:
+        # No-redirect opener: the default opener would copy the
+        # Authorization header to a redirect target, even cross-host.
+        with open_https(url, headers=headers, timeout=30, opener=no_redirect_opener()) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return _FETCH_FAILED
