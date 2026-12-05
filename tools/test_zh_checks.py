@@ -101,13 +101,13 @@ class TagsHealthCharsTests(ZhTestCase):
         with mock.patch.object(zh, "run", side_effect=[(0, "ok"), (1, "FAIL bad")]):
             worst, details = zh._health_results(pathlib.Path("h.py"), [["--props", "a"], ["--npm", "b"]])
         self.assertEqual(worst, "fail")
-        self.assertEqual(details, ["ok", "FAIL bad"])
+        self.assertEqual(details, ["a: ok", "b: FAIL bad"])
 
     def test_check_health_paths(self):
         with mock.patch.object(zh, "find_tool", return_value=None):
             self.assertEqual(zh.check_health(args())["status"], "skip")
         with mock.patch.object(zh, "find_tool", return_value=pathlib.Path("h.py")):
-            self.assertEqual(zh.check_health(args())["detail"], "no Directory.Packages.props or package.json")
+            self.assertEqual(zh.check_health(args())["detail"], "no Directory.Packages.props or package.json found (root or nested app roots)")
             with mock.patch.object(zh, "staged_files", return_value=[]):
                 self.assertEqual(zh.check_health(args(staged=True))["detail"], "pins unchanged")
         self.write("package.json")
@@ -151,7 +151,7 @@ class FormatLintSecretsTests(ZhTestCase):
     def test_format_dotnet_and_prettier(self):
         with mock.patch.object(zh.shutil, "which", return_value=None):
             self.assertIsNone(zh._format_dotnet(args()))
-            self.assertIsNone(zh._format_prettier(args()))
+            self.assertEqual(zh._format_prettier(args()), [])
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/dotnet"):
             self.assertIsNone(zh._format_dotnet(args()))  # no project
         self.write("App.csproj")
@@ -159,17 +159,18 @@ class FormatLintSecretsTests(ZhTestCase):
              mock.patch.object(zh, "run", return_value=(0, "")):
             self.assertEqual(zh._format_dotnet(args()), ("dotnet-format", 0))
         self.write(".prettierrc.json")
+        self.write("package.json")
         pathlib.Path("node_modules").mkdir()
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/npx"), \
              mock.patch.object(zh, "run", return_value=(1, "")):
-            self.assertEqual(zh._format_prettier(args()), ("prettier", 1))
+            self.assertEqual(zh._format_prettier(args()), [("prettier", 1)])
 
     def test_check_format_skip_and_run(self):
         with mock.patch.object(zh, "_format_dotnet", return_value=None), \
-             mock.patch.object(zh, "_format_prettier", return_value=None):
+             mock.patch.object(zh, "_format_prettier", return_value=[]):
             self.assertEqual(zh.check_format(args())["status"], "skip")
         with mock.patch.object(zh, "_format_dotnet", return_value=("dotnet-format", 1)), \
-             mock.patch.object(zh, "_format_prettier", return_value=None):
+             mock.patch.object(zh, "_format_prettier", return_value=[]):
             self.assertEqual(zh.check_format(args())["status"], "fail")
 
     def test_node_linter_ready(self):
@@ -186,17 +187,18 @@ class FormatLintSecretsTests(ZhTestCase):
         self.assertEqual(zh._lint_files(args(), [], (".ts",), ["src"]), ["src"])
 
     def test_lint_eslint_stylelint(self):
+        self.write("package.json")
         with mock.patch.object(zh, "_node_linter_ready", return_value=False):
-            self.assertIsNone(zh._lint_eslint(args(), []))
-            self.assertIsNone(zh._lint_stylelint(args(), []))
+            self.assertEqual(zh._lint_eslint(args(), []), [])
+            self.assertEqual(zh._lint_stylelint(args(), []), [])
         with mock.patch.object(zh, "_node_linter_ready", return_value=True), \
              mock.patch.object(zh, "_lint_files", return_value=[]):
-            self.assertIsNone(zh._lint_eslint(args(), []))
+            self.assertEqual(zh._lint_eslint(args(), []), [])
         with mock.patch.object(zh, "_node_linter_ready", return_value=True), \
              mock.patch.object(zh, "_lint_files", return_value=["a.ts"]), \
              mock.patch.object(zh, "run", return_value=(0, "")):
-            self.assertEqual(zh._lint_eslint(args(), []), ("eslint", 0))
-            self.assertEqual(zh._lint_stylelint(args(), []), ("stylelint", 0))
+            self.assertEqual(zh._lint_eslint(args(), []), [("eslint", 0)])
+            self.assertEqual(zh._lint_stylelint(args(), []), [("stylelint", 0)])
 
     def test_lint_actionlint_hadolint(self):
         with mock.patch.object(zh.shutil, "which", return_value=None):
@@ -219,14 +221,14 @@ class FormatLintSecretsTests(ZhTestCase):
         self.assertIn("npm ci", zh._lint_skip_hint())
         pathlib.Path("node_modules").mkdir()
         self.assertEqual(zh._lint_skip_hint(), "no linters apply")
-        with mock.patch.object(zh, "_lint_eslint", return_value=None), \
-             mock.patch.object(zh, "_lint_stylelint", return_value=None), \
+        with mock.patch.object(zh, "_lint_eslint", return_value=[]), \
+             mock.patch.object(zh, "_lint_stylelint", return_value=[]), \
              mock.patch.object(zh, "_lint_actionlint", return_value=None), \
              mock.patch.object(zh, "_lint_hadolint", return_value=None), \
              mock.patch.object(zh, "_lint_ruff", return_value=None):
             self.assertEqual(zh.check_lint(args())["status"], "skip")
-        with mock.patch.object(zh, "_lint_eslint", return_value=("eslint", 0)), \
-             mock.patch.object(zh, "_lint_stylelint", return_value=None), \
+        with mock.patch.object(zh, "_lint_eslint", return_value=[("eslint", 0)]), \
+             mock.patch.object(zh, "_lint_stylelint", return_value=[]), \
              mock.patch.object(zh, "_lint_actionlint", return_value=None), \
              mock.patch.object(zh, "_lint_hadolint", return_value=None), \
              mock.patch.object(zh, "_lint_ruff", return_value=("ruff", 0)):

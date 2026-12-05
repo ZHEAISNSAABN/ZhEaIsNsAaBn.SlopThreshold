@@ -112,8 +112,11 @@ The reviewer's job is the responsibility the numbers cannot see:
 
 ## Human characters (ST-FMT-13/14/15)
 
-The `zh chars` checker owns the deterministic part (non-ASCII, invisible and
-bidi characters) - never re-report its findings. The reviewer's judgment
-calls: homoglyph identifiers that pass ASCII checks in another script's
-lookalike form, emoji or decorative symbols in comments, and non-ASCII
-literals that claim an ST-FMT-15 override the diff does not actually need.
+The `zh chars` checker owns the deterministic part (invisible/bidi
+characters, typographic characters in code, mixed-script identifiers,
+grouped language warnings) - never re-report its findings. The reviewer's
+judgment calls: homoglyph identifiers in another script's lookalike form,
+emoji or decorative symbols in comments, human-language literals that
+belong in localization resources, and ST-FMT-15 overrides the diff does
+not actually need. Letters in a declared content language are not a
+finding.

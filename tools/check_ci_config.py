@@ -417,6 +417,25 @@ def _timeout_finding(path, lines, text):
     return (str(path), 1, f"WARN ST-CI-05: {len(jobs) - timeouts} job(s) without timeout-minutes")
 
 
+def _concurrency_finding(path, lines, text):
+    """ST-CI-05 warning when a workflow never cancels superseded runs.
+
+    A newer run on the same pull request or branch should cancel the
+    older one (concurrency group + cancel-in-progress), except release
+    workflows, which queue instead of cancelling a publish."""
+    if is_action_file(path):
+        return None
+    if not _job_start_lines(lines):
+        return None
+    if re.search(r"^concurrency:\s*$", text, re.MULTILINE):
+        return None
+    if re.search(r"^\s+concurrency:\s*$", text, re.MULTILINE):
+        return None
+    return (str(path), 1,
+            "WARN ST-CI-05: no concurrency group - superseded runs on the "
+            "same PR/branch are not cancelled")
+
+
 def check_file(path):
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -432,6 +451,9 @@ def check_file(path):
     timeout = _timeout_finding(path, lines, text)
     if timeout is not None:
         findings.append(timeout)
+    concurrency = _concurrency_finding(path, lines, text)
+    if concurrency is not None:
+        findings.append(concurrency)
     return findings
 
 
