@@ -1,0 +1,3 @@
+name: slopthreshold_review_sonar
+description: >-
+  SlopThreshold Review (Sonar): review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code with a tiered style guide, a third-party health gate, and SonarQube awareness: gate reading, repeat mining into local enforcement, and severity-drift checks - without re-reporting what Sonar already owns.

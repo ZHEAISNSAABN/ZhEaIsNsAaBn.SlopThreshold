@@ -1,0 +1,3 @@
+name: slopthreshold_review_zheaisnsaabn
+description: >-
+  SlopThreshold Review (ZhEaIsNsAaBn Libraries): review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. For ZhEaIsNsAaBn-adopting repositories.

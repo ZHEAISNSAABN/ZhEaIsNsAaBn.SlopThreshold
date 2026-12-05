@@ -71,7 +71,7 @@ printed — inspect the scratch project there before touching a pack.
 
 Copy `.github/workflows/pack-self-test.yml` to the repository root
 `.github/workflows/`. The workflow assumes the packs live under
-`stack-code-review-install/`; adjust the path prefix (and the
+`slopthreshold-install/`; adjust the path prefix (and the
 `global-json-file` path) if your layout differs. Actions are pinned by
 commit SHA (checkout v7.0.1, setup-dotnet v6.1.0, setup-node v7.1.0),
 permissions are least-privilege (`contents: read` on the single job), and
