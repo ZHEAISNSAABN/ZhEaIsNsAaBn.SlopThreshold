@@ -177,7 +177,7 @@ def _scan_line(ctx, lineno, line):
 
 def _scan_char(ctx, lineno, col, ch):
     result, path = ctx["result"], ctx["path"]
-    kind, declared, allowed = ctx["kind"], ctx["declared"], ctx["allowed"]
+    kind, allowed = ctx["kind"], ctx["allowed"]
     bucket = bucket_of(ch)
     if bucket is None:
         return
@@ -189,20 +189,31 @@ def _scan_char(ctx, lineno, col, ch):
     if allowed:
         return
     if bucket == "language":
-        script = script_of(ch)
-        result["language"][script] += 1
-        key = "language_declared" if (kind == "content" and script in declared) else "language"
-        if key == "language":
-            result["language_warn"][script] += 1
-        _note(result, key, lineno, col, _describe(ch))
+        _scan_language(ctx, lineno, col, ch)
     elif bucket == "typographic":
-        key = "typographic" if kind == "code" else "typographic_content"
-        _note(result, key, lineno, col, _describe(ch))
-        if kind == "code":
-            result["errors"].append((str(path), lineno, col,
-                                     f"{_describe(ch)} (typographic character in code)"))
+        _scan_typographic(ctx, lineno, col, ch)
     elif bucket == "symbol" and kind == "code":
         _note(result, "symbol", lineno, col, _describe(ch))
+
+
+def _scan_language(ctx, lineno, col, ch):
+    result = ctx["result"]
+    script = script_of(ch)
+    result["language"][script] += 1
+    declared_content = ctx["kind"] == "content" and script in ctx["declared"]
+    key = "language_declared" if declared_content else "language"
+    if key == "language":
+        result["language_warn"][script] += 1
+    _note(result, key, lineno, col, _describe(ch))
+
+
+def _scan_typographic(ctx, lineno, col, ch):
+    result, path = ctx["result"], ctx["path"]
+    key = "typographic" if ctx["kind"] == "code" else "typographic_content"
+    _note(result, key, lineno, col, _describe(ch))
+    if ctx["kind"] == "code":
+        result["errors"].append((str(path), lineno, col,
+                                 f"{_describe(ch)} (typographic character in code)"))
 
 
 def check_file(path, strict_ascii, languages=()):
@@ -213,13 +224,15 @@ def check_file(path, strict_ascii, languages=()):
 
 def _git_files(root):
     git = shutil.which("git")
-    if not git:
+    root = root.resolve()
+    if not git or not root.is_dir():
         return None
     try:
+        # The scan root travels as cwd, never as a command argument.
         proc = subprocess.run(
-            [git, "-C", str(root), "ls-files", "--cached", "--others",
+            [git, "ls-files", "--cached", "--others",
              "--exclude-standard", "-z"],
-            capture_output=True, timeout=30, check=False)
+            cwd=str(root), capture_output=True, timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode != 0:
@@ -274,10 +287,23 @@ def summarize(per_file, checked, strict):
     language_scripts = Counter()
     for _, analysis in per_file:
         language_scripts.update(analysis["language_warn"])
-    lines = []
     errors = totals["invisible"] + totals["typographic"] + totals["homoglyph"]
     warnings = (totals["typographic_content"] + totals["language"]
                 + totals["symbol"])
+    lines = _error_lines(per_file, totals)
+    lines.extend(_warn_lines(per_file, totals, language_scripts))
+    unreadable = [p for p, a in per_file if a["unreadable"]]
+    if unreadable:
+        errors += len(unreadable)
+        lines.append(f"ERROR unreadable as UTF-8: {len(unreadable)} file(s): "
+                     + ", ".join(unreadable[:MAX_EXAMPLES]))
+    lines.append(f"checked {checked} file(s), {errors} error(s), {warnings} warning(s)")
+    failed = errors > 0 or (strict and warnings > 0)
+    return lines, failed
+
+
+def _error_lines(per_file, totals):
+    lines = []
     if totals["invisible"]:
         lines.append(
             f"ERROR invisible/bidi/BOM (ST-FMT-14): {totals['invisible']} in "
@@ -295,6 +321,11 @@ def summarize(per_file, checked, strict):
             f"ERROR mixed-script identifier (ST-FMT-13): {totals['homoglyph']} in "
             f"{_bucket_files(per_file, 'homoglyph')} file(s); examples: "
             f"{_format_examples(per_file, 'homoglyph')}")
+    return lines
+
+
+def _warn_lines(per_file, totals, language_scripts):
+    lines = []
     if totals["typographic_content"]:
         lines.append(
             f"WARN typographic in content files (ST-FMT-13): "
@@ -321,14 +352,7 @@ def summarize(per_file, checked, strict):
             f"WARN symbols in code (ST-FMT-15): {totals['symbol']} in "
             f"{_bucket_files(per_file, 'symbol')} file(s); examples: "
             f"{_format_examples(per_file, 'symbol')}")
-    unreadable = [p for p, a in per_file if a["unreadable"]]
-    if unreadable:
-        errors += len(unreadable)
-        lines.append(f"ERROR unreadable as UTF-8: {len(unreadable)} file(s): "
-                     + ", ".join(unreadable[:MAX_EXAMPLES]))
-    lines.append(f"checked {checked} file(s), {errors} error(s), {warnings} warning(s)")
-    failed = errors > 0 or (strict and warnings > 0)
-    return lines, failed
+    return lines
 
 
 def main(argv=None):

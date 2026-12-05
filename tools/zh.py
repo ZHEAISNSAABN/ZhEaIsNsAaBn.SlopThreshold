@@ -57,6 +57,7 @@ CSPROJ_GLOB = "*.csproj"
 SLN_GLOB = "*.sln*"
 CHECK_CI_CONFIG_PY = "check_ci_config.py"
 CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
+WORKFLOWS_DIR = ".github/workflows"
 
 
 def find_tool(*relative_candidates):
@@ -240,7 +241,7 @@ def _zizmor_result():
     """ST-CI-12: workflow security lint via zizmor when installed."""
     if not shutil.which("zizmor"):
         return None
-    targets = [d for d in (".github/workflows", ".github/actions") if pathlib.Path(d).is_dir()]
+    targets = [d for d in (WORKFLOWS_DIR, ".github/actions") if pathlib.Path(d).is_dir()]
     targets += sorted(str(p) for p in pathlib.Path("packs").glob("*/.github/workflows") if p.is_dir())
     if not targets:
         return None
@@ -251,7 +252,7 @@ def _zizmor_result():
 
 
 def _workflow_mentions(needle):
-    workflows = pathlib.Path(".github/workflows")
+    workflows = pathlib.Path(WORKFLOWS_DIR)
     if not workflows.is_dir():
         return False
     for wf in list(workflows.glob("*.yml")) + list(workflows.glob("*.yaml")):
@@ -477,7 +478,7 @@ def _lint_stylelint(args, staged):
 def _lint_actionlint():
     if not shutil.which("actionlint"):
         return None
-    if not pathlib.Path(".github/workflows").is_dir():
+    if not pathlib.Path(WORKFLOWS_DIR).is_dir():
         return None
     code, _ = run(["actionlint"])
     return ("actionlint", code)
@@ -541,28 +542,35 @@ def check_secrets(args):
     return result("secrets", "pass" if code == 0 else "fail", "clean" if code == 0 else "leaks found")
 
 
+def _npm_scripts(root):
+    try:
+        return json.loads((pathlib.Path(root) / PACKAGE_JSON)
+                          .read_text(encoding="utf-8")).get("scripts", {})
+    except (OSError, ValueError):
+        return {}
+
+
+def _npm_build_result(roots):
+    for root in roots:
+        if not (pathlib.Path(root) / "node_modules").is_dir():
+            continue
+        if root != "." and "typecheck" not in _npm_scripts(root):
+            continue
+        code, _ = run(["npm", "run", "typecheck"], cwd=root)
+        return result("build", "pass" if code == 0 else "fail",
+                      _root_label("npm typecheck", root))
+    first = roots[0]
+    hint = "run npm ci first" if first == "." else f"run npm ci in {first} first"
+    return result("build", "skip", hint)
+
+
 def check_build():
     if shutil.which("dotnet") and (list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "build"])
         return result("build", "pass" if code == 0 else "fail", "dotnet build")
     roots = _node_app_roots()
     if roots:
-        for root in roots:
-            if not (pathlib.Path(root) / "node_modules").is_dir():
-                continue
-            try:
-                scripts = json.loads((pathlib.Path(root) / PACKAGE_JSON)
-                                     .read_text(encoding="utf-8")).get("scripts", {})
-            except (OSError, ValueError):
-                scripts = {}
-            if root != "." and "typecheck" not in scripts:
-                continue
-            code, _ = run(["npm", "run", "typecheck"], cwd=root)
-            return result("build", "pass" if code == 0 else "fail",
-                          _root_label("npm typecheck", root))
-        first = roots[0]
-        hint = "run npm ci first" if first == "." else f"run npm ci in {first} first"
-        return result("build", "skip", hint)
+        return _npm_build_result(roots)
     return result("build", "skip", "nothing to build")
 
 
