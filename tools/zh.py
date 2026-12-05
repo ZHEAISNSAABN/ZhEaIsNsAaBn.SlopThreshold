@@ -70,8 +70,40 @@ def find_tool(*relative_candidates):
     return None
 
 
+def _windows_shim_cmd(resolved, rest):
+    """cmd.exe invocation for a .cmd/.bat shim (CreateProcess cannot run
+    batch files directly, which is how npx/npm ship on Windows)."""
+    comspec = os.environ.get("COMSPEC") or shutil.which("cmd") or "cmd.exe"
+    return [comspec, "/c", resolved, *rest]
+
+
+def _resolve_cmd(cmd):
+    """Resolve a bare tool name to its PATH entry; wrap Windows shims."""
+    if not cmd:
+        return cmd
+    name = cmd[0]
+    if os.name == "nt" and name.lower().endswith((".cmd", ".bat")):
+        return _windows_shim_cmd(name, cmd[1:])
+    if os.sep in name or pathlib.Path(name).is_file():
+        return cmd
+    resolved = shutil.which(name)
+    if not resolved:
+        return cmd
+    if os.name == "nt" and resolved.lower().endswith((".cmd", ".bat")):
+        return _windows_shim_cmd(resolved, cmd[1:])
+    return [resolved, *cmd[1:]]
+
+
 def run(cmd, cwd=None):
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    """Run a command; a missing/unrunnable tool is a result, not a crash.
+
+    Doctor and the checks probe optional tools on adopter machines
+    (Windows included): FileNotFoundError/OSError becomes exit 127 with
+    the reason, so callers render SKIP instead of a traceback."""
+    try:
+        proc = subprocess.run(_resolve_cmd(cmd), cwd=cwd, capture_output=True, text=True)
+    except OSError as exc:
+        return 127, f"could not run {cmd[0] if cmd else ''}: {exc}"
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
@@ -1212,11 +1244,15 @@ def doctor(args):
     rows = []
     for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "python3", "skillspector"]:
         path = shutil.which(tool)
-        version = ""
-        if path:
-            _, out = run([tool, "--version"])
-            version = out.splitlines()[0][:40] if out else ""
-        rows.append(result(tool, "pass" if path else "skip", version or "not installed"))
+        if not path:
+            rows.append(result(tool, "skip", "not installed"))
+            continue
+        code, out = run([path, "--version"])
+        version = out.splitlines()[0][:40] if out else ""
+        if code == 0:
+            rows.append(result(tool, "pass", version or path))
+        else:
+            rows.append(result(tool, "skip", f"found at {path} but --version failed"))
     rows.append(result("guide", "pass" if find_guide() else "skip", find_guide() or "no project guide"))
     rows.append(result("validator", "pass" if find_tool(VALIDATE_GUIDE_TAGS_PY, BYPASS_TAG_VALIDATOR_SCRIPT) else "skip", ""))
     rows.append(result("health", "pass" if find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT) else "skip", ""))

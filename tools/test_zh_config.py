@@ -230,6 +230,39 @@ class FirstRunFixTests(unittest.TestCase):
         self.assertEqual(out["status"], "skip")
         self.assertIn("zh adopt", out["detail"])
 
+    def test_run_missing_tool_is_a_result_not_a_crash(self):
+        # Windows first-run: probing an absent optional tool raised
+        # FileNotFoundError out of run() and crashed zh doctor.
+        code, out = zh.run(["zh-no-such-tool-xyz", "--version"])
+        self.assertEqual(code, 127)
+        self.assertIn("could not run", out)
+
+    def test_windows_shim_cmd_wraps_cmd_shims(self):
+        with mock.patch.dict(os.environ, {"COMSPEC": "C:\\Windows\\cmd.exe"}):
+            cmd = zh._windows_shim_cmd("C:\\nodejs\\npx.cmd", ["--version"])
+        self.assertEqual(cmd, ["C:\\Windows\\cmd.exe", "/c",
+                               "C:\\nodejs\\npx.cmd", "--version"])
+
+    def test_doctor_skips_missing_tools_without_crashing(self):
+        self._repo({"src/a.cs": "// ok\n"})
+        with mock.patch.object(zh.shutil, "which", return_value=None):
+            out = zh.doctor(types.SimpleNamespace(json=True))
+        self.assertEqual(out, 0)
+
+    def test_doctor_failed_version_probe_is_skip(self):
+        self._repo({"src/a.cs": "// ok\n"})
+        seen = {}
+
+        def fake_run(cmd, cwd=None):
+            seen["cmd"] = cmd
+            return 127, "could not run"
+
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/npx"), \
+             mock.patch.object(zh, "run", side_effect=fake_run):
+            code = zh.doctor(types.SimpleNamespace(json=True))
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["cmd"], ["/usr/bin/npx", "--version"])
+
     def test_tags_skip_names_adopt(self):
         self._repo({"src/a.cs": "// ok\n"})
         out = zh.check_tags(types.SimpleNamespace(guide=None))
