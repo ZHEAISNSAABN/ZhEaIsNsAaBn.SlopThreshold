@@ -38,8 +38,10 @@ class TestVerifyDigest(unittest.TestCase):
         run_local.verify_digest(self._file(data), hashlib.sha256(data).hexdigest())
 
     def test_rejects_mismatched_sha256(self):
+        path = self._file(b"tampered")
+        expected = hashlib.sha256(b"original").hexdigest()
         with self.assertRaises(RuntimeError):
-            run_local.verify_digest(self._file(b"tampered"), hashlib.sha256(b"original").hexdigest())
+            run_local.verify_digest(path, expected)
 
     def test_accepts_matching_sha512(self):
         data = b"sdk tarball bytes"
@@ -47,10 +49,10 @@ class TestVerifyDigest(unittest.TestCase):
             self._file(data), hashlib.sha512(data).hexdigest(), algorithm="sha512")
 
     def test_rejects_mismatched_sha512(self):
+        path = self._file(b"tampered")
+        expected = hashlib.sha512(b"original").hexdigest()
         with self.assertRaises(RuntimeError):
-            run_local.verify_digest(
-                self._file(b"tampered"), hashlib.sha512(b"original").hexdigest(),
-                algorithm="sha512")
+            run_local.verify_digest(path, expected, algorithm="sha512")
 
 
 class TestPinnedDownloads(unittest.TestCase):
