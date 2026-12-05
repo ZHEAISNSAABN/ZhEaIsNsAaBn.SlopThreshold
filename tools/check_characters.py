@@ -241,23 +241,29 @@ def _git_files(root):
     return [root / n for n in names]
 
 
+def _existing_files(candidates):
+    return [f for f in sorted(candidates) if f.is_file()]
+
+
+def _walk_files(p):
+    return [f for f in _existing_files(p.rglob("*"))
+            if not (set(f.parts) & SKIP_DIRS)]
+
+
+def _root_files(p):
+    if p.is_file():
+        return [p]
+    if not p.is_dir():
+        return []
+    git_files = _git_files(p)
+    if git_files is not None:
+        return _existing_files(git_files)
+    return _walk_files(p)
+
+
 def iter_files(roots):
     for root in roots:
-        p = pathlib.Path(root)
-        if p.is_file():
-            yield p
-            continue
-        if not p.is_dir():
-            continue
-        git_files = _git_files(p)
-        if git_files is not None:
-            for f in sorted(git_files):
-                if f.is_file():
-                    yield f
-            continue
-        for f in sorted(p.rglob("*")):
-            if f.is_file() and not (set(f.parts) & SKIP_DIRS):
-                yield f
+        yield from _root_files(pathlib.Path(root))
 
 
 def _is_allowed(path, patterns):
