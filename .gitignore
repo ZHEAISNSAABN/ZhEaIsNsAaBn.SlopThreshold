@@ -1,3 +1,4 @@
 docs/_site/
 artifacts/
 __pycache__/
+.ruff_cache/

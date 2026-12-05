@@ -63,6 +63,19 @@
 - High-frequency data (live streams, ticks, telemetry): batch/throttle sends, send deltas, avoid per-client loops; consider MessagePack; backplane (Redis/Azure SignalR) when scaled out.
 - Don't block in hub methods; pass cancellation for streaming.
 
+## .NET: Streaming and realtime (conditional checks)
+
+Apply only where the shape exists: bounded channels or queues, sequenced streams, hub subscriptions, reconnect/resync logic, or queued background work. Skip entirely on code without it.
+
+- **Ordered publishing (ST-MSG-06):** publishes awaited in order or sent through a bounded ordered channel. Flag `_ = Publish...` fire-and-forget on live paths; a synchronous publisher today does not excuse the call site.
+- **Bounded queues (ST-MSG-07, ST-OBS-06):** every bounded channel declares its full behavior (block, drop-oldest, drop-newest, reject) where it is created; routing/filtering happens before enqueue; drops increment a counter that status surfaces expose. Queues with no bound on live paths need a by-construction growth bound.
+- **Sequence guard (ST-MSG-08):** consumers verify monotonicity: duplicates dropped, gaps trigger resync, out-of-order items follow a stated policy that keeps derived state consistent. Flag blind `Sequence = incoming.Sequence` assignments and apply-paths with no late-item policy.
+- **Batching (ST-MSG-09):** size-or-time closing with an actual wait (`WaitToReadAsync` + timeout). Flag non-blocking `TryRead` drain loops beside an unused cancellation token, and delay-then-work sweeps whose period drifts with work duration.
+- **Snapshot before join (ST-MSG-10):** subscribe handlers validate and snapshot before adding the connection to live groups (or buffer + dedupe by sequence); snapshot items carry real sequences. Flag group-add before snapshot build.
+- **Recovery (ST-MSG-11):** resync triggers coalesce (single-flight); the recovery state machine always returns to live on recovery completion. Flag recovery gated on the state it restores, and unobserved fire-and-forget recoveries.
+- **Shutdown and locks (ST-HOST-05, ST-ASYNC-06):** hosted services complete writers and drain queued work on stop, counting what cannot drain. Events collected under a lock publish after release; control-plane mutations take the data plane's gate and bump generation on identity change.
+- **Contracts on the wire (ST-API-07, ST-API-08, ST-PERF-05):** absent values are nullable/explicit, never serialized as 0 (`?? 0` into DTOs is the smell); client disconnect in middleware ends silently, never as a 500; shared bounded caches evict fairly per key.
+
 ## .NET: Build & packages
 - Respect `TargetFramework(s)`, `LangVersion`, Central Package Management.
 - New package references: justified, maintained, licensed, not duplicating an existing one.

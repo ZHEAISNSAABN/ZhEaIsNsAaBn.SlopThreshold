@@ -37,6 +37,22 @@ class TestOpenHttps(unittest.TestCase):
         self.assertEqual(req.get_header("Authorization"), "Bearer token")
         self.assertEqual(urlopen.call_args.kwargs["timeout"], 7)
 
+    def test_no_redirect_opener_refuses_redirects(self):
+        opener = http_util.no_redirect_opener()
+        handlers = [h for h in opener.handlers
+                    if isinstance(h, urllib.request.HTTPRedirectHandler)]
+        self.assertTrue(handlers)
+        with self.assertRaises(http_util.RedirectRefusedError):
+            handlers[0].redirect_request(None, None, 302, "Found", {}, "https://evil.test/")
+
+    def test_open_https_uses_given_opener(self):
+        sentinel = object()
+        opener = mock.Mock()
+        opener.open.return_value = sentinel
+        result = http_util.open_https("https://example.test/x", opener=opener, timeout=3)
+        self.assertIs(result, sentinel)
+        opener.open.assert_called_once()
+
     def test_request_hook_and_opener(self):
         seen = {}
 

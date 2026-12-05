@@ -1,6 +1,6 @@
 # Generalized Style Guide — .NET and Frontend
 
-**Version:** 2.2 (2026-12-03). v2.2 adds the CI supply-chain rules ST-CI-08..12 and ST-DEP-12. Rule IDs are stable across versions; a rule whose meaning changes gets a new ID. v2.0 renamed the ID prefix from `SG-` to `ST-` (SlopThreshold) with numbers unchanged: `SG-CI-01` is now `ST-CI-01`. Project guides written against v1.x keep validating — the tag validator accepts legacy `SG-` tags and warns to rename them — but new tags use `ST-`.
+**Version:** 2.3 (2026-12-05). v2.3 adds the messaging and backpressure rules ST-MSG-06..11 and ST-PERF-05, plus ST-API-07..09, ST-ASYNC-06, ST-OBS-06 and ST-HOST-05, generalized from verified streaming-system findings. v2.2 added the CI supply-chain rules ST-CI-08..12 and ST-DEP-12. Rule IDs are stable across versions; a rule whose meaning changes gets a new ID. v2.0 renamed the ID prefix from `SG-` to `ST-` (SlopThreshold) with numbers unchanged: `SG-CI-01` is now `ST-CI-01`. Project guides written against v1.x keep validating — the tag validator accepts legacy `SG-` tags and warns to rename them — but new tags use `ST-`.
 
 This guide is project-agnostic. It carries the shared house rules for .NET backends, libraries and frontends, plus the shared-library map. A project adopts it by referencing it from the project's own `STYLE_GUIDE.md`; project rules then add to it, override its defaults, or bypass its required rules with explicit tags (next section). If project code and this guide disagree and no valid tag covers the difference, the guide wins.
 
@@ -127,7 +127,7 @@ How reviewers report guide findings:
 - **ST-STRUCT-02 [DEFAULT]** Group code by feature (vertical slices), not by kind. Inside an app: feature folders plus `core/` (shell, auth, interceptors) and `shared/` (dumb UI pieces).
 - **ST-STRUCT-03 [DEFAULT]** Blocks depend only on the contracts of the blocks below them; the application composes them. A library block never reaches sideways into another block's internals.
 - **ST-STRUCT-04 [DEFAULT]** If the existing layout differs, move toward the target layout feature by feature. No big-bang moves.
-- **ST-STRUCT-05 [DEFAULT]** `GlobalUsings.cs` per project for shared imports.
+- **ST-STRUCT-05 [DEFAULT]** `GlobalUsings.cs` per project for shared imports; file-specific usings stay explicit per ST-FMT-03.
 
 ## 3. Patterns
 
@@ -163,6 +163,7 @@ How reviewers report guide findings:
 - **ST-ASYNC-03 [REQUIRED]** `ConfigureAwait(false)` on every await in library code (CA2007 as error). Application code follows its host's convention.
 - **ST-ASYNC-04 [DEFAULT]** `ValueTask` only where the framework call returns one. Pure pass-through methods return the task without `await`; await when `using` or `try` needs it.
 - **ST-ASYNC-05 [REQUIRED]** Fire-and-forget work logs failures and respects shutdown. Shared mutable state is locked on every access; no `lock` across `await`.
+- **ST-ASYNC-06 [REQUIRED]** Events and notifications collected under a lock are published after the lock is released, with failures observed (ST-ASYNC-05). Operations that mutate live state from outside its owning loop (admin actions, resets, scenario switches) synchronize through the same gate or queue as the loop; when they change the state's identity they bump its generation and notify consumers to resync.
 
 ## 6. Error handling
 
@@ -198,7 +199,7 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 
 - **ST-FMT-01 [DEFAULT]** Spaces inside parentheses in calls, declarations and control statements: `if ( query is not null )`. Spaced attribute brackets: `[ Authorize ]`. Spaces inside generic declaration angles, none at use sites.
 - **ST-FMT-02 [DEFAULT]** Column-align `=` in assignment blocks, field declarations and object initializers.
-- **ST-FMT-03 [DEFAULT]** Explicit usings in one `#region Usings` before the namespace; never empty.
+- **ST-FMT-03 [DEFAULT]** File-specific usings are explicit in one `#region Usings` before the namespace; shared imports live in `GlobalUsings.cs` (ST-STRUCT-05) and are never duplicated per file. An empty usings region is removed, not kept.
 - **ST-FMT-04 [DEFAULT]** `var` everywhere, except when the declared type intentionally differs.
 - **ST-FMT-05 [DEFAULT]** Expression-bodied members for single expressions. Braces always; single-statement blocks on one line.
 - **ST-FMT-06 [DEFAULT]** Long parameter lists: parameters on indented continuation lines, closing `)` on its own line. Fluent chains: one call per line, aligned under the first `.`.
@@ -314,6 +315,7 @@ Logging rules live in section 7; this section covers traces, metrics and health.
 - **ST-OBS-03 [REQUIRED]** Metric tags are low-cardinality and bounded. Per-request values (user IDs, entity IDs) belong in traces and logs, never in metric dimensions.
 - **ST-OBS-04 [REQUIRED]** Health endpoints split liveness from readiness: liveness checks only that the process answers; readiness checks dependencies. Dependency checks never sit on liveness (a database failover must not restart every instance). Health output is minimal: no versions, connection strings or exception details.
 - **ST-OBS-05 [DEFAULT]** Instrument business operations with custom spans and counters (orders placed, messages processed, latency percentiles). Automatic instrumentation covers plumbing; domain questions need domain telemetry. Sampling and exporter cost are decided in the project guide.
+- **ST-OBS-06 [DEFAULT]** Counters count what their name says: a counter named per-X increments once per X, and fan-out counting is named per fan-out unit. Loss and drop counters are exposed in metrics and status surfaces; a drop recorded only in a log line is not counted.
 
 ## 17. Time handling
 
@@ -330,6 +332,9 @@ Logging rules live in section 7; this section covers traces, metrics and health.
 - **ST-API-04 [REQUIRED]** Public and partner APIs are rate-limited with partitioned policies (per client, user or IP) returning 429 with `Retry-After`. Expensive operations (exports, reports, search) carry concurrency limits.
 - **ST-API-05 [DEFAULT]** Breaking changes ship in a new contract version (ST-LIB-12). Deprecated versions announce sunset with `Deprecation`/`Sunset` headers and a removal date in the project guide.
 - **ST-API-06 [DEFAULT]** Cacheable GET responses send validators (`ETag`/`Last-Modified`) and honor conditional requests. Responses that must not be stored send explicit `Cache-Control: no-store`.
+- **ST-API-07 [REQUIRED]** A client disconnect is not a server error: cancellation caused by the client going away ends the request silently, never as a 500 or an error log. Global error handlers must not throw; guard response writes against an already-aborted token. ST-ERR-04 still applies: the cancellation propagates to the transport boundary, which treats client abort as disconnect, not failure.
+- **ST-API-08 [REQUIRED]** Absent is not zero: an unknown or absent value in any contract is nullable or an explicit state, never 0, false or empty. No sentinel value stands for absence; a real zero and "unknown" must be distinguishable by the consumer.
+- **ST-API-09 [DEFAULT]** Unknown-resource behavior is consistent: the same unknown identifier yields the same outcome class (not-found error vs empty result) across endpoints and across store implementations, never depending on which store is wired in.
 
 ## 19. Messaging
 
@@ -338,6 +343,12 @@ Logging rules live in section 7; this section covers traces, metrics and health.
 - **ST-MSG-03 [REQUIRED]** Poison messages go to a dead-letter destination with the failure reason recorded, and dead letters are monitored and replayable. No infinite retry loops.
 - **ST-MSG-04 [DEFAULT]** Transport choice is recorded in the project guide. House default for internal fan-out is Redis Pub/Sub, with Streams where replay is needed; a durable broker (or MassTransit over one) is adopted when durable replay, independent consumers that must not miss messages, or ingress beyond roughly 10k messages/second requires it.
 - **ST-MSG-05 [DEFAULT]** Consumers acknowledge only after successful processing (manual offset/ack management), bound prefetch/concurrency, and shut down gracefully without dropping in-flight messages.
+- **ST-MSG-06 [REQUIRED]** Where consumers apply messages in order, publishes are awaited in order or flow through a bounded ordered channel drained on shutdown (ST-HOST-05). Fire-and-forget publishing is allowed only where loss and reordering are documented as acceptable for that stream, with failures observed (ST-ASYNC-05); a synchronous publisher today does not excuse a fire-and-forget call site.
+- **ST-MSG-07 [REQUIRED]** Every bounded queue or channel declares its full behavior (block, drop-oldest, drop-newest, reject) chosen per stream criticality, written where the queue is created. Routing and filtering happen before enqueue, so shared capacity is not spent on work that will be discarded. Every drop increments a surfaced counter (ST-OBS-06), and drops on critical streams alert. An unbounded queue on a live path is a finding unless its growth is bounded by construction.
+- **ST-MSG-08 [REQUIRED]** Consumers of sequenced streams verify monotonicity: duplicates are dropped, gaps are detected and trigger resync, and out-of-order items follow a stated per-stream policy (drop, buffer, apply) that keeps derived state consistent. Sequence values are never assigned blindly from incoming items; the late-item policy, including its effect on derived state, is stated per stream.
+- **ST-MSG-09 [DEFAULT]** Batching closes on size or time, whichever comes first, and the time bound is an actual wait (for example `WaitToReadAsync` with a timeout), not a non-blocking drain loop beside an unused token. Recurring sweeps run on deadline cadence (ST-HOST-04): the period is the interval, not interval plus work duration. A declared latency ceiling is measured (ST-LOG-04); an unmeasured ceiling is a comment, not a budget.
+- **ST-MSG-10 [REQUIRED]** Subscriptions to live state validate and build the snapshot before the connection joins live groups, or buffer live items during the snapshot and dedupe by sequence (ST-MSG-08). Snapshot items carry their real sequence or position, and the snapshot states the sequence it is current as of. A failed snapshot never leaves a joined-but-unserved connection.
+- **ST-MSG-11 [DEFAULT]** Reconnection recovery is single-flight: one recovery runs at a time and triggers during recovery mark state dirty instead of queuing full recoveries. The recovery state machine always has a path back to live driven by recovery completion, never gated on the state it is restoring. Recovery failures are observed, not fire-and-forget.
 
 ## 20. Hosting and background work
 
@@ -345,6 +356,7 @@ Logging rules live in section 7; this section covers traces, metrics and health.
 - **ST-HOST-02 [REQUIRED]** Every loop and delay honors the stopping token; shutdown finishes within the host timeout, draining or checkpointing in-flight work.
 - **ST-HOST-03 [DEFAULT]** Scheduled jobs are idempotent and overlap-safe: a second instance or a retry must not double-apply effects (leases, dedupe keys, or single-runner locks).
 - **ST-HOST-04 [DEFAULT]** Periodic work uses `PeriodicTimer` with the injected `TimeProvider` (ST-TIME-02); missed ticks coalesce by design and the job tolerates it.
+- **ST-HOST-05 [REQUIRED]** Shutdown drains queued work: on stop, writers complete and queued items drain within a bounded timeout. Work that cannot drain is counted and logged as dropped-on-shutdown with its count, never silently discarded.
 
 ## 21. Performance measurement
 
@@ -352,6 +364,7 @@ Logging rules live in section 7; this section covers traces, metrics and health.
 - **ST-PERF-02 [DEFAULT]** Latency-critical paths record p50/p95/p99 and throughput before and after a change, and the decision (including runtime choices such as Native AOT per phase) is written down with its numbers.
 - **ST-PERF-03 [DEFAULT]** Hot paths avoid avoidable allocations: span-based parsing, pooled buffers and writers where profiling shows allocation pressure. Optimization without a profile is a review finding.
 - **ST-PERF-04 [DEFAULT]** Libraries stay trim/AOT compatible where their consumers need it (`IsAotCompatible`, no unannotated reflection); trim warnings in library builds are errors or justified suppressions.
+- **ST-PERF-05 [DEFAULT]** A bounded cache shared across keys, tenants or instruments evicts fairly per key (per-key caps, segmented eviction or weighted shares), so one hot key cannot evict other keys' entries. The policy and its fairness bound are stated where the cache is defined; evictions are counted per ST-OBS-06.
 
 ## 22. Money
 

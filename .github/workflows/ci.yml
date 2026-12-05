@@ -121,8 +121,6 @@ jobs:
     needs: skillspector
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     timeout-minutes: 40
     permissions:
       contents: read
@@ -185,7 +183,7 @@ jobs:
       - name: Workflow security lint (zizmor, ST-CI-12)
         run: |
           python3 -m pip install --require-hashes -r tools/requirements-test.txt
-          zizmor --offline --format plain .github/workflows
+          zizmor --offline --format plain .github/workflows packs/*/.github/workflows
 
       - name: Stage downloadable files into the site
         shell: bash
@@ -356,7 +354,7 @@ jobs:
       slug: slopthreshold
       name: ZhEaIsNsAaBn.SlopThreshold
       package: SlopThreshold
-      description: 'The threshold slop doesn''t cross: a 260-rule generalized style guide with three enforcement layers - editor and CI packs plus the zh CLI stop machine-checkable violations while you code, and a judgment-only review skill covers pull requests.'
+      description: 'The threshold slop doesn''t cross: a 279-rule generalized style guide with three enforcement layers - editor and CI packs plus the zh CLI stop machine-checkable violations while you code, and a judgment-only review skill covers pull requests.'
       version: ${{ needs.build.outputs.version }}
       status: ${{ needs.build.result == 'success' && 'passed' || 'failed' }}
       cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
