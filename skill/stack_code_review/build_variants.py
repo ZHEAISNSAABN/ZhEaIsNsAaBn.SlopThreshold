@@ -289,6 +289,11 @@ def _build_muse_variant(variant: str, cfg: dict, skill_md: str, guide_text: str,
     _check_identity_yaml(variant, identity, cfg["name"], cfg["description"], failures)
     (root / "skill.yaml").write_text(identity, encoding="utf-8")
     md = _prepare_skill_md(skill_md, "muse", cfg)
+    # The source names the base edition's install folder; each edition
+    # ships its own folder name so installed paths resolve.
+    md = md.replace("custom-skills/stack_code_review/", f"custom-skills/{cfg['name']}/")
+    if "custom-skills/" in md and f"custom-skills/{cfg['name']}/" not in md:
+        failures.append(f"{variant}: SKILL.md install path does not name its own folder")
     (root / SKILL_MD).write_text(md, encoding="utf-8")
     _copy_shared_files(root, cfg, guide_text)
     # Integrity: every linked file ships; scrubbed variants carry no house tokens.

@@ -91,6 +91,20 @@ class TestCiConfig(unittest.TestCase):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ${{ github.sha }} ${{ vars.CHANNEL }}\n")
         self.assertFalse(any("ST-CI-09" in m for _, _, m in check_file(p)))
 
+    def test_pack_workflows_are_scanned(self):
+        clean = ("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+                 f"      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n")
+        violating = ("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+                     f"      - uses: actions/checkout@{SHA} # v7.0.1\n")
+        root = self._repo({
+            ".github/workflows/ci.yml": clean,
+            "packs/demo/.github/workflows/demo.yml": violating,
+        })
+        scanned = {str(p) for p in iter_workflows([root])}
+        self.assertTrue(any(s.endswith("packs/demo/.github/workflows/demo.yml") for s in scanned), scanned)
+        findings = [f for p in iter_workflows([root]) for f in check_file(p)]
+        self.assertTrue(any("ST-CI-08" in m and "demo.yml" in str(path) for path, _, m in findings), findings)
+
     def test_venv_tools_props_are_not_scanned(self):
         # The pip model's venv bundles the house packs (with their own
         # props files); a consumer repo must not be judged on them.

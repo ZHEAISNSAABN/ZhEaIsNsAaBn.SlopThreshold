@@ -174,6 +174,7 @@ def _zizmor_result():
     if not shutil.which("zizmor"):
         return None
     targets = [d for d in (".github/workflows", ".github/actions") if pathlib.Path(d).is_dir()]
+    targets += sorted(str(p) for p in pathlib.Path("packs").glob("*/.github/workflows") if p.is_dir())
     if not targets:
         return None
     code, out = run(["zizmor", "--offline", "--format", "plain", *targets])
