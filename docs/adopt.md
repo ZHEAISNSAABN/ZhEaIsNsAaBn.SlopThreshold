@@ -44,6 +44,11 @@ they are recorded as tags in the guide — never as silent drift:
   YYYY-MM-DD)`. A bypass without an approver and a review date
   counts as no bypass.
 
+If your product speaks more than one language, declare them in
+`zh.json` — `{ "languages": ["en", "ar"] }` — so the character
+check treats those letters in content files as expected content
+(ST-FMT-15) instead of warning on every string.
+
 Run `zh tags` to validate your tags against the guide.
 
 ## 4. Check and gate

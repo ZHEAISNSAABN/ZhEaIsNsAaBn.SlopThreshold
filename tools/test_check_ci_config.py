@@ -62,8 +62,17 @@ class TestCiConfig(unittest.TestCase):
         self.assertTrue(any("ST-CI-01" in m for _, _, m in check_file(p)))
 
     def test_pinned_action_passes(self):
-        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n")
+        p = self._file("permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n")
         self.assertEqual(check_file(p), [])
+
+    def test_missing_concurrency_warns(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n")
+        self.assertTrue(any("ST-CI-05" in m and "concurrency" in m
+                            for _, _, m in check_file(p)))
+
+    def test_job_level_concurrency_passes(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    concurrency:\n      group: build-${{ github.ref }}\n      cancel-in-progress: true\n    steps:\n      - run: echo ok\n")
+        self.assertFalse(any("concurrency" in m for _, _, m in check_file(p)))
 
     def test_checkout_without_persist_credentials_fails(self):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n")
@@ -173,7 +182,7 @@ class TestCiConfig(unittest.TestCase):
         # Block scalar content is literal shell text: repeated -d: flags
         # are not YAML keys, and $VAR token references are not literals.
         p = self._file(
-            "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+            "permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
             "      - name: Sonar begin\n"
             "        env:\n"
             "          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}\n"
@@ -202,13 +211,13 @@ class TestCiConfig(unittest.TestCase):
         self.assertTrue(PINNED.match(SUBPATH_REF))
         self.assertTrue(PINNED.match(REUSABLE_REF))
         p = self._file(
-            "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+            "permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
             f"      - uses: {SUBPATH_REF} # v1\n")
         self.assertEqual(check_file(p), [])
 
     def test_reusable_workflow_pin_passes(self):
         p = self._file(
-            "permissions: {}\njobs:\n  reports:\n    timeout-minutes: 10\n"
+            "permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  reports:\n    timeout-minutes: 10\n"
             f"    uses: {REUSABLE_REF}\n")
         self.assertEqual(check_file(p), [])
 

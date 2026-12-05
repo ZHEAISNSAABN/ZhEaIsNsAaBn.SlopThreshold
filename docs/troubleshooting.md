@@ -48,3 +48,22 @@ reason per rule. See [SonarQube](sonar.md).
 A bypass needs three things: the rule ID, a reason, and an approver
 with a review date no more than 12 months out. Missing or expired
 pieces count as no bypass. `zh tags` names the exact problem.
+
+## The character check flags my language's letters
+
+Letters are not slop. The character check separates three buckets:
+invisible/bidi/BOM characters fail everywhere (ST-FMT-14),
+typographic characters such as smart quotes and em dashes fail in
+code (ST-FMT-13), and human-language letters (Arabic, CJK, accented
+Latin) are grouped warnings (ST-FMT-15). Declare your content
+languages in `zh.json` so letters in content files count as
+expected:
+
+```json
+{ "languages": ["en", "ar"] }
+```
+
+Letters inline in code still warn: move user-facing text to
+localization resources, or record an `OVERRIDE ST-FMT-15` scoped to
+the files that genuinely need them. Generated and gitignored files
+are never scanned.
