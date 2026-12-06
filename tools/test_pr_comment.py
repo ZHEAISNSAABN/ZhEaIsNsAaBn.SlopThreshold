@@ -41,6 +41,45 @@ def test_render_passing_with_sonar_and_codeql():
     assert "CodeQL (ST-SEC-16):** \u2705 0 errors, 1 warning" in body
 
 
+def test_fetch_sonar_payload_refuses_redirects(monkeypatch):
+    # The Authorization header must never ride a redirect to another host:
+    # _fetch_sonar_payload has to pass a no-redirect opener.
+    import http_util
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"component": {"measures": []}}'
+
+    def fake_open_https(url, data=None, headers=None, timeout=30, opener=None, request_hook=None):
+        captured["opener"] = opener
+        captured["headers"] = headers
+        return FakeResponse()
+
+    monkeypatch.setattr(pr_comment, "open_https", fake_open_https)
+    result = pr_comment._fetch_sonar_payload("https://sonar.example.test/api/x", "tok")
+    assert result == {"component": {"measures": []}}
+    assert captured["headers"]["Authorization"] == "Bearer tok"
+    opener = captured["opener"]
+    assert opener is not None
+    import urllib.request
+    handlers = [h for h in opener.handlers
+                if isinstance(h, urllib.request.HTTPRedirectHandler)]
+    assert handlers
+    try:
+        handlers[0].redirect_request(None, None, 302, "Found", {}, "https://evil.test/")
+    except http_util.RedirectRefusedError:
+        pass
+    else:
+        raise AssertionError("redirect handler did not refuse the redirect")
+
+
 def test_render_codeql_summary_dict_with_errors():
     # Regression (PR #49): _codeql_summary returns parse_sarif's dict
     # {"total", "by_level", "results"}; _codeql_section must not iterate it.

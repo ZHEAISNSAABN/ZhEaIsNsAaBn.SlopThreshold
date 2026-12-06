@@ -37,10 +37,26 @@ import urllib.request
 SELF_DIR = pathlib.Path(__file__).resolve().parent
 SAMPLES = SELF_DIR / "samples"
 
-DOTNET_TARBALL_URL = "https://aka.ms/dotnet/10.0/dotnet-sdk-linux-x64.tar.gz"
+# Downloads are pinned by version AND digest (ST-CI-04): the digest is
+# verified before the artifact is extracted or made executable. Tool
+# digests are the GitHub release asset digests; the SDK digest is the
+# SHA512 Microsoft publishes for the pinned SDK build. Bump the version
+# and its digest together.
+DOTNET_SDK_VERSION = "10.0.100"
+DOTNET_TARBALL_URL = (
+    f"https://builds.dotnet.microsoft.com/dotnet/Sdk/{DOTNET_SDK_VERSION}/"
+    f"dotnet-sdk-{DOTNET_SDK_VERSION}-linux-x64.tar.gz"
+)
+DOTNET_TARBALL_SHA512 = (
+    "f78dbac30c9af2230d67ff5c224de3a5dbf63f8a78d1c206594dedb80e6909d2cc8a9d865d5105c72c2"
+    "fd2aa266fc0c6c77dedac60408cbccf272b116bd11b07"
+)
 GITLEAKS_VERSION = "8.30.1"
+GITLEAKS_SHA256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
 ACTIONLINT_VERSION = "1.7.12"
+ACTIONLINT_SHA256 = "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
 HADOLINT_VERSION = "2.15.1"
+HADOLINT_SHA256 = "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507"
 GITLEAKS_URL = (
     "https://github.com/gitleaks/gitleaks/releases/download/"
     f"v{GITLEAKS_VERSION}/gitleaks_{GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -51,8 +67,21 @@ ACTIONLINT_URL = (
 )
 HADOLINT_URL = (
     "https://github.com/hadolint/hadolint/releases/download/"
-    f"v{HADOLINT_VERSION}/hadolint-Linux-x86_64"
+    f"v{HADOLINT_VERSION}/hadolint-linux-x86_64"
 )
+
+
+def verify_digest(path, expected, algorithm="sha256"):
+    """Raise unless the file at path hashes to the pinned digest."""
+    digest = hashlib.new(algorithm)
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual != expected:
+        raise RuntimeError(
+            f"digest mismatch for {path}: expected {algorithm}:{expected}, got {actual}"
+        )
 
 REQUIRED_VIOLATING_CODES = ["S2306", "S3776", "S107", "CA1861", "CA2007", "CA1031", "IDE0022"]
 EXTRA_VIOLATING_CODES = ["S3358", "IDE0007", "IDE0300", "IDE0161"]
@@ -137,6 +166,7 @@ class Runner:
             tarball = self.cache / "dotnet-sdk.tar.gz"
             print(f"[bootstrap] downloading .NET 10 SDK -> {dest}")
             urllib.request.urlretrieve(DOTNET_TARBALL_URL, tarball)
+            verify_digest(tarball, DOTNET_TARBALL_SHA512, algorithm="sha512")
             with tarfile.open(tarball, "r:gz") as tf:
                 tf.extractall(dest, filter="data")
             self.dotnet = str(dest / "dotnet")
@@ -157,7 +187,7 @@ class Runner:
         rc, out = run_cmd([self.dotnet, "--version"], env=self.dotnet_env, timeout=120)
         print(f"[bootstrap] dotnet {out.strip()} at {self.dotnet}")
 
-    def ensure_tool(self, name, version, url, archive_member=None):
+    def ensure_tool(self, name, version, url, sha256, archive_member=None):
         on_path = shutil.which(name)
         if on_path:
             rc, out = run_cmd([on_path, "--version"], timeout=60)
@@ -173,12 +203,14 @@ class Runner:
             if archive_member:
                 archive = dest_dir / f"{name}.tar.gz"
                 urllib.request.urlretrieve(url, archive)
+                verify_digest(archive, sha256)
                 with tarfile.open(archive, "r:gz") as tf:
                     member = tf.getmember(archive_member)
                     src = tf.extractfile(member)
                     dest.write_bytes(src.read())
             else:
                 urllib.request.urlretrieve(url, dest)
+                verify_digest(dest, sha256)
             dest.chmod(0o755)
         rc, out = run_cmd([str(dest), "--version"], timeout=60)
         if version not in out:
@@ -187,9 +219,9 @@ class Runner:
         print(f"[bootstrap] {name} {version} at {dest}")
 
     def ensure_tools(self):
-        self.ensure_tool("gitleaks", GITLEAKS_VERSION, GITLEAKS_URL, archive_member="gitleaks")
-        self.ensure_tool("actionlint", ACTIONLINT_VERSION, ACTIONLINT_URL, archive_member="actionlint")
-        self.ensure_tool("hadolint", HADOLINT_VERSION, HADOLINT_URL)
+        self.ensure_tool("gitleaks", GITLEAKS_VERSION, GITLEAKS_URL, GITLEAKS_SHA256, archive_member="gitleaks")
+        self.ensure_tool("actionlint", ACTIONLINT_VERSION, ACTIONLINT_URL, ACTIONLINT_SHA256, archive_member="actionlint")
+        self.ensure_tool("hadolint", HADOLINT_VERSION, HADOLINT_URL, HADOLINT_SHA256)
 
     # ---------- dotnet helpers ----------
 
