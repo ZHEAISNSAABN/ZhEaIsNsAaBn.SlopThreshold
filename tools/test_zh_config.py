@@ -6,6 +6,8 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -272,3 +274,138 @@ class FirstRunFixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AdoptPlanTests(unittest.TestCase):
+    """Adopt plan/apply: never silently overwrite an existing repo."""
+
+    def _repo(self, files):
+        root = pathlib.Path(tempfile.mkdtemp())
+        for rel, content in files.items():
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        old = os.getcwd()
+        os.chdir(root)
+        self.addCleanup(os.chdir, old)
+        return root
+
+    def _adopt(self, **kw):
+        args = types.SimpleNamespace(kind="app", pip=True, plan=False, force=False)
+        for key, value in kw.items():
+            setattr(args, key, value)
+        return zh.adopt(args)
+
+    def _existing_repo(self):
+        return self._repo({
+            "Directory.Packages.props": (
+                "<Project>\n  <ItemGroup>\n"
+                '    <PackageVersion Include="Custom.Package" Version="1.2.3" />\n'
+                '    <PackageVersion Include="SonarAnalyzer.CSharp" Version="9.0.0" />\n'
+                "  </ItemGroup>\n</Project>\n"),
+            "package.json": json.dumps({
+                "name": "existing-app",
+                "scripts": {"start": "ng serve"},
+                "devDependencies": {"eslint": "9.0.0"},
+            }),
+            ".editorconfig": "root = true\n\n[*.cs]\nindent_size = 8\ncustom_key = keep\n",
+            "docs/STYLE_GUIDE.md": "# My project guide\n\nGC rules live here.\n",
+            "global.json": '{"sdk": {"version": "8.0.100"}}\n',
+            "README.md": "# Existing readme\n",
+            ".gitignore": "bin/\n",
+        })
+
+    def test_existing_pins_survive_and_missing_pins_are_added(self):
+        root = self._existing_repo()
+        self.assertEqual(self._adopt(), 0)
+        props = (root / "Directory.Packages.props").read_text()
+        self.assertIn('Include="Custom.Package" Version="1.2.3"', props)
+        self.assertIn('Include="SonarAnalyzer.CSharp" Version="9.0.0"', props)
+        self.assertIn("Meziantou.Analyzer", props)
+        self.assertIn("ManagePackageVersionsCentrally", props)
+        backup = root / ".slopthreshold" / "backup" / "Directory.Packages.props"
+        self.assertTrue(backup.is_file())
+        self.assertNotIn("Meziantou", backup.read_text())
+
+    def test_package_json_merge_keeps_existing_scripts_and_versions(self):
+        root = self._existing_repo()
+        self._adopt()
+        pkg = json.loads((root / "package.json").read_text())
+        self.assertEqual(pkg["scripts"]["start"], "ng serve")
+        self.assertIn("lint", pkg["scripts"])
+        self.assertEqual(pkg["devDependencies"]["eslint"], "9.0.0")
+        self.assertIn("typescript", pkg["devDependencies"])
+
+    def test_editorconfig_merge_keeps_existing_values(self):
+        root = self._existing_repo()
+        self._adopt()
+        text = (root / ".editorconfig").read_text()
+        self.assertIn("indent_size = 8", text)
+        self.assertIn("custom_key = keep", text)
+        self.assertIn("dotnet_naming_rule", text)
+
+    def test_conflicts_are_staged_not_overwritten(self):
+        root = self._existing_repo()
+        self._adopt()
+        self.assertIn("GC rules live here",
+                      (root / "docs" / "STYLE_GUIDE.md").read_text())
+        self.assertIn("8.0.100", (root / "global.json").read_text())
+        staging = root / ".slopthreshold" / "adopt-staging"
+        self.assertTrue((staging / "docs" / "STYLE_GUIDE.md").is_file())
+        self.assertTrue((staging / "global.json").is_file())
+        brief = (root / ".slopthreshold" / "ADOPT-MERGE.md").read_text()
+        self.assertIn("global.json", brief)
+        self.assertIn("SonarAnalyzer.CSharp: kept existing 9.0.0", brief)
+        self.assertEqual((root / "README.md").read_text(), "# Existing readme\n")
+        self.assertFalse((staging / "README.md").exists())
+
+    def test_gitignore_and_pin_merge(self):
+        root = self._existing_repo()
+        self._adopt()
+        self.assertIn(".venv-tools/", (root / ".gitignore").read_text())
+        self.assertIn("bin/", (root / ".gitignore").read_text())
+        self.assertIn("slopthreshold==",
+                      (root / "requirements-tools.txt").read_text())
+
+    def test_plan_mode_writes_nothing(self):
+        root = self._existing_repo()
+        self.assertEqual(self._adopt(plan=True), 0)
+        self.assertFalse((root / ".slopthreshold").exists())
+        self.assertNotIn("Meziantou",
+                         (root / "Directory.Packages.props").read_text())
+
+    def test_frontend_pack_skipped_without_node_app(self):
+        root = self._repo({"src/a.cs": "// ok\n"})
+        self._adopt()
+        self.assertFalse((root / "package.json").exists())
+        self.assertTrue((root / "Directory.Packages.props").is_file())
+
+    def test_dirty_file_is_staged_not_merged(self):
+        root = self._existing_repo()
+        git = shutil.which("git")
+        subprocess.run([git, "init", "-q"], check=True)
+        subprocess.run([git, "config", "user.email", "t@t"], check=True)
+        subprocess.run([git, "config", "user.name", "t"], check=True)
+        subprocess.run([git, "add", "-A"], check=True)
+        subprocess.run([git, "commit", "-qm", "init"], check=True)
+        props = root / "Directory.Packages.props"
+        props.write_text(props.read_text() + "<!-- local edit -->\n")
+        self._adopt()
+        self.assertIn("local edit", props.read_text())
+        self.assertNotIn("Meziantou", props.read_text())
+        self.assertTrue((root / ".slopthreshold" / "adopt-staging"
+                         / "Directory.Packages.props").is_file())
+
+    def test_hooks_written_with_lf(self):
+        root = self._repo({"src/a.cs": "// ok\n"})
+        self._adopt()
+        hook = (root / ".githooks" / "pre-commit").read_bytes()
+        self.assertNotIn(b"\r\n", hook)
+
+    def test_doctor_warns_about_staged_files(self):
+        root = self._existing_repo()
+        self._adopt()
+        row = zh._doctor_adopt_row()
+        self.assertEqual(row["status"], "skip")
+        self.assertIn("ADOPT-MERGE", row["detail"])
+        self.assertTrue((root / ".slopthreshold").is_dir())
