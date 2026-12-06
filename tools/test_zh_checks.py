@@ -464,6 +464,7 @@ class AdoptTests(ZhTestCase):
         root = self._pack()
         target = pathlib.Path(self.tmp) / "target"
         target.mkdir()
+        (target / "package.json").write_text("{}\n", encoding="utf-8")
         os.chdir(target)
         buf = io.StringIO()
         with mock.patch.object(zh, "pack_source", return_value=root), \

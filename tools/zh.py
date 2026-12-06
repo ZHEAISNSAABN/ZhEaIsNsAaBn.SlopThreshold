@@ -32,6 +32,7 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
+from collections import Counter
 import importlib.util
 import json
 import os
@@ -58,6 +59,8 @@ SLN_GLOB = "*.sln*"
 CHECK_CI_CONFIG_PY = "check_ci_config.py"
 CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
 WORKFLOWS_DIR = ".github/workflows"
+EDITORCONFIG_NAME = ".editorconfig"
+REQ_TOOLS_NAME = "requirements-tools.txt"
 
 
 def find_tool(*relative_candidates):
@@ -291,11 +294,11 @@ def _drift_editorconfig(script, drift_args):
         if idx + 1 < len(drift_args) and pathlib.Path(drift_args[idx + 1]).is_file():
             return drift_args[idx + 1]
         return None
-    candidates = [".editorconfig", "editorconfig-pack/.editorconfig",
-                  "packs/editorconfig-pack/.editorconfig"]
+    candidates = [EDITORCONFIG_NAME, f"editorconfig-pack/{EDITORCONFIG_NAME}",
+                  f"packs/editorconfig-pack/{EDITORCONFIG_NAME}"]
     if script:
         candidates.append(str(pathlib.Path(script).resolve().parent.parent
-                              / "editorconfig-pack" / ".editorconfig"))
+                              / "editorconfig-pack" / EDITORCONFIG_NAME))
     for candidate in candidates:
         if pathlib.Path(candidate).is_file():
             return candidate
@@ -840,65 +843,65 @@ _AI_PACK_FILES = [
 ]
 
 
-def _adopt_copy(copied, target, src, dst):
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
-    copied.append(str(dst.relative_to(target)))
+ADOPT_STAGING = ".slopthreshold/adopt-staging"
+ADOPT_BACKUP = ".slopthreshold/backup"
+ADOPT_BRIEF = ".slopthreshold/ADOPT-MERGE.md"
+_ADOPT_SKIP_NAMES = {"README.md"}
+_PACKAGE_VERSION_RE = re.compile(r'<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"')
+_PACKAGE_REFERENCE_RE = re.compile(r'<PackageReference\s+Include="([^"]+)"')
+_PROPERTY_RE = re.compile(r"<([A-Za-z][A-Za-z0-9_.]*)>([^<]+)</\1>")
 
 
-def _adopt_editorconfig(source, target, kind, copied):
+def _adopt_entry(src, dst_rel, content=None):
+    return {"src": src, "dst": dst_rel, "content": content}
+
+
+def _entry_bytes(entry):
+    if entry["content"] is not None:
+        return entry["content"]
+    return entry["src"].read_bytes()
+
+
+def _plan_editorconfig(source, kind, entries):
     if kind not in ("app", "library"):
         return
     pack = source / "editorconfig-pack"
-    for f in pack.rglob("*"):
-        if f.is_file():
-            _adopt_copy(copied, target, f, target / f.relative_to(pack))
+    for f in sorted(pack.rglob("*")):
+        rel = f.relative_to(pack)
+        if f.is_file() and f.name not in _ADOPT_SKIP_NAMES and rel.parts[0] != "tests":
+            entries.append(_adopt_entry(f, str(rel)))
 
 
-def _adopt_frontend(source, target, kind, copied):
+def _node_detected():
+    return bool(_node_app_roots()) or pathlib.Path("angular.json").is_file()
+
+
+def _plan_frontend(source, kind, entries, notes):
     if kind not in ("app", "frontend"):
         return
-    for f in (source / "frontend-lint-pack").iterdir():
-        if f.is_file():
-            _adopt_copy(copied, target, f, target / f.name)
+    if kind == "app" and not _node_detected():
+        notes.append("frontend pack skipped: no Node/Angular app detected "
+                     "(adopt kind frontend to install it anyway)")
+        return
+    for f in sorted((source / "frontend-lint-pack").iterdir()):
+        if f.is_file() and f.name not in _ADOPT_SKIP_NAMES:
+            entries.append(_adopt_entry(f, f.name))
 
 
-def _adopt_starter(source, target, kind, copied):
+def _plan_starter(source, kind, entries):
     starter = source / "project-guide-starters" / f"{kind}-STYLE_GUIDE.md"
     if starter.is_file():
-        _adopt_copy(copied, target, starter, target / "docs" / STYLE_GUIDE_MD)
+        entries.append(_adopt_entry(starter, f"docs/{STYLE_GUIDE_MD}"))
 
 
-def _adopt_tool(source, target, copied, name, candidates):
-    for rel in candidates:
-        src = source / rel
-        if src.is_file():
-            _adopt_copy(copied, target, src, target / "tools" / name)
-            return
-
-
-def _adopt_tools(source, target, copied):
+def _plan_tools(source, entries):
     for name, candidates in _ADOPT_TOOL_SOURCES:
-        _adopt_tool(source, target, copied, name, candidates)
-    _adopt_copy(copied, target, HERE / "zh.py", target / "tools" / "zh.py")
-
-
-def _adopt_hooks(source, target, copied):
-    hooks_dir = source / "three-layer-wiring" / ".githooks"
-    if not hooks_dir.is_dir():
-        return
-    for hook in sorted(hooks_dir.iterdir()):
-        if hook.is_file():
-            _adopt_copy(copied, target, hook, target / ".githooks" / hook.name)
-
-
-def _adopt_scripts(source, target, copied):
-    scripts_dir = source / "three-layer-wiring" / "scripts"
-    if not scripts_dir.is_dir():
-        return
-    for script in sorted(scripts_dir.iterdir()):
-        if script.is_file():
-            _adopt_copy(copied, target, script, target / "scripts" / script.name)
+        for rel in candidates:
+            src = source / rel
+            if src.is_file():
+                entries.append(_adopt_entry(src, f"tools/{name}"))
+                break
+    entries.append(_adopt_entry(HERE / "zh.py", "tools/zh.py"))
 
 
 def _zh_version():
@@ -912,43 +915,354 @@ def _zh_version():
     return None
 
 
-def _adopt_pip(target, copied):
-    """Pip model: pin the tools instead of copying them into tools/."""
+def _plan_pip(entries):
     version = _zh_version()
     pin = f"slopthreshold=={version}" if version else "slopthreshold  # pin me: version unknown at adopt time"
-    req = target / "requirements-tools.txt"
-    req.write_text(pin + "\n", encoding="utf-8")
-    copied.append(str(req.relative_to(target)))
-    gitignore = target / ".gitignore"
-    existing = gitignore.read_text(encoding="utf-8") if gitignore.is_file() else ""
-    if ".venv-tools/" not in existing:
-        with gitignore.open("a", encoding="utf-8") as f:
-            if existing and not existing.endswith("\n"):
-                f.write("\n")
-            f.write(".venv-tools/\n")
-        copied.append(".gitignore (.venv-tools/)")
+    entries.append(_adopt_entry(None, REQ_TOOLS_NAME,
+                                content=(pin + "\n").encode()))
+    entries.append(_adopt_entry(None, ".gitignore", content=b".venv-tools/\n"))
 
 
-def _print_adopted(kind, copied):
-    print(f"Adopted {kind} pack: {len(copied)} files")
-    for c in copied:
-        print(f"  {c}")
+def _plan_wiring(source, entries):
+    hooks_dir = source / "three-layer-wiring" / ".githooks"
+    if hooks_dir.is_dir():
+        for hook in sorted(hooks_dir.iterdir()):
+            if hook.is_file():
+                entries.append(_adopt_entry(hook, f".githooks/{hook.name}"))
+    scripts_dir = source / "three-layer-wiring" / "scripts"
+    if scripts_dir.is_dir():
+        for script in sorted(scripts_dir.iterdir()):
+            if script.is_file():
+                entries.append(_adopt_entry(script, f"scripts/{script.name}"))
 
 
-def _adopt_ai_file(ai_pack, target, copied, src, dst):
-    s = ai_pack / src
-    d = target / dst
-    if s.is_file() and not d.exists():
-        _adopt_copy(copied, target, s, d)
-
-
-def _adopt_ai_pack(target, copied):
+def _plan_ai_pack(entries):
     root = pack_source()
     if not root:
         return
     ai_pack = root / "ai-hooks-pack"
     for src, dst in _AI_PACK_FILES:
-        _adopt_ai_file(ai_pack, target, copied, src, dst)
+        s = ai_pack / src
+        if s.is_file():
+            entries.append(_adopt_entry(s, dst))
+
+
+def _collect_plan(source, kind, pip_mode):
+    entries, notes = [], []
+    _plan_editorconfig(source, kind, entries)
+    _plan_frontend(source, kind, entries, notes)
+    _plan_starter(source, kind, entries)
+    if pip_mode:
+        _plan_pip(entries)
+    else:
+        _plan_tools(source, entries)
+    _plan_wiring(source, entries)
+    _plan_ai_pack(entries)
+    return entries, notes
+
+
+def _dirty_paths():
+    code, out = run(["git", "status", "--porcelain"])
+    if code != 0:
+        return set()
+    paths = set()
+    for line in out.splitlines():
+        # run() strips the output, so the XY status columns may be
+        # collapsed; take everything after the first whitespace run.
+        parts = line.strip().split(None, 1)
+        if len(parts) < 2:
+            continue
+        path = parts[1].strip().strip('"')
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1]
+        paths.add(path.replace("\\", "/"))
+    return paths
+
+
+def _merge_gitignore(existing, incoming):
+    text = existing.decode("utf-8", "replace")
+    added = [ln for ln in incoming.decode().splitlines()
+             if ln.strip() and ln.strip() not in text]
+    if not added:
+        return existing, []
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return (text + "\n".join(added) + "\n").encode(), [f"appended {', '.join(added)}"]
+
+
+def _merge_requirements(existing, incoming):
+    pin = incoming.decode().strip()
+    lines = existing.decode("utf-8", "replace").splitlines()
+    out, replaced = [], False
+    for line in lines:
+        if line.strip().startswith("slopthreshold"):
+            out.append(pin)
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.append(pin)
+    return ("\n".join(out) + "\n").encode(), [f"pin set to {pin}"]
+
+
+def _insert_before_project_close(text, block):
+    idx = text.rfind("</Project>")
+    if idx == -1:
+        return text + block
+    return text[:idx] + block + text[idx:]
+
+
+def _merge_packages_props(existing, incoming):
+    text = existing.decode("utf-8", "replace")
+    have = {m.group(1).lower(): m.group(2)
+            for m in _PACKAGE_VERSION_RE.finditer(text)}
+    notes, additions = [], []
+    for m in _PACKAGE_VERSION_RE.finditer(incoming.decode("utf-8", "replace")):
+        name, version = m.group(1), m.group(2)
+        if name.lower() not in have:
+            additions.append(f'    <PackageVersion Include="{name}" Version="{version}" />')
+        elif have[name.lower()] != version:
+            notes.append(f"{name}: kept existing {have[name.lower()]}, pack has {version}")
+    if "ManagePackageVersionsCentrally" not in text:
+        text = _insert_before_project_close(
+            text, "  <PropertyGroup>\n"
+                  "    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>\n"
+                  "  </PropertyGroup>\n")
+        notes.append("enabled ManagePackageVersionsCentrally")
+    if additions:
+        block = ("  <ItemGroup Label=\"Added by zh adopt\">\n"
+                 + "\n".join(additions) + "\n  </ItemGroup>\n")
+        text = _insert_before_project_close(text, block)
+        notes.append(f"added {len(additions)} PackageVersion pin(s)")
+    return text.encode(), notes
+
+
+def _merge_build_props(existing, incoming):
+    text = existing.decode("utf-8", "replace")
+    have_props = {m.group(1) for m in _PROPERTY_RE.finditer(text)}
+    have_refs = {m.group(1).lower() for m in _PACKAGE_REFERENCE_RE.finditer(text)}
+    notes, prop_adds, ref_adds = [], [], []
+    pack_text = incoming.decode("utf-8", "replace")
+    for m in _PROPERTY_RE.finditer(pack_text):
+        if m.group(1) not in have_props:
+            prop_adds.append(f"    <{m.group(1)}>{m.group(2)}</{m.group(1)}>")
+    for m in _PACKAGE_REFERENCE_RE.finditer(pack_text):
+        if m.group(1).lower() not in have_refs:
+            ref_adds.append(f'    <PackageReference Include="{m.group(1)}" />')
+    if prop_adds:
+        text = _insert_before_project_close(
+            text, "  <PropertyGroup Label=\"Added by zh adopt\">\n"
+                  + "\n".join(prop_adds) + "\n  </PropertyGroup>\n")
+        notes.append(f"added {len(prop_adds)} propertie(s), existing values kept")
+    if ref_adds:
+        text = _insert_before_project_close(
+            text, "  <ItemGroup Label=\"Added by zh adopt\">\n"
+                  + "\n".join(ref_adds) + "\n  </ItemGroup>\n")
+        notes.append(f"added {len(ref_adds)} PackageReference(s)")
+    return text.encode(), notes
+
+
+def _merge_json_list(existing, incoming):
+    merged = list(existing)
+    for item in incoming:
+        if item not in merged:
+            merged.append(item)
+    return merged
+
+
+def _merge_json_value(existing, incoming, path, notes):
+    if isinstance(existing, dict) and isinstance(incoming, dict):
+        merged = dict(existing)
+        for key, value in incoming.items():
+            if key not in merged:
+                merged[key] = value
+            else:
+                merged[key] = _merge_json_value(merged[key], value,
+                                                f"{path}.{key}", notes)
+        return merged
+    if isinstance(existing, list) and isinstance(incoming, list):
+        return _merge_json_list(existing, incoming)
+    if existing != incoming:
+        notes.append(f"{path}: kept existing {existing!r}, pack has {incoming!r}")
+    return existing
+
+
+def _merge_json(existing, incoming):
+    try:
+        current = json.loads(existing.decode("utf-8"))
+        pack = json.loads(incoming.decode("utf-8"))
+    except ValueError:
+        return None, []
+    notes = []
+    merged = _merge_json_value(current, pack, "$", notes)
+    return (json.dumps(merged, indent=2) + "\n").encode(), notes
+
+
+def _parse_editorconfig(text):
+    sections = {"": []}
+    current = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped
+            sections.setdefault(current, [])
+        elif "=" in stripped and not stripped.startswith(("#", ";")):
+            key, _, value = stripped.partition("=")
+            sections[current].append((key.strip(), value.strip()))
+    return sections
+
+
+def _merge_editorconfig(existing, incoming):
+    text = existing.decode("utf-8", "replace")
+    have = _parse_editorconfig(text)
+    notes = []
+    for section, pairs in _parse_editorconfig(incoming.decode("utf-8", "replace")).items():
+        have_keys = {k for k, _ in have.get(section, [])}
+        missing = [(k, v) for k, v in pairs if k not in have_keys]
+        if not missing:
+            continue
+        block = "".join(f"{k} = {v}\n" for k, v in missing)
+        if section and section not in have:
+            text = text.rstrip("\n") + f"\n\n{section}\n{block}"
+        elif section:
+            idx = text.find(section)
+            end = text.find("\n[", idx)
+            insert_at = len(text) if end == -1 else end + 1
+            text = text[:insert_at].rstrip("\n") + "\n" + block + text[insert_at:]
+        else:
+            text = block + text
+        notes.append(f"{section or '[global]'}: added {len(missing)} key(s)")
+    return text.encode(), notes
+
+
+def _merger_for(dst_rel):
+    name = pathlib.Path(dst_rel).name
+    if name == ".gitignore":
+        return _merge_gitignore
+    if name == REQ_TOOLS_NAME:
+        return _merge_requirements
+    if name == DIRECTORY_PACKAGES_PROPS:
+        return _merge_packages_props
+    if name in ("Directory.Build.props", "Directory.Build.targets"):
+        return _merge_build_props
+    if name == EDITORCONFIG_NAME:
+        return _merge_editorconfig
+    if name == "global.json":
+        return None  # SDK pin is a decision, not a merge: stage it
+    if name.endswith(".json"):
+        return _merge_json
+    return None
+
+
+def _classify(entry, target, dirty):
+    dst = target / entry["dst"]
+    if not dst.is_file():
+        return "new", None, []
+    existing = dst.read_bytes()
+    incoming = _entry_bytes(entry)
+    if existing == incoming:
+        return "identical", None, []
+    if entry["dst"] in dirty:
+        return "conflict", None, ["uncommitted changes in the existing file"]
+    merger = _merger_for(entry["dst"])
+    if merger is None:
+        return "conflict", None, []
+    merged, notes = merger(existing, incoming)
+    if merged is None:
+        return "conflict", None, ["existing file could not be parsed for merging"]
+    if merged == existing:
+        return "identical", None, notes
+    return "merge", merged, notes
+
+
+def _write_file(path, data, executable=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if executable:
+        data = data.replace(b"\r\n", b"\n")
+    path.write_bytes(data)
+    if executable and os.name != "nt":
+        path.chmod(0o755)
+
+
+def _backup(target, dst_rel):
+    src = target / dst_rel
+    if src.is_file():
+        _write_file(target / ADOPT_BACKUP / dst_rel, src.read_bytes())
+
+
+_BRIEF_GUIDANCE = {
+    "global.json": "The SDK pin must match an installed SDK (`dotnet --version`). "
+                   "Never downgrade the repo's SDK to the pack's pin without checking.",
+    "nuget.config": "Never drop existing package sources (private feeds). "
+                    "Merge sources; keep the repo's clears/mappings unless wrong.",
+    STYLE_GUIDE_MD: "Keep the project guide. Take starter sections only where the "
+                    "project guide has no equivalent rule; never replace project rules.",
+    "README.md": "Keep the repo README. The pack file is pack documentation, not repo content.",
+}
+
+
+def _brief_section(conflict):
+    rel = conflict["dst"]
+    lines = [f"## {rel}", "",
+             f"- Existing: `{rel}` (kept untouched)",
+             f"- Pack version: `{ADOPT_STAGING}/{rel}`"]
+    for note in conflict["notes"]:
+        lines.append(f"- Note: {note}")
+    guidance = _BRIEF_GUIDANCE.get(pathlib.Path(rel).name)
+    if guidance:
+        lines.append(f"- Guidance: {guidance}")
+    lines.append("")
+    return lines
+
+
+def _write_merge_brief(target, conflicts, merge_notes):
+    lines = ["# Adopt merge brief", "",
+             "zh adopt staged the files below instead of overwriting yours.",
+             "For each file: compare the staged pack version with the existing",
+             "file, merge the difference into the existing file (existing values",
+             "win unless the pack value fixes a safety issue), then verify:",
+             "",
+             "- `dotnet build` when the repo has a solution/project",
+             "- `npm run typecheck` / `npm run lint` when package.json defines them",
+             "- `zh doctor`, `zh tags`, `zh check`",
+             "",
+             "When every file is merged and verification passes, delete",
+             f"`{ADOPT_STAGING}/` and this brief. `zh doctor` warns until then.",
+             ""]
+    if merge_notes:
+        lines += ["## Deterministic merges already applied (existing values kept)", ""]
+        lines += [f"- {note}" for note in merge_notes] + [""]
+    lines += ["## Staged conflicts to merge", ""]
+    for conflict in conflicts:
+        lines += _brief_section(conflict)
+    _write_file(target / ADOPT_BRIEF, ("\n".join(lines)).encode())
+
+
+def _apply_entry(entry, action, merged, target, force):
+    dst = target / entry["dst"]
+    executable = entry["dst"].startswith(".githooks/")
+    if action == "new" or force:
+        if dst.is_file():
+            _backup(target, entry["dst"])
+        _write_file(dst, _entry_bytes(entry), executable=executable)
+    elif action == "merge":
+        _backup(target, entry["dst"])
+        _write_file(dst, merged, executable=executable)
+    elif action == "conflict":
+        _write_file(target / ADOPT_STAGING / entry["dst"],
+                    _entry_bytes(entry), executable=executable)
+
+
+def _print_plan(plan, notes):
+    counts = Counter(action for _, action, _, _ in plan)
+    print("Adopt plan: " + ", ".join(
+        f"{counts[a]} {a}" for a in ("new", "merge", "conflict", "identical")
+        if counts[a]))
+    for entry, action, _, entry_notes in plan:
+        suffix = f" ({'; '.join(entry_notes)})" if entry_notes else ""
+        print(f"  {action.upper():9s} {entry['dst']}{suffix}")
+    for note in notes:
+        print(f"  note: {note}")
 
 
 def adopt(args):
@@ -958,24 +1272,35 @@ def adopt(args):
         return 2
     target = pathlib.Path.cwd()
     kind = args.kind
-    copied = []
-    _adopt_editorconfig(source, target, kind, copied)
-    _adopt_frontend(source, target, kind, copied)
-    _adopt_starter(source, target, kind, copied)
     pip_mode = getattr(args, "pip", False)
-    if pip_mode:
-        _adopt_pip(target, copied)
-    else:
-        _adopt_tools(source, target, copied)
-    _adopt_hooks(source, target, copied)
-    _adopt_scripts(source, target, copied)
-    _print_adopted(kind, copied)
-    _adopt_ai_pack(target, copied)
+    force = getattr(args, "force", False)
+    entries, notes = _collect_plan(source, kind, pip_mode)
+    dirty = set() if force else _dirty_paths()
+    plan = []
+    for entry in entries:
+        action, merged, entry_notes = _classify(entry, target, dirty)
+        plan.append((entry, action, merged, entry_notes))
+    _print_plan(plan, notes)
+    if getattr(args, "plan", False):
+        print("Plan only: nothing written. Run without --plan to apply.")
+        return 0
+    conflicts, merge_notes = [], []
+    for entry, action, merged, entry_notes in plan:
+        _apply_entry(entry, action, merged, target, force)
+        if action == "conflict" and not force:
+            conflicts.append({"dst": entry["dst"], "notes": entry_notes})
+        merge_notes += [f"{entry['dst']}: {n}" for n in entry_notes
+                        if action == "merge"]
+    if conflicts or merge_notes:
+        _write_merge_brief(target, conflicts, merge_notes)
+    if conflicts:
+        print(f"{len(conflicts)} file(s) staged for merge: see {ADOPT_BRIEF}")
     if pip_mode:
         print("Next: bash scripts/install-tools.sh && git config core.hooksPath .githooks && scripts/zh.sh doctor")
     else:
         print("Next: git config core.hooksPath .githooks && python3 tools/zh.py doctor")
     return 0
+
 
 
 RULE_CONTEXT = {
@@ -1267,12 +1592,22 @@ def doctor(args):
     hook = pathlib.Path(".githooks/pre-commit").is_file()
     rows.append(result("hook", "pass" if hook else "skip", "installed" if hook else "run zh adopt"))
     rows.append(_doctor_pin_row())
+    rows.append(_doctor_adopt_row())
     return emit(rows, args.json)
+
+
+def _doctor_adopt_row():
+    staging = pathlib.Path(ADOPT_STAGING)
+    staged = [p for p in staging.rglob("*") if p.is_file()] if staging.is_dir() else []
+    if staged:
+        return result("adopt-merge", "skip",
+                      f"{len(staged)} file(s) staged - merge per {ADOPT_BRIEF}")
+    return result("adopt-merge", "pass", "no staged adopt files")
 
 
 def _doctor_pin_row():
     """Pip model: report the requirements-tools.txt pin vs the installed zh."""
-    req = pathlib.Path("requirements-tools.txt")
+    req = pathlib.Path(REQ_TOOLS_NAME)
     if not req.is_file():
         return result("pin", "skip", "vendored tools (no requirements-tools.txt)")
     pin = ""
@@ -1313,6 +1648,8 @@ def _build_parser():
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
     ap.add_argument("--context", action="store_true", help="hook: print applicable guide rules instead of checking")
     ap.add_argument("--pip", action="store_true", help="adopt: pin slopthreshold in requirements-tools.txt instead of copying tools/")
+    ap.add_argument("--plan", action="store_true", help="adopt: print the plan (new/merge/conflict) and write nothing")
+    ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written)")
     ap.add_argument("hook_files", nargs="*", help="hook: edited files (default: hook JSON on stdin)")
     return ap
 

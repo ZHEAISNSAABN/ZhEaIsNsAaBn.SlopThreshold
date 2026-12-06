@@ -24,12 +24,35 @@ zh adopt library    # a .NET library
 zh adopt frontend   # a web frontend
 ```
 
-`zh adopt` copies the packs and starter files into your repo: the
+`zh adopt` installs the packs and starter files into your repo: the
 EditorConfig pack (analyzer severities and size caps), the project
 style guide starter, git hooks, and the CI quality workflow. For
 teams that prefer pinned tools over copied files, `zh adopt --pip`
 pins the `slopthreshold` package in `requirements-tools.txt` and
 installs it into `.venv-tools`; hooks then call the pinned copy.
+
+Adopt never silently overwrites your files. Every pack file is
+classified first — run `zh adopt app --plan` to see the plan without
+writing anything:
+
+- **NEW** files are copied in.
+- **MERGE** files are merged deterministically, your values winning:
+  `Directory.Packages.props` gains missing pins (your versions stay),
+  `package.json` and tsconfigs gain missing keys and scripts,
+  `.editorconfig` gains missing keys, `.gitignore` gains missing
+  lines. Anything adopt modifies is backed up under
+  `.slopthreshold/backup/`.
+- **CONFLICT** files — an existing `global.json`, `nuget.config`,
+  project guide, or any file with uncommitted changes — are staged
+  under `.slopthreshold/adopt-staging/` with a merge brief at
+  `.slopthreshold/ADOPT-MERGE.md`. Merge them (your AI assistant can
+  work from the brief), verify with `dotnet build` / `zh doctor` /
+  `zh check`, then delete the staging folder; `zh doctor` warns
+  until you do.
+
+The frontend pack installs only when a Node/Angular app is detected
+(or with `zh adopt frontend`). `--force` restores overwrite behavior
+for fresh repos; backups are still written.
 
 ## 3. Make the project guide yours
 
