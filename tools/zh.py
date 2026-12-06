@@ -59,6 +59,8 @@ SLN_GLOB = "*.sln*"
 CHECK_CI_CONFIG_PY = "check_ci_config.py"
 CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
 WORKFLOWS_DIR = ".github/workflows"
+EDITORCONFIG_NAME = ".editorconfig"
+REQ_TOOLS_NAME = "requirements-tools.txt"
 
 
 def find_tool(*relative_candidates):
@@ -292,11 +294,11 @@ def _drift_editorconfig(script, drift_args):
         if idx + 1 < len(drift_args) and pathlib.Path(drift_args[idx + 1]).is_file():
             return drift_args[idx + 1]
         return None
-    candidates = [".editorconfig", "editorconfig-pack/.editorconfig",
-                  "packs/editorconfig-pack/.editorconfig"]
+    candidates = [EDITORCONFIG_NAME, f"editorconfig-pack/{EDITORCONFIG_NAME}",
+                  f"packs/editorconfig-pack/{EDITORCONFIG_NAME}"]
     if script:
         candidates.append(str(pathlib.Path(script).resolve().parent.parent
-                              / "editorconfig-pack" / ".editorconfig"))
+                              / "editorconfig-pack" / EDITORCONFIG_NAME))
     for candidate in candidates:
         if pathlib.Path(candidate).is_file():
             return candidate
@@ -916,7 +918,7 @@ def _zh_version():
 def _plan_pip(entries):
     version = _zh_version()
     pin = f"slopthreshold=={version}" if version else "slopthreshold  # pin me: version unknown at adopt time"
-    entries.append(_adopt_entry(None, "requirements-tools.txt",
+    entries.append(_adopt_entry(None, REQ_TOOLS_NAME,
                                 content=(pin + "\n").encode()))
     entries.append(_adopt_entry(None, ".gitignore", content=b".venv-tools/\n"))
 
@@ -1060,6 +1062,14 @@ def _merge_build_props(existing, incoming):
     return text.encode(), notes
 
 
+def _merge_json_list(existing, incoming):
+    merged = list(existing)
+    for item in incoming:
+        if item not in merged:
+            merged.append(item)
+    return merged
+
+
 def _merge_json_value(existing, incoming, path, notes):
     if isinstance(existing, dict) and isinstance(incoming, dict):
         merged = dict(existing)
@@ -1071,11 +1081,7 @@ def _merge_json_value(existing, incoming, path, notes):
                                                 f"{path}.{key}", notes)
         return merged
     if isinstance(existing, list) and isinstance(incoming, list):
-        merged = list(existing)
-        for item in incoming:
-            if item not in merged:
-                merged.append(item)
-        return merged
+        return _merge_json_list(existing, incoming)
     if existing != incoming:
         notes.append(f"{path}: kept existing {existing!r}, pack has {incoming!r}")
     return existing
@@ -1133,13 +1139,13 @@ def _merger_for(dst_rel):
     name = pathlib.Path(dst_rel).name
     if name == ".gitignore":
         return _merge_gitignore
-    if name == "requirements-tools.txt":
+    if name == REQ_TOOLS_NAME:
         return _merge_requirements
     if name == DIRECTORY_PACKAGES_PROPS:
         return _merge_packages_props
     if name in ("Directory.Build.props", "Directory.Build.targets"):
         return _merge_build_props
-    if name == ".editorconfig":
+    if name == EDITORCONFIG_NAME:
         return _merge_editorconfig
     if name == "global.json":
         return None  # SDK pin is a decision, not a merge: stage it
@@ -1601,7 +1607,7 @@ def _doctor_adopt_row():
 
 def _doctor_pin_row():
     """Pip model: report the requirements-tools.txt pin vs the installed zh."""
-    req = pathlib.Path("requirements-tools.txt")
+    req = pathlib.Path(REQ_TOOLS_NAME)
     if not req.is_file():
         return result("pin", "skip", "vendored tools (no requirements-tools.txt)")
     pin = ""
