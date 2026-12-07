@@ -114,3 +114,30 @@ class TestVulns(unittest.TestCase):
         grade_vulns([{"id": "GHSA-x", "cve": "CVE-1", "severity": "high", "fixed": "2.0.0"}], "1.0.0", fails, facts)
         self.assertIn("fixed in 2.0.0", fails[0])
         self.assertEqual(1, facts["vulns"])
+
+
+class CsprojScanTests(unittest.TestCase):
+    def test_parse_csproj_refs(self):
+        import check_package_health as health
+        refs = health.parse_csproj_refs(
+            '<PackageReference Include="Serilog" Version="4.0.0" />'
+            '<PackageReference Include="NoVersion" />'
+            '<PackageReference Include="Override" VersionOverride="1.2.3" />')
+        self.assertEqual(refs, [("Serilog", "4.0.0"), ("Override", "1.2.3")])
+
+    def test_collect_csproj_pins_groups_versions(self):
+        import pathlib
+        import tempfile
+
+        import check_package_health as health
+        root = pathlib.Path(tempfile.mkdtemp())
+        (root / "a.csproj").write_text(
+            '<PackageReference Include="Serilog" Version="4.0.0" />', encoding="utf-8")
+        (root / "sub").mkdir()
+        (root / "sub" / "b.csproj").write_text(
+            '<PackageReference Include="Serilog" Version="4.1.0" />', encoding="utf-8")
+        (root / "bin").mkdir()
+        (root / "bin" / "c.csproj").write_text(
+            '<PackageReference Include="Ghost" Version="9.9.9" />', encoding="utf-8")
+        pins = health.collect_csproj_pins(root)
+        self.assertEqual(pins, {"Serilog": {"4.0.0", "4.1.0"}})

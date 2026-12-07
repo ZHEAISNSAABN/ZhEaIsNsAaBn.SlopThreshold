@@ -371,6 +371,35 @@ def parse_props(text):
     return pins
 
 
+CSPROJ_SKIP_DIRS = {"bin", "obj", ".git", ".venv-tools", "node_modules"}
+
+
+def parse_csproj_refs(text):
+    """(package, version) pairs from inline PackageReference versions.
+
+    Repos without central package management carry versions in the
+    project files; a props-only scan is blind to them."""
+    refs = []
+    for m in re.finditer(r'<PackageReference\s+Include="([^"]+)"[^>]*>', text):
+        tag = m.group(0)
+        version = re.search(r'\bVersion(?:Override)?="([^"]+)"', tag)
+        if version:
+            refs.append((m.group(1), version.group(1)))
+    return refs
+
+
+def collect_csproj_pins(root):
+    """{package: {versions}} across every .csproj under root."""
+    pins = {}
+    for csproj in sorted(pathlib.Path(root).rglob("*.csproj")):
+        if any(part in CSPROJ_SKIP_DIRS for part in csproj.parts):
+            continue
+        for package_id, version in parse_csproj_refs(
+                csproj.read_text(encoding="utf-8-sig", errors="ignore")):
+            pins.setdefault(package_id, set()).add(version)
+    return pins
+
+
 def write_evidence(props_path, results, today):
     text = read_text_under(props_path, pathlib.Path.cwd())
     for package_id, _version, verdict, facts in results:
@@ -457,6 +486,7 @@ def check_nuget_package(package_id, version, today, exemptions):
 def _parse_args(argv):
     ap = argparse.ArgumentParser(description="Grade packages against the style-guide health gate.")
     ap.add_argument("--props", help="Directory.Packages.props to check")
+    ap.add_argument("--scan-csproj", help="directory to scan for inline PackageReference versions")
     ap.add_argument("--package", action="append", default=[], help="NuGet package, optionally Name@Version")
     ap.add_argument("--npm", help="package.json to check")
     ap.add_argument("--write-evidence", action="store_true", help="write checked-date evidence comments into the props file")
@@ -473,6 +503,22 @@ def _collect_props_results(args, today, exemptions, results):
             print(f"SKIP {package_id} (house package)")
             continue
         results.append(check_nuget_package(package_id, version, today, exemptions))
+
+
+def _collect_csproj_results(args, today, exemptions, results):
+    if not args.scan_csproj:
+        return
+    covered = {(package_id, version) for package_id, version, *_ in results}
+    for package_id, versions in sorted(collect_csproj_pins(args.scan_csproj).items()):
+        if package_id.startswith("ZhEaIsNsAaBn."):
+            continue
+        if len(versions) > 1:
+            print(f"WARN {package_id} has {len(versions)} inline versions "
+                  f"({', '.join(sorted(versions))}) - version drift; "
+                  "centralize with zh adopt --migrate-cpm")
+        for version in sorted(versions):
+            if (package_id, version) not in covered:
+                results.append(check_nuget_package(package_id, version, today, exemptions))
 
 
 def _collect_package_results(args, today, exemptions, results):
@@ -543,6 +589,7 @@ def main(argv=None):
     exemptions = load_exemptions(args.props or args.npm)
     results = []
     _collect_props_results(args, today, exemptions, results)
+    _collect_csproj_results(args, today, exemptions, results)
     _collect_package_results(args, today, exemptions, results)
     _collect_npm_results(args, today, exemptions, results)
     any_fail, evidence = _report_results(results)

@@ -9,7 +9,7 @@
 **The threshold slop doesn't cross.**
 
 SlopThreshold keeps code quality from depending on who reviewed the
-change. It writes the rules down (one style guide, 279 rules), makes
+change. It writes the rules down (one style guide, 282 rules), makes
 most of them automatic (editor packs, hooks, CI gates), and reviews
 the rest with an AI skill that reports only judgment calls.
 

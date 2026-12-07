@@ -54,6 +54,30 @@ class LoadZhConfigTests(unittest.TestCase):
     def test_invalid_json_returns_empty(self):
         self.assertEqual(self._with_config("{not json"), {})
 
+    def test_bom_config_loads(self):
+        # A UTF-8 BOM (Windows editors) must not empty the config.
+        cfg = self._with_config("\ufeff" + json.dumps({"chars_allow": ["docs/**"]}))
+        self.assertEqual(cfg["chars_allow"], ["docs/**"])
+
+    def test_invalid_json_reports_error_not_silence(self):
+        tmp = tempfile.mkdtemp()
+        tools_dir = pathlib.Path(tmp) / "tools"
+        tools_dir.mkdir()
+        fake_zh = tools_dir / "zh.py"
+        fake_zh.write_text("# placeholder\n", encoding="utf-8")
+        (pathlib.Path(tmp) / "zh.json").write_text("{not json", encoding="utf-8")
+        old_cwd = os.getcwd()
+        os.chdir(tmp)
+        self.addCleanup(os.chdir, old_cwd)
+        with mock.patch.object(zh, "__file__", str(fake_zh)):
+            config, error, path = zh._zh_config_state()
+            row = zh._doctor_config_row()
+        self.assertEqual(config, {})
+        self.assertTrue(error)
+        self.assertIsNotNone(path)
+        self.assertEqual(row["status"], "fail")
+        self.assertIn("failed to parse", row["detail"])
+
     def test_missing_config_returns_empty(self):
         self.assertEqual(self._with_config(None), {})
 
@@ -409,3 +433,125 @@ class AdoptPlanTests(unittest.TestCase):
         self.assertEqual(row["status"], "skip")
         self.assertIn("ADOPT-MERGE", row["detail"])
         self.assertTrue((root / ".slopthreshold").is_dir())
+
+
+class DoctorRobustnessTests(unittest.TestCase):
+    def _repo(self):
+        root = pathlib.Path(tempfile.mkdtemp())
+        old_cwd = os.getcwd()
+        os.chdir(root)
+        self.addCleanup(os.chdir, old_cwd)
+        return root
+
+    def test_starter_guide_warns(self):
+        root = self._repo()
+        (root / "docs").mkdir()
+        (root / "docs" / "STYLE_GUIDE.md").write_text(
+            "# <Project> — Style Guide\n\n- **Purpose:** <one or two sentences>\n",
+            encoding="utf-8")
+        row = zh._doctor_guide_row()
+        self.assertEqual(row["status"], "skip")
+        self.assertIn("starter template", row["detail"])
+
+    def test_filled_guide_passes(self):
+        root = self._repo()
+        (root / "docs").mkdir()
+        (root / "docs" / "STYLE_GUIDE.md").write_text(
+            "# GeneralClaims — Style Guide\n\n- **Purpose:** Tracking.\n",
+            encoding="utf-8")
+        self.assertEqual(zh._doctor_guide_row()["status"], "pass")
+
+    def test_config_row_reports_loaded_patterns(self):
+        root = self._repo()
+        (root / "tools").mkdir()
+        fake_zh = root / "tools" / "zh.py"
+        fake_zh.write_text("# placeholder\n", encoding="utf-8")
+        (root / "zh.json").write_text(
+            json.dumps({"chars_allow": ["a/**", "b/**"], "languages": ["ar"]}),
+            encoding="utf-8")
+        with mock.patch.object(zh, "__file__", str(fake_zh)):
+            row = zh._doctor_config_row()
+        self.assertEqual(row["status"], "pass")
+        self.assertIn("2 chars_allow", row["detail"])
+
+    def test_enforcement_skips_without_strict_sections(self):
+        self._repo()
+        self.assertEqual(zh._doctor_enforcement_row()["status"], "skip")
+
+    def _dotnet_repo(self, extra_props):
+        root = self._repo()
+        (root / ".editorconfig").write_text(
+            "root = true\n\n[*.cs]\ndotnet_diagnostic.CS1591.severity = error\n",
+            encoding="utf-8")
+        (root / "Directory.Build.props").write_text(
+            "<Project><PropertyGroup>"
+            "<GenerateDocumentationFile>true</GenerateDocumentationFile>"
+            + extra_props +
+            "</PropertyGroup></Project>\n", encoding="utf-8")
+        (root / "Probe.csproj").write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+            "<TargetFramework>net10.0</TargetFramework>"
+            "</PropertyGroup></Project>\n", encoding="utf-8")
+        return root
+
+    @unittest.skipUnless(shutil.which("dotnet"), "dotnet required")
+    def test_enforcement_probe_passes_when_strict(self):
+        self._dotnet_repo("")
+        row = zh._doctor_enforcement_row()
+        self.assertEqual(row["status"], "pass", row["detail"])
+
+    @unittest.skipUnless(shutil.which("dotnet"), "dotnet required")
+    def test_enforcement_probe_fails_when_inert(self):
+        # WarningsNotAsErrors downgrades the editorconfig error
+        # severity: the probe build passes and doctor must call it.
+        self._dotnet_repo("<WarningsNotAsErrors>CS1591</WarningsNotAsErrors>")
+        row = zh._doctor_enforcement_row()
+        self.assertEqual(row["status"], "fail", row["detail"])
+        self.assertIn("inert", row["detail"])
+
+
+class CpmMigrationTests(unittest.TestCase):
+    def _repo(self):
+        root = pathlib.Path(tempfile.mkdtemp())
+        old_cwd = os.getcwd()
+        os.chdir(root)
+        self.addCleanup(os.chdir, old_cwd)
+        (root / "src").mkdir()
+        (root / "src" / "App.csproj").write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>'
+            '<PackageReference Include="Serilog" Version="4.0.0" />'
+            '<PackageReference Include="Dapper" Version="2.1.35" />'
+            "</ItemGroup></Project>\n", encoding="utf-8")
+        (root / "src" / "Other.csproj").write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>'
+            '<PackageReference Include="Serilog" Version="4.0.0" />'
+            '<PackageReference Include="Drifty" Version="1.0.0" />'
+            "</ItemGroup></Project>\n", encoding="utf-8")
+        (root / "src" / "Third.csproj").write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>'
+            '<PackageReference Include="Drifty" Version="2.0.0" />'
+            "</ItemGroup></Project>\n", encoding="utf-8")
+        return root
+
+    def test_inline_versions_detected_with_drift(self):
+        root = self._repo()
+        versions, _files = zh._inline_package_versions(root)
+        self.assertEqual(versions["Serilog"], {"4.0.0"})
+        self.assertEqual(versions["Drifty"], {"1.0.0", "2.0.0"})
+        row = zh._doctor_packages_row()
+        self.assertEqual(row["status"], "skip")
+        self.assertIn("Drifty", row["detail"])
+
+    def test_migration_centralizes_and_strips(self):
+        root = self._repo()
+        migrated, drifted = zh._migrate_cpm(root)
+        self.assertEqual(dict(migrated), {"Serilog": "4.0.0", "Dapper": "2.1.35"})
+        self.assertEqual(drifted, {"Drifty": {"1.0.0", "2.0.0"}})
+        props = (root / "Directory.Packages.props").read_text()
+        self.assertIn('<PackageVersion Include="Serilog" Version="4.0.0" />', props)
+        self.assertIn("ManagePackageVersionsCentrally", props)
+        app = (root / "src" / "App.csproj").read_text()
+        self.assertNotIn("Version=", app)
+        other = (root / "src" / "Other.csproj").read_text()
+        self.assertIn('<PackageReference Include="Drifty" Version="1.0.0" />', other)
+        self.assertTrue((root / ".slopthreshold" / "backup" / "src" / "App.csproj").is_file())

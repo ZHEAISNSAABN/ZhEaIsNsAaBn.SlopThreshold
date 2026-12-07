@@ -107,7 +107,7 @@ class TagsHealthCharsTests(ZhTestCase):
         with mock.patch.object(zh, "find_tool", return_value=None):
             self.assertEqual(zh.check_health(args())["status"], "skip")
         with mock.patch.object(zh, "find_tool", return_value=pathlib.Path("h.py")):
-            self.assertEqual(zh.check_health(args())["detail"], "no Directory.Packages.props or package.json found (root or nested app roots)")
+            self.assertEqual(zh.check_health(args())["detail"], "no Directory.Packages.props, .csproj, or package.json found (root or nested app roots)")
             with mock.patch.object(zh, "staged_files", return_value=[]):
                 self.assertEqual(zh.check_health(args(staged=True))["detail"], "pins unchanged")
         self.write("package.json")

@@ -123,6 +123,25 @@ def find_guide():
     return None
 
 
+def _zh_config_state():
+    """(config, error, path) for the repo-local zh.json.
+
+    A present-but-unparseable zh.json must never silently become an
+    empty config: every chars_allow exemption, language profile, and
+    drift allowlist would stop applying with no diagnostic (a UTF-8
+    BOM from a Windows editor did exactly this in a real repo).
+    utf-8-sig tolerates the BOM; a real parse error is returned so
+    callers can warn loudly and doctor can fail on it."""
+    here = pathlib.Path(__file__).resolve().parent
+    for cfg_path in [here.parent / "zh.json", pathlib.Path.cwd() / "zh.json"]:
+        if cfg_path.is_file():
+            try:
+                return json.loads(cfg_path.read_text(encoding="utf-8-sig")), "", cfg_path
+            except (OSError, ValueError) as exc:
+                return {}, str(exc), cfg_path
+    return {}, "", None
+
+
 def _load_zh_config():
     """Repo-local zh.json: chars_allow (globs), languages (content language
     codes for ST-FMT-15), drift_args (extra args).
@@ -130,17 +149,10 @@ def _load_zh_config():
     Vendored layout keeps zh.json beside tools/ (parent of zh.py's folder);
     the pip-installed layout has no repo-relative anchor, so fall back to
     the working directory (zh runs from the repo root)."""
-    here = pathlib.Path(__file__).resolve().parent
-    for cfg_path in [here.parent / "zh.json", pathlib.Path.cwd() / "zh.json"]:
-        if cfg_path.is_file():
-            try:
-                return json.loads(cfg_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return {}
-    return {}
+    return _zh_config_state()[0]
 
 
-ZH_CONFIG = _load_zh_config()
+ZH_CONFIG, ZH_CONFIG_ERROR, ZH_CONFIG_PATH = _zh_config_state()
 
 
 def result(name, status, detail=""):
@@ -196,12 +208,22 @@ def _node_app_roots():
     return roots
 
 
+def _has_csproj():
+    return any(not any(part in ("bin", "obj", ".venv-tools") for part in p.parts)
+               for p in pathlib.Path(".").rglob("*.csproj"))
+
+
 def _health_targets(staged_mode, staged):
     targets = []
     for flag, filename in (("--props", DIRECTORY_PACKAGES_PROPS), ("--npm", PACKAGE_JSON)):
         for path in _discover_files(filename):
             if _pin_applies(path, staged_mode, staged):
                 targets.append([flag, path])
+    # Inline PackageReference versions are invisible to a props-only
+    # scan; repos without central management still get graded.
+    if _has_csproj() and (not staged_mode
+                          or any(name.endswith(".csproj") for name in staged)):
+        targets.append(["--scan-csproj", "."])
     return targets
 
 
@@ -235,7 +257,7 @@ def check_health(args):
     if args.staged and not targets:
         return result("health", "skip", "pins unchanged")
     if not targets:
-        return result("health", "skip", "no Directory.Packages.props or package.json found (root or nested app roots)")
+        return result("health", "skip", "no Directory.Packages.props, .csproj, or package.json found (root or nested app roots)")
     worst, details = _health_results(script, targets)
     return result("health", worst, "; ".join(details))
 
@@ -1215,7 +1237,93 @@ def _brief_section(conflict):
     return lines
 
 
-def _write_merge_brief(target, conflicts, merge_notes):
+_INLINE_VERSION_RE = re.compile(
+    r'(<PackageReference\s+Include="([^"]+)"[^>]*?)\s+Version(?:Override)?="([^"]+)"')
+
+
+def _inline_package_versions(target):
+    """{package: {versions}} and {package: [csproj relpaths]} for
+    inline PackageReference versions under target."""
+    versions, files = {}, {}
+    for csproj in sorted(target.rglob("*.csproj")):
+        if any(part in ("bin", "obj", ".git", ".venv-tools") for part in csproj.parts):
+            continue
+        text = csproj.read_text(encoding="utf-8-sig", errors="ignore")
+        for match in _INLINE_VERSION_RE.finditer(text):
+            package_id, version = match.group(2), match.group(3)
+            versions.setdefault(package_id, set()).add(version)
+            files.setdefault(package_id, []).append(
+                csproj.relative_to(target).as_posix())
+    return versions, files
+
+
+def _cpm_brief_lines(versions, migrated, drifted):
+    lines = ["## Central package management", ""]
+    if migrated:
+        lines.append(f"Migrated {len(migrated)} inline version(s) into "
+                     f"`{DIRECTORY_PACKAGES_PROPS}` (csproj originals backed up "
+                     f"under `{ADOPT_BACKUP}/`):")
+        lines += [f"- {name} {version}" for name, version in migrated]
+        lines.append("")
+        lines.append("Verify with `dotnet build` before committing the migration.")
+        lines.append("")
+    if drifted:
+        lines.append("These packages carry more than one inline version and were "
+                     "NOT migrated; pick one version per package, then rerun "
+                     "`zh adopt --migrate-cpm`:")
+        lines += [f"- {name}: {', '.join(sorted(found))}"
+                  for name, found in sorted(drifted.items())]
+        lines.append("")
+    if not migrated and not drifted and versions:
+        lines.append(f"{sum(len(v) for v in versions.values())} inline "
+                     "PackageReference version(s) live in project files. "
+                     "Health checks read them, but central management is "
+                     "the house default: rerun `zh adopt --migrate-cpm` to "
+                     "move them into "
+                     f"`{DIRECTORY_PACKAGES_PROPS}`, or keep them inline "
+                     "deliberately.")
+        lines.append("")
+    return lines
+
+
+def _migrate_cpm(target):
+    """Move inline PackageReference versions into Directory.Packages.props.
+
+    Single-version packages migrate; multi-version packages stay inline
+    and are reported as drift. Every touched file is backed up first."""
+    versions, files = _inline_package_versions(target)
+    migrated, drifted = [], {}
+    for package_id, found in sorted(versions.items()):
+        if len(found) > 1:
+            drifted[package_id] = found
+        else:
+            migrated.append((package_id, next(iter(found))))
+    if not migrated:
+        return migrated, drifted
+    props_path = target / DIRECTORY_PACKAGES_PROPS
+    if props_path.is_file():
+        _backup(target, DIRECTORY_PACKAGES_PROPS)
+        existing = props_path.read_bytes()
+    else:
+        existing = b"<Project>\n</Project>\n"
+    incoming = ("<Project>\n  <ItemGroup>\n" + "".join(
+        f'    <PackageVersion Include="{name}" Version="{version}" />\n'
+        for name, version in migrated) + "  </ItemGroup>\n</Project>\n").encode()
+    merged, _notes = _merge_packages_props(existing, incoming)
+    _write_file(props_path, merged if merged else existing)
+    migrated_ids = {name for name, _ in migrated}
+    touched = sorted({rel for name in migrated_ids for rel in files[name]})
+    for rel in touched:
+        _backup(target, rel)
+        csproj = target / rel
+        text = csproj.read_text(encoding="utf-8-sig")
+        text = _INLINE_VERSION_RE.sub(
+            lambda m: m.group(1) if m.group(2) in migrated_ids else m.group(0), text)
+        csproj.write_text(text, encoding="utf-8")
+    return migrated, drifted
+
+
+def _write_merge_brief(target, conflicts, merge_notes, cpm_lines=()):
     lines = ["# Adopt merge brief", "",
              "zh adopt staged the files below instead of overwriting yours.",
              "For each file: compare the staged pack version with the existing",
@@ -1232,6 +1340,7 @@ def _write_merge_brief(target, conflicts, merge_notes):
     if merge_notes:
         lines += ["## Deterministic merges already applied (existing values kept)", ""]
         lines += [f"- {note}" for note in merge_notes] + [""]
+    lines += list(cpm_lines)
     lines += ["## Staged conflicts to merge", ""]
     for conflict in conflicts:
         lines += _brief_section(conflict)
@@ -1291,8 +1400,21 @@ def adopt(args):
             conflicts.append({"dst": entry["dst"], "notes": entry_notes})
         merge_notes += [f"{entry['dst']}: {n}" for n in entry_notes
                         if action == "merge"]
-    if conflicts or merge_notes:
-        _write_merge_brief(target, conflicts, merge_notes)
+    versions, _files = _inline_package_versions(target)
+    cpm_lines = []
+    if versions:
+        if getattr(args, "migrate_cpm", False):
+            migrated, drifted = _migrate_cpm(target)
+            cpm_lines = _cpm_brief_lines(versions, migrated, drifted)
+            print(f"CPM migration: {len(migrated)} version(s) centralized, "
+                  f"{len(drifted)} drifted package(s) left inline")
+        else:
+            cpm_lines = _cpm_brief_lines(versions, [], {})
+            print("note: inline PackageReference versions found - "
+                  "see the CPM section of the merge brief "
+                  "(zh adopt --migrate-cpm centralizes them)")
+    if conflicts or merge_notes or cpm_lines:
+        _write_merge_brief(target, conflicts, merge_notes, cpm_lines)
     if conflicts:
         print(f"{len(conflicts)} file(s) staged for merge: see {ADOPT_BRIEF}")
     if pip_mode:
@@ -1586,14 +1708,165 @@ def doctor(args):
             rows.append(result(tool, "pass", version or path))
         else:
             rows.append(result(tool, "skip", f"found at {path} but --version failed"))
-    rows.append(result("guide", "pass" if find_guide() else "skip", find_guide() or "no project guide"))
+    rows.append(_doctor_guide_row())
     rows.append(result("validator", "pass" if find_tool(VALIDATE_GUIDE_TAGS_PY, BYPASS_TAG_VALIDATOR_SCRIPT) else "skip", ""))
     rows.append(result("health", "pass" if find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT) else "skip", ""))
     hook = pathlib.Path(".githooks/pre-commit").is_file()
     rows.append(result("hook", "pass" if hook else "skip", "installed" if hook else "run zh adopt"))
+    rows.append(_doctor_config_row())
+    rows.append(_doctor_packages_row())
+    rows.append(_doctor_enforcement_row())
     rows.append(_doctor_pin_row())
     rows.append(_doctor_adopt_row())
     return emit(rows, args.json)
+
+
+STARTER_MARKERS = ("<Project>", "<one or two sentences>")
+
+
+def _doctor_guide_row():
+    guide = find_guide()
+    if not guide:
+        return result("guide", "skip", "no project guide")
+    try:
+        text = pathlib.Path(guide).read_text(encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        text = ""
+    if any(marker in text for marker in STARTER_MARKERS):
+        return result("guide", "skip",
+                      f"{guide} is still the starter template - fill Project facts "
+                      "and project rules before feature work")
+    return result("guide", "pass", guide)
+
+
+def _doctor_config_row():
+    config, error, path = _zh_config_state()
+    if path is None:
+        return result("config", "skip", "no zh.json (defaults)")
+    if error:
+        return result("config", "fail",
+                      f"{path.name} present but failed to parse ({error}) - "
+                      "exemptions and profiles are NOT applying")
+    allows = len(config.get("chars_allow", []))
+    languages = config.get("languages", [])
+    return result("config", "pass",
+                  f"{path.name} parsed: {allows} chars_allow pattern(s), "
+                  f"languages {languages or 'default'}")
+
+
+# Diagnostics the enforcement probe can violate on purpose.
+PROBE_COVERED_IDS = {"CS1591", "IDE0005", "IDE0161"}
+PROBE_SOURCE = """using System.Text;
+
+namespace ZhEnforcementProbe
+{
+    public class Probe
+    {
+    }
+}
+"""
+
+
+def _strict_editorconfig_sections():
+    """[(glob, {diagnostic ids at error severity})] from ./.editorconfig."""
+    path = pathlib.Path(EDITORCONFIG_NAME)
+    if not path.is_file():
+        return []
+    sections = _parse_editorconfig(path.read_text(encoding="utf-8-sig", errors="ignore"))
+    strict = []
+    for header, pairs in sections.items():
+        if not header.startswith("["):
+            continue
+        ids = {key.split(".")[1].upper() for key, value in pairs
+               if key.startswith("dotnet_diagnostic.") and value == "error"}
+        if ids:
+            strict.append((header.strip("[]"), ids))
+    return strict
+
+
+def _editorconfig_glob_match(pattern, rel_path):
+    """Approximate editorconfig glob matching for probe placement."""
+    import fnmatch
+    candidates = [pattern]
+    if "{" in pattern and "}" in pattern:
+        head, rest = pattern.split("{", 1)
+        options, tail = rest.split("}", 1)
+        candidates = [head + option + tail for option in options.split(",")]
+    return any(fnmatch.fnmatch(rel_path, candidate)
+               or fnmatch.fnmatch(rel_path, "*/" + candidate)
+               for candidate in candidates)
+
+
+def _probe_target(strict):
+    """(project_dir, csproj, covered_ids) for the first strict section
+    a probe file can reach, or None."""
+    for csproj in sorted(pathlib.Path(".").rglob("*.csproj")):
+        if any(part in ("bin", "obj") for part in csproj.parts):
+            continue
+        rel = (csproj.parent / "ZhEnforcementProbe.cs").as_posix()
+        for pattern, ids in strict:
+            covered = ids & PROBE_COVERED_IDS
+            if covered and _editorconfig_glob_match(pattern, rel):
+                return csproj.parent, csproj, covered
+    return None
+
+
+def _doctor_packages_row():
+    versions, _files = _inline_package_versions(pathlib.Path.cwd())
+    if not _has_csproj():
+        return result("packages", "skip", "no .NET projects")
+    props = pathlib.Path(DIRECTORY_PACKAGES_PROPS).is_file()
+    drifted = [name for name, found in versions.items() if len(found) > 1]
+    inline = sum(len(found) for found in versions.values())
+    if drifted:
+        return result("packages", "skip",
+                      f"{len(drifted)} package(s) with multiple inline versions "
+                      f"({', '.join(sorted(drifted)[:3])}) - zh adopt --migrate-cpm")
+    if inline and not props:
+        return result("packages", "skip",
+                      f"{inline} inline PackageReference version(s), no central "
+                      "management - zh adopt --migrate-cpm")
+    return result("packages", "pass",
+                  "central package management" if props else "no inline versions")
+
+
+def _doctor_enforcement_row():
+    """Prove strict editorconfig sections actually fail a build.
+
+    WarningsNotAsErrors silently downgrades editorconfig error
+    severities, leaving strict sections inert while everything
+    looks enforced. The probe writes a file violating a strict
+    diagnostic and requires the build to fail with that diagnostic;
+    a green build means enforcement is inert."""
+    strict = _strict_editorconfig_sections()
+    if not strict:
+        return result("enforcement", "skip", "no strict editorconfig sections")
+    dotnet = shutil.which("dotnet")
+    if not dotnet:
+        return result("enforcement", "skip", "dotnet not installed")
+    target = _probe_target(strict)
+    if target is None:
+        return result("enforcement", "skip",
+                      "strict sections not reachable by the probe "
+                      f"(probe covers {', '.join(sorted(PROBE_COVERED_IDS))})")
+    project_dir, csproj, covered = target
+    probe = project_dir / "ZhEnforcementProbe.cs"
+    try:
+        probe.write_text(PROBE_SOURCE, encoding="utf-8")
+        code, out = run([dotnet, "build", str(csproj), "--nologo", "-v", "q"])
+    finally:
+        probe.unlink(missing_ok=True)
+    hit = [diag for diag in sorted(covered) if f"error {diag}" in out]
+    if hit:
+        return result("enforcement", "pass",
+                      f"strict sections enforced (probe failed with {', '.join(hit)})")
+    if code == 0:
+        return result("enforcement", "fail",
+                      "strict editorconfig sections are inert - probe build passed; "
+                      "check WarningsNotAsErrors (use suggestion severities for "
+                      "baselines, never WarningsNotAsErrors)")
+    return result("enforcement", "skip",
+                  "probe build failed without strict diagnostics - inconclusive")
 
 
 def _doctor_adopt_row():
@@ -1650,6 +1923,7 @@ def _build_parser():
     ap.add_argument("--pip", action="store_true", help="adopt: pin slopthreshold in requirements-tools.txt instead of copying tools/")
     ap.add_argument("--plan", action="store_true", help="adopt: print the plan (new/merge/conflict) and write nothing")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written)")
+    ap.add_argument("--migrate-cpm", action="store_true", help="adopt: move inline PackageReference versions into Directory.Packages.props")
     ap.add_argument("hook_files", nargs="*", help="hook: edited files (default: hook JSON on stdin)")
     return ap
 
@@ -1695,6 +1969,10 @@ def _dispatch(args):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if ZH_CONFIG_ERROR:
+        print(f"WARNING: zh.json failed to parse ({ZH_CONFIG_ERROR}) - "
+              "running with empty config; exemptions and profiles are "
+              "not applying. Fix zh.json or run zh doctor.", file=sys.stderr)
     if argv and argv[0] == "hook":
         return hook(_hook_args_from_argv(argv))
     args = _build_parser().parse_args(argv)
