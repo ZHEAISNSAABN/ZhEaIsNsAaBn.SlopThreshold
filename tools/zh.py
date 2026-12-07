@@ -137,10 +137,31 @@ def _zh_config_state():
     for cfg_path in [here.parent / "zh.json", pathlib.Path.cwd() / "zh.json"]:
         if cfg_path.is_file():
             try:
-                return json.loads(cfg_path.read_text(encoding="utf-8-sig")), "", cfg_path
+                config = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError) as exc:
                 return {}, str(exc), cfg_path
+            shape_error = _zh_config_shape_error(config)
+            if shape_error:
+                return {}, shape_error, cfg_path
+            return config, "", cfg_path
     return {}, "", None
+
+
+def _zh_config_shape_error(config):
+    """Wrong-shape zh.json is a parse error, not a config.
+
+    Valid JSON of the wrong shape (a list, a string chars_allow)
+    would crash consumers on .get or iterate a string character by
+    character, silently misapplying exemptions."""
+    if not isinstance(config, dict):
+        return f"zh.json must be a JSON object, got {type(config).__name__}"
+    for key in ("chars_allow", "languages", "drift_args"):
+        value = config.get(key)
+        if value is not None and not (
+                isinstance(value, list)
+                and all(isinstance(item, str) for item in value)):
+            return f"zh.json {key} must be a list of strings"
+    return ""
 
 
 def _load_zh_config():
@@ -210,7 +231,7 @@ def _node_app_roots():
 
 
 def _has_csproj():
-    return any(not any(part in ("bin", "obj", VENV_TOOLS_DIR) for part in p.parts)
+    return any(not any(part in CSPROJ_SKIP_DIRS for part in p.parts)
                for p in pathlib.Path(".").rglob(CSPROJ_GLOB))
 
 
@@ -1238,64 +1259,133 @@ def _brief_section(conflict):
     return lines
 
 
-_PACKAGE_INCLUDE_RE = re.compile(r'<PackageReference\s+Include="([^"]+)"')
-_VERSION_ATTR_RES = (re.compile(r'\sVersion="([^"]+)"'),
-                     re.compile(r'\sVersionOverride="([^"]+)"'))
+_REF_OPEN_RE = re.compile(r"<PackageReference(?=[\s/>])")
+_ATTR_RE = re.compile(r"([A-Za-z_][\w.-]*)\s*=\s*(\"[^\"]*\"|'[^']*')")
+_VERSION_ELEMENT_RE = re.compile(r"<Version>\s*([^<]+?)\s*</Version>")
+_VERSION_ATTR_STRIP_RE = re.compile(r"\sVersion\s*=\s*(\"[^\"]*\"|'[^']*')")
 
 
-def _tag_slice(text, start):
-    end = text.find(">", start)
-    return text[start:end + 1] if end != -1 else text[start:]
+def _open_tag_end(text, start):
+    """Index just past the open tag's `>`, quote-aware: a `>` inside
+    an attribute value (a Condition) does not end the tag."""
+    i, quote = start, None
+    while i < len(text):
+        char = text[i]
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == ">":
+            return i + 1
+        i += 1
+    return len(text)
+
+
+def _ref_tag_spans(text):
+    """(start, end) spans of PackageReference elements in csproj text.
+    Non-self-closing elements span through their closing tag so
+    element-form <Version> children are visible."""
+    spans = []
+    for match in _REF_OPEN_RE.finditer(text):
+        end = _open_tag_end(text, match.start())
+        if not text[match.start():end].rstrip().endswith("/>"):
+            close = text.find("</PackageReference>", end)
+            if close != -1:
+                end = close + len("</PackageReference>")
+        spans.append((match.start(), end))
+    return spans
+
+
+def _tag_attrs(tag):
+    return {m.group(1): m.group(2)[1:-1] for m in _ATTR_RE.finditer(tag)}
+
+
+def _ref_name_version(span_text):
+    """(package, version) for one PackageReference element, or None.
+
+    Version only: VersionOverride is the CPM-sanctioned per-project
+    override, never an inline version to migrate or strip."""
+    attrs = _tag_attrs(span_text[:_open_tag_end(span_text, 0)])
+    name = attrs.get("Include") or attrs.get("Update")
+    if not name:
+        return None
+    version = attrs.get("Version")
+    if version is None:
+        element = _VERSION_ELEMENT_RE.search(span_text)
+        version = element.group(1) if element else None
+    return (name, version) if version else None
 
 
 def _inline_refs(text):
-    """(package, version) pairs from PackageReference tags with an
-    inline Version/VersionOverride attribute."""
+    """(package, version) pairs from PackageReference elements with
+    an inline Version (attribute or element form, Include or Update,
+    any attribute order or quote style)."""
     refs = []
-    for match in _PACKAGE_INCLUDE_RE.finditer(text):
-        tag = _tag_slice(text, match.start())
-        for pattern in _VERSION_ATTR_RES:
-            version = pattern.search(tag)
-            if version:
-                refs.append((match.group(1), version.group(1)))
-                break
+    for start, end in _ref_tag_spans(text):
+        found = _ref_name_version(text[start:end])
+        if found:
+            refs.append(found)
     return refs
 
 
 def _strip_inline_version(text, package_id):
-    """Remove the Version attribute from one package's references."""
+    """Remove the Version (attribute or element) from one package's
+    references. VersionOverride is left untouched."""
     out, pos = [], 0
-    for match in _PACKAGE_INCLUDE_RE.finditer(text):
-        if match.group(1) != package_id:
+    for start, end in _ref_tag_spans(text):
+        span = text[start:end]
+        found = _ref_name_version(span)
+        if not found or found[0].lower() != package_id.lower():
             continue
-        tag = _tag_slice(text, match.start())
-        stripped = tag
-        for pattern in _VERSION_ATTR_RES:
-            stripped = pattern.sub("", stripped, count=1)
-        out.append(text[pos:match.start()])
+        stripped = _VERSION_ATTR_STRIP_RE.sub("", span, count=1)
+        if stripped == span:
+            stripped = _VERSION_ELEMENT_RE.sub("", span, count=1)
+        out.append(text[pos:start])
         out.append(stripped)
-        pos = match.start() + len(tag)
+        pos = end
     out.append(text[pos:])
     return "".join(out)
 
 
+CSPROJ_SKIP_DIRS = {"bin", "obj", ".git", VENV_TOOLS_DIR, "node_modules"}
+
+
+def _skip_csproj(csproj, root):
+    """Skip by path parts relative to the scan root: a checkout
+    living under a bin/obj/node_modules directory must not hide
+    every project in it."""
+    try:
+        parts = csproj.relative_to(root).parts
+    except ValueError:
+        parts = csproj.parts
+    return any(part in CSPROJ_SKIP_DIRS for part in parts)
+
+
 def _inline_package_versions(target):
     """{package: {versions}} and {package: [csproj relpaths]} for
-    inline PackageReference versions under target."""
-    versions, files = {}, {}
+    inline PackageReference versions under target. NuGet IDs are
+    case-insensitive: Serilog and serilog are one package, grouped
+    under the first-seen casing."""
+    versions, files, display = {}, {}, {}
     for csproj in sorted(target.rglob(CSPROJ_GLOB)):
-        if any(part in ("bin", "obj", ".git", VENV_TOOLS_DIR) for part in csproj.parts):
+        if _skip_csproj(csproj, target):
             continue
         text = csproj.read_text(encoding="utf-8-sig", errors="ignore")
         for package_id, version in _inline_refs(text):
-            versions.setdefault(package_id, set()).add(version)
-            files.setdefault(package_id, []).append(
+            name = display.setdefault(package_id.lower(), package_id)
+            versions.setdefault(name, set()).add(version)
+            files.setdefault(name, []).append(
                 csproj.relative_to(target).as_posix())
     return versions, files
 
 
-def _cpm_brief_lines(versions, migrated, drifted):
+def _cpm_brief_lines(versions, migrated, drifted, conflicts=None, aborted=""):
     lines = ["## Central package management", ""]
+    if aborted:
+        lines.append(f"CPM migration was NOT applied: {aborted}. "
+                     "No project file was changed.")
+        lines.append("")
     if migrated:
         lines.append(f"Migrated {len(migrated)} inline version(s) into "
                      f"`{DIRECTORY_PACKAGES_PROPS}` (csproj originals backed up "
@@ -1304,6 +1394,15 @@ def _cpm_brief_lines(versions, migrated, drifted):
         lines.append("")
         lines.append("Verify with `dotnet build` before committing the migration.")
         lines.append("")
+    if conflicts:
+        lines.append("These packages disagree with the version already in "
+                     f"`{DIRECTORY_PACKAGES_PROPS}` and were NOT migrated; "
+                     "migrating would silently change the effective version. "
+                     "Pick the intended version, update props or the project "
+                     "files, then rerun `zh adopt --migrate-cpm`:")
+        lines += [f"- {name}: inline {inline}, central {central}"
+                  for name, (inline, central) in sorted(conflicts.items())]
+        lines.append("")
     if drifted:
         lines.append("These packages carry more than one inline version and were "
                      "NOT migrated; pick one version per package, then rerun "
@@ -1311,8 +1410,8 @@ def _cpm_brief_lines(versions, migrated, drifted):
         lines += [f"- {name}: {', '.join(sorted(found))}"
                   for name, found in sorted(drifted.items())]
         lines.append("")
-    if not migrated and not drifted and versions:
-        lines.append(f"{sum(len(v) for v in versions.values())} inline "
+    if not migrated and not drifted and not conflicts and not aborted and versions:
+        lines.append(f"{sum(len(v) for v in versions.values())} distinct inline "
                      "PackageReference version(s) live in project files. "
                      "Health checks read them, but central management is "
                      "the house default: rerun `zh adopt --migrate-cpm` to "
@@ -1323,41 +1422,122 @@ def _cpm_brief_lines(versions, migrated, drifted):
     return lines
 
 
+def _central_versions(props_bytes):
+    """{lowercase package: version} already in Directory.Packages.props."""
+    text = props_bytes.decode("utf-8", "replace")
+    return {m.group(1).lower(): m.group(2)
+            for m in _PACKAGE_VERSION_RE.finditer(text)}
+
+
+def _dirty_among(target, relpaths):
+    """Relpaths (posix) with uncommitted changes, per git porcelain."""
+    code, out = run(["git", "status", "--porcelain", "--"] + list(relpaths),
+                    cwd=str(target))
+    if code != 0:
+        return []
+    dirty = []
+    for line in out.splitlines():
+        if len(line) > 3:
+            dirty.append(line[3:].strip().strip('"'))
+    return dirty
+
+
+def _rewrite_csproj(path, transform):
+    """Apply transform to a csproj's text, preserving BOM and the
+    dominant newline so the diff stays limited to the edit."""
+    raw = path.read_bytes()
+    had_bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig")
+    new_text = transform(text)
+    data = new_text.encode("utf-8")
+    path.write_bytes((b"\xef\xbb\xbf" if had_bom else b"") + data)
+
+
 def _migrate_cpm(target):
     """Move inline PackageReference versions into Directory.Packages.props.
 
-    Single-version packages migrate; multi-version packages stay inline
-    and are reported as drift. Every touched file is backed up first."""
+    Returns (migrated, drifted, conflicts, aborted):
+    - single-version packages migrate;
+    - multi-version packages stay inline (drifted);
+    - a package whose inline version disagrees with the central one
+      stays inline (conflicts): migrating would silently change the
+      effective version, because the props merge keeps existing values;
+    - aborted is a reason string when nothing was written: a touched
+      file has uncommitted changes, or a write failed mid-flight
+      (originals restored from memory; backups also kept on disk).
+
+    Writes are preflighted (every target read before any write) and
+    ordered csproj-first, props-last: the props write enables central
+    management, so it is the commit point."""
     versions, files = _inline_package_versions(target)
-    migrated, drifted = [], {}
+    props_path = target / DIRECTORY_PACKAGES_PROPS
+    existing = props_path.read_bytes() if props_path.is_file() \
+        else b"<Project>\n</Project>\n"
+    migrated, drifted, conflicts = _plan_migration(
+        versions, _central_versions(existing))
+    if not migrated:
+        return migrated, drifted, conflicts, ""
+    migrated_ids = {name for name, _ in migrated}
+    touched = sorted({rel for name in migrated_ids for rel in files[name]})
+    dirty = _dirty_among(target, touched + [DIRECTORY_PACKAGES_PROPS])
+    if dirty:
+        return [], drifted, conflicts, (
+            "uncommitted changes in " + ", ".join(sorted(dirty)[:3])
+            + " - commit or stash them, then rerun")
+    aborted = _apply_migration(target, props_path, existing, migrated, touched)
+    if aborted:
+        return [], drifted, conflicts, aborted
+    return migrated, drifted, conflicts, ""
+
+
+def _plan_migration(versions, central):
+    """(migrated, drifted, conflicts) for inline versions vs central."""
+    migrated, drifted, conflicts = [], {}, {}
     for package_id, found in sorted(versions.items()):
         if len(found) > 1:
             drifted[package_id] = found
+            continue
+        version = next(iter(found))
+        central_version = central.get(package_id.lower())
+        if central_version is not None and central_version != version:
+            conflicts[package_id] = (version, central_version)
         else:
-            migrated.append((package_id, next(iter(found))))
-    if not migrated:
-        return migrated, drifted
-    props_path = target / DIRECTORY_PACKAGES_PROPS
-    if props_path.is_file():
-        _backup(target, DIRECTORY_PACKAGES_PROPS)
-        existing = props_path.read_bytes()
-    else:
-        existing = b"<Project>\n</Project>\n"
-    incoming = ("<Project>\n  <ItemGroup>\n" + "".join(
-        f'    <PackageVersion Include="{name}" Version="{version}" />\n'
-        for name, version in migrated) + "  </ItemGroup>\n</Project>\n").encode()
-    merged, _notes = _merge_packages_props(existing, incoming)
-    _write_file(props_path, merged if merged else existing)
+            migrated.append((package_id, version))
+    return migrated, drifted, conflicts
+
+
+def _apply_migration(target, props_path, existing, migrated, touched):
+    """Write the migration; return an abort reason or "".
+
+    Originals are read before any write and restored on failure."""
     migrated_ids = {name for name, _ in migrated}
-    touched = sorted({rel for name in migrated_ids for rel in files[name]})
-    for rel in touched:
-        _backup(target, rel)
-        csproj = target / rel
-        text = csproj.read_text(encoding="utf-8-sig")
-        for package_id in migrated_ids:
-            text = _strip_inline_version(text, package_id)
-        csproj.write_text(text, encoding="utf-8")
-    return migrated, drifted
+    originals = {}
+    try:
+        for rel in touched:
+            originals[rel] = (target / rel).read_bytes()
+        originals[DIRECTORY_PACKAGES_PROPS] = existing
+        incoming = ("<Project>\n  <ItemGroup>\n" + "".join(
+            f'    <PackageVersion Include="{name}" Version="{version}" />\n'
+            for name, version in migrated) + "  </ItemGroup>\n</Project>\n").encode()
+        merged, _notes = _merge_packages_props(existing, incoming)
+        for rel in touched:
+            _backup(target, rel)
+            _rewrite_csproj(target / rel, lambda text: _strip_all(text, migrated_ids))
+        if props_path.is_file():
+            _backup(target, DIRECTORY_PACKAGES_PROPS)
+        _write_file(props_path, merged)
+    except OSError as exc:
+        for rel, data in originals.items():
+            if (target / rel).is_file() or rel in touched:
+                _write_file(target / rel, data)
+        return f"write failed ({exc}); originals restored"
+    return ""
+
+
+def _strip_all(text, package_ids):
+    for package_id in package_ids:
+        text = _strip_inline_version(text, package_id)
+    return text
 
 
 def _write_merge_brief(target, conflicts, merge_notes, cpm_lines=()):
@@ -1416,10 +1596,14 @@ def _adopt_cpm_step(target, args):
     if not versions:
         return []
     if getattr(args, "migrate_cpm", False):
-        migrated, drifted = _migrate_cpm(target)
-        print(f"CPM migration: {len(migrated)} version(s) centralized, "
-              f"{len(drifted)} drifted package(s) left inline")
-        return _cpm_brief_lines(versions, migrated, drifted)
+        migrated, drifted, conflicts, aborted = _migrate_cpm(target)
+        if aborted:
+            print(f"CPM migration not applied: {aborted}")
+        else:
+            print(f"CPM migration: {len(migrated)} version(s) centralized, "
+                  f"{len(drifted)} drifted package(s) left inline, "
+                  f"{len(conflicts)} central conflict(s) left inline")
+        return _cpm_brief_lines(versions, migrated, drifted, conflicts, aborted)
     print("note: inline PackageReference versions found - "
           "see the CPM section of the merge brief "
           "(zh adopt --migrate-cpm centralizes them)")
@@ -1770,8 +1954,8 @@ def _doctor_guide_row():
         return result("guide", "skip", "no project guide")
     try:
         text = pathlib.Path(guide).read_text(encoding="utf-8-sig", errors="ignore")
-    except OSError:
-        text = ""
+    except OSError as exc:
+        return result("guide", "skip", f"{guide} present but unreadable ({exc})")
     if any(marker in text for marker in STARTER_MARKERS):
         return result("guide", "skip",
                       f"{guide} is still the starter template - fill Project facts "
@@ -1808,66 +1992,174 @@ namespace ZhEnforcementProbe
 
 
 def _strict_editorconfig_sections():
-    """[(glob, {diagnostic ids at error severity})] from ./.editorconfig."""
-    path = pathlib.Path(EDITORCONFIG_NAME)
-    if not path.is_file():
-        return []
-    sections = _parse_editorconfig(path.read_text(encoding="utf-8-sig", errors="ignore"))
-    strict = []
-    for header, pairs in sections.items():
-        if not header.startswith("["):
+    """[(base_dir, glob, {diagnostic ids at error severity})] from
+    every .editorconfig governing a project: the root file plus any
+    .editorconfig in a project directory or between it and the root.
+    Globs are relative to their own file's directory."""
+    root = pathlib.Path.cwd()
+    candidates = {root / EDITORCONFIG_NAME}
+    for csproj in root.rglob(CSPROJ_GLOB):
+        if _skip_csproj(csproj, root):
             continue
-        ids = {key.split(".")[1].upper() for key, value in pairs
-               if key.startswith("dotnet_diagnostic.") and value == "error"}
-        if ids:
-            strict.append((header.strip("[]"), ids))
+        folder = csproj.parent
+        while True:
+            candidates.add(folder / EDITORCONFIG_NAME)
+            if folder == root or root not in folder.parents:
+                break
+            folder = folder.parent
+    strict = []
+    for path in sorted(candidates):
+        if not path.is_file():
+            continue
+        sections = _parse_editorconfig(
+            path.read_text(encoding="utf-8-sig", errors="ignore"))
+        for header, pairs in sections.items():
+            if not header.startswith("["):
+                continue
+            ids = {key.split(".")[1].upper() for key, value in pairs
+                   if key.startswith("dotnet_diagnostic.")
+                   and value.strip().lower() == "error"}
+            if ids:
+                strict.append((path.parent, header.strip("[]"), ids))
     return strict
 
 
+def _glob_to_regex(pattern):
+    """Editorconfig glob -> regex: ** crosses directories, * and ?
+    do not, {a,b} alternates, [..] is a character class."""
+    out, i = [], 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "*":
+            if pattern[i:i + 2] == "**":
+                out.append(".*")
+                i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif char == "?":
+            out.append("[^/]")
+            i += 1
+        elif char == "{":
+            end = pattern.find("}", i)
+            if end == -1:
+                out.append(re.escape(char))
+                i += 1
+            else:
+                options = pattern[i + 1:end].split(",")
+                out.append("(?:" + "|".join(_glob_to_regex(o) for o in options) + ")")
+                i = end + 1
+        elif char == "[":
+            end = pattern.find("]", i)
+            if end == -1:
+                out.append(re.escape(char))
+                i += 1
+            else:
+                inner = pattern[i + 1:end]
+                if inner.startswith("!"):
+                    inner = "^" + inner[1:]
+                out.append("[" + inner.replace("\\", "\\\\") + "]")
+                i = end + 1
+        else:
+            out.append(re.escape(char))
+            i += 1
+    return "".join(out)
+
+
 def _editorconfig_glob_match(pattern, rel_path):
-    """Approximate editorconfig glob matching for probe placement."""
-    import fnmatch
-    candidates = [pattern]
-    if "{" in pattern and "}" in pattern:
-        head, rest = pattern.split("{", 1)
-        options, tail = rest.split("}", 1)
-        candidates = [head + option + tail for option in options.split(",")]
-    return any(fnmatch.fnmatch(rel_path, candidate)
-               or fnmatch.fnmatch(rel_path, "*/" + candidate)
-               for candidate in candidates)
+    """Editorconfig matching: a pattern without a slash matches the
+    basename at any depth; a pattern with a slash is anchored to
+    the editorconfig's directory."""
+    pattern = pattern.lstrip("/")
+    if "/" not in pattern:
+        return re.fullmatch(_glob_to_regex(pattern),
+                            rel_path.rsplit("/", 1)[-1]) is not None
+    if pattern.startswith("**/"):
+        return re.fullmatch(_glob_to_regex(pattern[3:]), rel_path) is not None \
+            or re.fullmatch(_glob_to_regex(pattern), rel_path) is not None
+    return re.fullmatch(_glob_to_regex(pattern), rel_path) is not None
 
 
 def _probe_target(strict):
     """(project_dir, csproj, covered_ids) for the first strict section
     a probe file can reach, or None."""
-    for csproj in sorted(pathlib.Path(".").rglob(CSPROJ_GLOB)):
-        if any(part in ("bin", "obj") for part in csproj.parts):
+    root = pathlib.Path.cwd()
+    for csproj in sorted(root.rglob(CSPROJ_GLOB)):
+        if _skip_csproj(csproj, root):
             continue
-        rel = (csproj.parent / "ZhEnforcementProbe.cs").as_posix()
-        for pattern, ids in strict:
+        probe_path = csproj.parent / "ZhEnforcementProbe.cs"
+        for base_dir, pattern, ids in strict:
             covered = ids & PROBE_COVERED_IDS
-            if covered and _editorconfig_glob_match(pattern, rel):
+            if not covered:
+                continue
+            try:
+                rel = probe_path.relative_to(base_dir).as_posix()
+            except ValueError:
+                continue
+            if _editorconfig_glob_match(pattern, rel):
                 return csproj.parent, csproj, covered
     return None
+
+
+def _probe_applicable(csproj, covered):
+    """Covered diagnostics that can actually fire in a build.
+
+    CS1591 needs GenerateDocumentationFile; IDE style diagnostics
+    need EnforceCodeStyleInBuild. Without those switches a green
+    probe build proves nothing about WarningsNotAsErrors."""
+    root = pathlib.Path.cwd()
+    texts = []
+    folder = csproj.parent
+    candidates = [csproj]
+    while True:
+        candidates.append(folder / "Directory.Build.props")
+        if folder == root or root not in folder.parents:
+            break
+        folder = folder.parent
+    for candidate in candidates:
+        if candidate.is_file():
+            texts.append(candidate.read_text(encoding="utf-8-sig", errors="ignore"))
+    blob = "\n".join(texts)
+
+    def enabled(name):
+        return re.search(
+            rf"<{name}>\s*true\s*</{name}>", blob, re.IGNORECASE) is not None
+
+    applicable = set()
+    for diag in covered:
+        if (diag == "CS1591" and enabled("GenerateDocumentationFile")) or (
+                diag.startswith("IDE") and enabled("EnforceCodeStyleInBuild")):
+            applicable.add(diag)
+    return applicable
 
 
 def _doctor_packages_row():
     versions, _files = _inline_package_versions(pathlib.Path.cwd())
     if not _has_csproj():
         return result("packages", "skip", "no .NET projects")
-    props = pathlib.Path(DIRECTORY_PACKAGES_PROPS).is_file()
+    props_path = pathlib.Path(DIRECTORY_PACKAGES_PROPS)
+    props = props_path.is_file()
     drifted = [name for name, found in versions.items() if len(found) > 1]
     inline = sum(len(found) for found in versions.values())
     if drifted:
         return result("packages", "skip",
                       f"{len(drifted)} package(s) with multiple inline versions "
                       f"({', '.join(sorted(drifted)[:3])}) - zh adopt --migrate-cpm")
-    if inline and not props:
+    if inline:
+        where = (f"{DIRECTORY_PACKAGES_PROPS} exists but versions remain inline"
+                 if props else "no central management")
         return result("packages", "skip",
-                      f"{inline} inline PackageReference version(s), no central "
-                      "management - zh adopt --migrate-cpm")
-    return result("packages", "pass",
-                  "central package management" if props else "no inline versions")
+                      f"{inline} distinct inline PackageReference version(s), "
+                      f"{where} - zh adopt --migrate-cpm")
+    if props:
+        text = props_path.read_text(encoding="utf-8-sig", errors="ignore")
+        if "ManagePackageVersionsCentrally" not in text:
+            return result("packages", "skip",
+                          f"{DIRECTORY_PACKAGES_PROPS} present but central "
+                          "management is not enabled "
+                          "(ManagePackageVersionsCentrally missing)")
+        return result("packages", "pass", "central package management")
+    return result("packages", "pass", "no inline versions")
 
 
 def _doctor_enforcement_row():
@@ -1890,16 +2182,33 @@ def _doctor_enforcement_row():
                       "strict sections not reachable by the probe "
                       f"(probe covers {', '.join(sorted(PROBE_COVERED_IDS))})")
     project_dir, csproj, covered = target
+    applicable = _probe_applicable(csproj, covered)
+    if not applicable:
+        return result("enforcement", "skip",
+                      "strict diagnostics cannot fire in a build here "
+                      f"({', '.join(sorted(covered))} need "
+                      "GenerateDocumentationFile / EnforceCodeStyleInBuild) - "
+                      "probe would prove nothing")
     probe = project_dir / "ZhEnforcementProbe.cs"
+    if probe.exists():
+        return result("enforcement", "skip",
+                      "ZhEnforcementProbe.cs already exists in "
+                      f"{project_dir.as_posix()} - not overwriting it")
     try:
         probe.write_text(PROBE_SOURCE, encoding="utf-8")
+    except OSError as exc:
+        return result("enforcement", "skip", f"probe file not writable ({exc})")
+    try:
         code, out = run([dotnet, "build", str(csproj), "--nologo", "-v", "q"])
     finally:
         probe.unlink(missing_ok=True)
-    hit = [diag for diag in sorted(covered) if f"error {diag}" in out]
+    hit = [diag for diag in sorted(applicable)
+           if any(f"error {diag}" in line and "ZhEnforcementProbe.cs" in line
+                  for line in out.splitlines())]
     if hit:
         return result("enforcement", "pass",
-                      f"strict sections enforced (probe failed with {', '.join(hit)})")
+                      f"probe in {csproj.name} failed with {', '.join(hit)} - "
+                      "strict section enforced for the probed diagnostic(s)")
     if code == 0:
         return result("enforcement", "fail",
                       "strict editorconfig sections are inert - probe build passed; "

@@ -141,3 +141,70 @@ class CsprojScanTests(unittest.TestCase):
             '<PackageReference Include="Ghost" Version="9.9.9" />', encoding="utf-8")
         pins = health.collect_csproj_pins(root)
         self.assertEqual({"Serilog": {"4.0.0", "4.1.0"}}, pins)
+
+
+class FreshReviewFixHealthTests(unittest.TestCase):
+    """Regressions from the 2026-12-08 fresh-session review of PR #58."""
+
+    def test_parse_csproj_refs_all_forms(self):
+        import check_package_health as health
+        refs = health.parse_csproj_refs(
+            '<Project><ItemGroup>'
+            '<PackageReference Version="1.0.0" Include="AttrFirst" />'
+            "<PackageReference Include='Single' Version='2.0.0' />"
+            '<PackageReference Include="Elem"><Version>3.0.0</Version></PackageReference>'
+            '<PackageReference Update="Upd" Version="4.0.0" />'
+            '<PackageReference Include="Both" Version="1.0.0" VersionOverride="2.0.0" />'
+            '</ItemGroup></Project>')
+        self.assertEqual(
+            [("AttrFirst", "1.0.0"), ("Single", "2.0.0"), ("Elem", "3.0.0"),
+             ("Upd", "4.0.0"), ("Both", "2.0.0")], refs)
+
+    def test_parse_props_element_form(self):
+        import check_package_health as health
+        pins = health.parse_props(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog"><Version>4.0.0</Version></PackageVersion>'
+            '</ItemGroup></Project>')
+        self.assertEqual([("Serilog", "4.0.0")], pins)
+
+    def test_collect_pins_case_insensitive(self):
+        import pathlib
+        import tempfile
+
+        import check_package_health as health
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "a.csproj").write_text(
+                '<Project><PackageReference Include="Serilog" Version="4.0.0" /></Project>',
+                encoding="utf-8")
+            (root / "b.csproj").write_text(
+                '<Project><PackageReference Include="serilog" Version="4.0.0" /></Project>',
+                encoding="utf-8")
+            self.assertEqual({"Serilog": {"4.0.0"}}, health.collect_csproj_pins(root))
+
+    def test_drift_becomes_warn_result(self):
+        import datetime
+        import pathlib
+        import tempfile
+        import types
+
+        import check_package_health as health
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "a.csproj").write_text(
+                '<Project><PackageReference Include="Serilog" Version="4.0.0" /></Project>',
+                encoding="utf-8")
+            (root / "b.csproj").write_text(
+                '<Project><PackageReference Include="Serilog" Version="4.1.0" /></Project>',
+                encoding="utf-8")
+            args = types.SimpleNamespace(scan_csproj=str(root))
+            results = []
+            with unittest.mock.patch.object(
+                    health, "check_nuget_package",
+                    side_effect=lambda pid, ver, today, ex: (pid, ver, "PASS", [], {})):
+                health._collect_csproj_results(
+                    args, datetime.date(2026, 12, 8), {}, results)
+            warns = [r for r in results if r[2] == "WARN"]
+            self.assertEqual(1, len(warns))
+            self.assertIn("version drift", warns[0][3][0])
