@@ -1,5 +1,6 @@
 import datetime
 import unittest
+from unittest import mock
 
 from check_package_health import grade_npm, grade_nuget, parse_props
 
@@ -168,6 +169,22 @@ class FreshReviewFixHealthTests(unittest.TestCase):
             '</ItemGroup></Project>')
         self.assertEqual([("Serilog", "4.0.0")], pins)
 
+    def test_parse_malformed_xml_yields_no_refs(self):
+        import check_package_health as health
+        self.assertEqual([], health.parse_csproj_refs(
+            '<PackageReference Include="Broken"'))
+        self.assertEqual([], health.parse_props("not xml at all <<<"))
+
+    def test_parse_element_version_whitespace(self):
+        import check_package_health as health
+        refs = health.parse_csproj_refs(
+            '<Project>'
+            '<PackageReference Include="Pad"><Version> 1.0.0 </Version></PackageReference>'
+            '<PackageReference Include="Empty"><Version></Version></PackageReference>'
+            '<PackageReference Include="Blank"><Version> </Version></PackageReference>'
+            '</Project>')
+        self.assertEqual([("Pad", "1.0.0")], refs)
+
     def test_collect_pins_case_insensitive(self):
         import pathlib
         import tempfile
@@ -200,7 +217,7 @@ class FreshReviewFixHealthTests(unittest.TestCase):
                 encoding="utf-8")
             args = types.SimpleNamespace(scan_csproj=str(root))
             results = []
-            with unittest.mock.patch.object(
+            with mock.patch.object(
                     health, "check_nuget_package",
                     side_effect=lambda pid, ver, today, ex: (pid, ver, "PASS", [], {})):
                 health._collect_csproj_results(

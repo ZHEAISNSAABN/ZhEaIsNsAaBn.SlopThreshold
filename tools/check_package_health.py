@@ -368,6 +368,39 @@ def _localname(tag):
     return tag.rsplit("}", 1)[-1]
 
 
+def _parse_xml_root(text):
+    """Root element for csproj/props text, or None when malformed.
+
+    Bare element fragments (no single root) retry wrapped in a
+    Project element; text that still does not parse yields None so
+    callers report no refs rather than wrong ones."""
+    import xml.etree.ElementTree as ET
+    data = text.encode("utf-8")
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError:
+        try:
+            return ET.fromstring(b"<Project>" + data + b"</Project>")
+        except ET.ParseError:
+            return None
+
+
+def _element_version(el, version_names):
+    """First non-empty version for an element: attribute form wins
+    per name, then the element form (<Version>..</Version>)."""
+    for version_name in version_names:
+        version = el.get(version_name)
+        if version:
+            return version
+        for child in el:
+            if _localname(child.tag) == version_name and child.text:
+                version = child.text.strip()
+                break
+        if version:
+            return version
+    return None
+
+
 def _xml_refs(text, element, version_names):
     """(package, version) pairs from XML elements, parsed properly.
 
@@ -375,15 +408,9 @@ def _xml_refs(text, element, version_names):
     quotes, element-form versions, Update= references. ElementTree
     handles all of them; malformed XML yields no refs rather than
     wrong ones."""
-    import xml.etree.ElementTree as ET
-    data = text.encode("utf-8")
-    try:
-        root_el = ET.fromstring(data)
-    except ET.ParseError:
-        try:
-            root_el = ET.fromstring(b"<Project>" + data + b"</Project>")
-        except ET.ParseError:
-            return []
+    root_el = _parse_xml_root(text)
+    if root_el is None:
+        return []
     refs = []
     for el in root_el.iter():
         if _localname(el.tag) != element:
@@ -391,17 +418,7 @@ def _xml_refs(text, element, version_names):
         name = el.get("Include") or el.get("Update")
         if not name:
             continue
-        version = None
-        for version_name in version_names:
-            version = el.get(version_name)
-            if version:
-                break
-            for child in el:
-                if _localname(child.tag) == version_name and child.text:
-                    version = child.text.strip()
-                    break
-            if version:
-                break
+        version = _element_version(el, version_names)
         if version:
             refs.append((name, version))
     return refs

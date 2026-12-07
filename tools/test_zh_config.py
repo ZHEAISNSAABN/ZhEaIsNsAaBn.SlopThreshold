@@ -710,6 +710,14 @@ class FreshReviewFixTests(unittest.TestCase):
         self.assertEqual(refs, {"AttrFirst": "1.0.0", "Single": "2.0.0",
                                 "Elem": "3.0.0", "Upd": "4.0.0", "Cond": "6.0.0"})
 
+    def test_inline_refs_element_version_whitespace(self):
+        text = (
+            '<PackageReference Include="Pad"><Version> 1.0.0 </Version></PackageReference>'
+            '<PackageReference Include="Blank"><Version> </Version></PackageReference>'
+            '<PackageReference Include="Empty"><Version></Version></PackageReference>'
+        )
+        self.assertEqual(dict(zh._inline_refs(text)), {"Pad": "1.0.0"})
+
     def test_strip_preserves_override_and_removes_element(self):
         text = ('<PackageReference Include="A" VersionOverride="9.0.0" />'
                 '<PackageReference Include="B"><Version>1.0.0</Version></PackageReference>')
@@ -824,6 +832,24 @@ class FreshReviewFixTests(unittest.TestCase):
         self.assertTrue(zh._editorconfig_glob_match("src/*.cs", "src/Program.cs"))
         self.assertFalse(zh._editorconfig_glob_match("src/*.cs", "src/sub/Program.cs"))
         self.assertTrue(zh._editorconfig_glob_match("*.{cs,fs}", "Program.fs"))
+        self.assertTrue(zh._editorconfig_glob_match("?.cs", "a.cs"))
+        self.assertFalse(zh._editorconfig_glob_match("?.cs", "ab.cs"))
+        self.assertTrue(zh._editorconfig_glob_match("[abc].cs", "b.cs"))
+        self.assertTrue(zh._editorconfig_glob_match("[!abc].cs", "d.cs"))
+        self.assertFalse(zh._editorconfig_glob_match("[!abc].cs", "b.cs"))
+        self.assertTrue(zh._editorconfig_glob_match("a{b.cs", "a{b.cs"))
+        self.assertTrue(zh._editorconfig_glob_match("a[b.cs", "a[b.cs"))
+
+    def test_strict_sections_include_project_dir_editorconfig(self):
+        root = self._repo()
+        sub = root / "src" / "App"
+        sub.mkdir(parents=True)
+        (sub / "App.csproj").write_text("<Project />\n", encoding="utf-8")
+        (sub / ".editorconfig").write_text(
+            "[*.cs]\ndotnet_diagnostic.CS1591.severity = error\n",
+            encoding="utf-8")
+        self.assertEqual(zh._strict_editorconfig_sections(),
+                         [(sub, "*.cs", {"CS1591"})])
 
     def test_case_insensitive_package_grouping(self):
         root = self._repo()

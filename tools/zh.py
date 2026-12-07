@@ -1261,7 +1261,10 @@ def _brief_section(conflict):
 
 _REF_OPEN_RE = re.compile(r"<PackageReference(?=[\s/>])")
 _ATTR_RE = re.compile(r"([A-Za-z_][\w.-]*)\s*=\s*(\"[^\"]*\"|'[^']*')")
-_VERSION_ELEMENT_RE = re.compile(r"<Version>\s*([^<]+?)\s*</Version>")
+# One greedy [^<]+ capture: no \s* on either side, so whitespace in
+# the element body cannot be claimed by two quantifiers (super-linear
+# backtracking). Callers strip the captured text.
+_VERSION_ELEMENT_RE = re.compile(r"<Version>([^<]+)</Version>")
 _VERSION_ATTR_STRIP_RE = re.compile(r"\sVersion\s*=\s*(\"[^\"]*\"|'[^']*')")
 
 
@@ -1313,7 +1316,7 @@ def _ref_name_version(span_text):
     version = attrs.get("Version")
     if version is None:
         element = _VERSION_ELEMENT_RE.search(span_text)
-        version = element.group(1) if element else None
+        version = element.group(1).strip() if element else None
     return (name, version) if version else None
 
 
@@ -1980,6 +1983,7 @@ def _doctor_config_row():
 
 # Diagnostics the enforcement probe can violate on purpose.
 PROBE_COVERED_IDS = {"CS1591", "IDE0005", "IDE0161"}
+PROBE_FILENAME = "ZhEnforcementProbe.cs"
 PROBE_SOURCE = """using System.Text;
 
 namespace ZhEnforcementProbe
@@ -1991,12 +1995,10 @@ namespace ZhEnforcementProbe
 """
 
 
-def _strict_editorconfig_sections():
-    """[(base_dir, glob, {diagnostic ids at error severity})] from
-    every .editorconfig governing a project: the root file plus any
-    .editorconfig in a project directory or between it and the root.
-    Globs are relative to their own file's directory."""
-    root = pathlib.Path.cwd()
+def _editorconfig_candidates(root):
+    """Every .editorconfig path that can govern a project under
+    root: the root file plus any in a project directory or between
+    it and the root."""
     candidates = {root / EDITORCONFIG_NAME}
     for csproj in root.rglob(CSPROJ_GLOB):
         if _skip_csproj(csproj, root):
@@ -2007,21 +2009,71 @@ def _strict_editorconfig_sections():
             if folder == root or root not in folder.parents:
                 break
             folder = folder.parent
+    return candidates
+
+
+def _strict_diagnostic_ids(pairs):
+    """Diagnostic ids set to error severity in one section."""
+    return {key.split(".")[1].upper() for key, value in pairs
+            if key.startswith("dotnet_diagnostic.")
+            and value.strip().lower() == "error"}
+
+
+def _strict_sections_in(path):
+    """[(base_dir, glob, {ids})] strict sections of one file."""
+    if not path.is_file():
+        return []
+    sections = _parse_editorconfig(
+        path.read_text(encoding="utf-8-sig", errors="ignore"))
     strict = []
-    for path in sorted(candidates):
-        if not path.is_file():
+    for header, pairs in sections.items():
+        if not header.startswith("["):
             continue
-        sections = _parse_editorconfig(
-            path.read_text(encoding="utf-8-sig", errors="ignore"))
-        for header, pairs in sections.items():
-            if not header.startswith("["):
-                continue
-            ids = {key.split(".")[1].upper() for key, value in pairs
-                   if key.startswith("dotnet_diagnostic.")
-                   and value.strip().lower() == "error"}
-            if ids:
-                strict.append((path.parent, header.strip("[]"), ids))
+        ids = _strict_diagnostic_ids(pairs)
+        if ids:
+            strict.append((path.parent, header.strip("[]"), ids))
     return strict
+
+
+def _strict_editorconfig_sections():
+    """[(base_dir, glob, {diagnostic ids at error severity})] from
+    every .editorconfig governing a project: the root file plus any
+    .editorconfig in a project directory or between it and the root.
+    Globs are relative to their own file's directory."""
+    root = pathlib.Path.cwd()
+    strict = []
+    for path in sorted(_editorconfig_candidates(root)):
+        strict.extend(_strict_sections_in(path))
+    return strict
+
+
+def _glob_star(pattern, i):
+    """(regex, next_i) for a * or ** at i."""
+    if pattern[i:i + 2] == "**":
+        return ".*", i + 2
+    return "[^/]*", i + 1
+
+
+def _glob_brace(pattern, i):
+    """(regex, next_i) for a {a,b} alternation at i; an unmatched
+    brace is a literal."""
+    end = pattern.find("}", i)
+    if end == -1:
+        return re.escape("{"), i + 1
+    options = pattern[i + 1:end].split(",")
+    return "(?:" + "|".join(_glob_to_regex(o) for o in options) + ")", end + 1
+
+
+def _glob_class(pattern, i):
+    """(regex, next_i) for a [..] character class at i; an
+    unmatched bracket is a literal, ! negates."""
+    end = pattern.find("]", i)
+    if end == -1:
+        return re.escape("["), i + 1
+    inner = pattern[i + 1:end]
+    if inner.startswith("!"):
+        inner = "^" + inner[1:]
+    return "[" + inner.replace("\\", "\\\\") + "]", end + 1
 
 
 def _glob_to_regex(pattern):
@@ -2031,38 +2083,16 @@ def _glob_to_regex(pattern):
     while i < len(pattern):
         char = pattern[i]
         if char == "*":
-            if pattern[i:i + 2] == "**":
-                out.append(".*")
-                i += 2
-            else:
-                out.append("[^/]*")
-                i += 1
+            piece, i = _glob_star(pattern, i)
         elif char == "?":
-            out.append("[^/]")
-            i += 1
+            piece, i = "[^/]", i + 1
         elif char == "{":
-            end = pattern.find("}", i)
-            if end == -1:
-                out.append(re.escape(char))
-                i += 1
-            else:
-                options = pattern[i + 1:end].split(",")
-                out.append("(?:" + "|".join(_glob_to_regex(o) for o in options) + ")")
-                i = end + 1
+            piece, i = _glob_brace(pattern, i)
         elif char == "[":
-            end = pattern.find("]", i)
-            if end == -1:
-                out.append(re.escape(char))
-                i += 1
-            else:
-                inner = pattern[i + 1:end]
-                if inner.startswith("!"):
-                    inner = "^" + inner[1:]
-                out.append("[" + inner.replace("\\", "\\\\") + "]")
-                i = end + 1
+            piece, i = _glob_class(pattern, i)
         else:
-            out.append(re.escape(char))
-            i += 1
+            piece, i = re.escape(char), i + 1
+        out.append(piece)
     return "".join(out)
 
 
@@ -2087,7 +2117,7 @@ def _probe_target(strict):
     for csproj in sorted(root.rglob(CSPROJ_GLOB)):
         if _skip_csproj(csproj, root):
             continue
-        probe_path = csproj.parent / "ZhEnforcementProbe.cs"
+        probe_path = csproj.parent / PROBE_FILENAME
         for base_dir, pattern, ids in strict:
             covered = ids & PROBE_COVERED_IDS
             if not covered:
@@ -2189,10 +2219,10 @@ def _doctor_enforcement_row():
                       f"({', '.join(sorted(covered))} need "
                       "GenerateDocumentationFile / EnforceCodeStyleInBuild) - "
                       "probe would prove nothing")
-    probe = project_dir / "ZhEnforcementProbe.cs"
+    probe = project_dir / PROBE_FILENAME
     if probe.exists():
         return result("enforcement", "skip",
-                      "ZhEnforcementProbe.cs already exists in "
+                      f"{PROBE_FILENAME} already exists in "
                       f"{project_dir.as_posix()} - not overwriting it")
     try:
         probe.write_text(PROBE_SOURCE, encoding="utf-8")
@@ -2203,7 +2233,7 @@ def _doctor_enforcement_row():
     finally:
         probe.unlink(missing_ok=True)
     hit = [diag for diag in sorted(applicable)
-           if any(f"error {diag}" in line and "ZhEnforcementProbe.cs" in line
+           if any(f"error {diag}" in line and PROBE_FILENAME in line
                   for line in out.splitlines())]
     if hit:
         return result("enforcement", "pass",
