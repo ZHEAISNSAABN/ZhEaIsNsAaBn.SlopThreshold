@@ -555,3 +555,123 @@ class CpmMigrationTests(unittest.TestCase):
         other = (root / "src" / "Other.csproj").read_text()
         self.assertIn('<PackageReference Include="Drifty" Version="1.0.0" />', other)
         self.assertTrue((root / ".slopthreshold" / "backup" / "src" / "App.csproj").is_file())
+
+
+class CoverageGapTests(unittest.TestCase):
+    def _repo(self):
+        root = pathlib.Path(tempfile.mkdtemp())
+        old_cwd = os.getcwd()
+        os.chdir(root)
+        self.addCleanup(os.chdir, old_cwd)
+        return root
+
+    def test_config_row_skip_without_file(self):
+        root = self._repo()
+        (root / "tools").mkdir()
+        fake_zh = root / "tools" / "zh.py"
+        fake_zh.write_text("# placeholder\n", encoding="utf-8")
+        with mock.patch.object(zh, "__file__", str(fake_zh)):
+            row = zh._doctor_config_row()
+        self.assertEqual(row["status"], "skip")
+        self.assertIn("no zh.json", row["detail"])
+
+    def test_packages_row_central_passes(self):
+        root = self._repo()
+        (root / "App.csproj").write_text(
+            '<Project><ItemGroup><PackageReference Include="Serilog" />'
+            "</ItemGroup></Project>\n", encoding="utf-8")
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup><PackageVersion Include="Serilog" '
+            'Version="4.0.0" /></ItemGroup></Project>\n', encoding="utf-8")
+        row = zh._doctor_packages_row()
+        self.assertEqual(row["status"], "pass")
+        self.assertIn("central", row["detail"])
+
+    def test_packages_row_inline_without_props(self):
+        root = self._repo()
+        (root / "App.csproj").write_text(
+            '<Project><ItemGroup><PackageReference Include="Serilog" '
+            'Version="4.0.0" /></ItemGroup></Project>\n', encoding="utf-8")
+        row = zh._doctor_packages_row()
+        self.assertEqual(row["status"], "skip")
+        self.assertIn("--migrate-cpm", row["detail"])
+
+    def test_packages_row_no_projects(self):
+        self._repo()
+        self.assertEqual(zh._doctor_packages_row()["status"], "skip")
+
+    def test_cpm_brief_lines_all_branches(self):
+        versions = {"Serilog": {"4.0.0"}, "Drifty": {"1.0.0", "2.0.0"}}
+        lines = zh._cpm_brief_lines(versions, [("Serilog", "4.0.0")],
+                                    {"Drifty": {"1.0.0", "2.0.0"}})
+        text = "\n".join(lines)
+        self.assertIn("Migrated 1 inline version", text)
+        self.assertIn("Drifty: 1.0.0, 2.0.0", text)
+        lines = zh._cpm_brief_lines(versions, [], {})
+        self.assertIn("rerun `zh adopt --migrate-cpm`", "\n".join(lines))
+
+    def test_adopt_cpm_step_without_flag(self):
+        root = self._repo()
+        (root / "App.csproj").write_text(
+            '<Project><ItemGroup><PackageReference Include="Serilog" '
+            'Version="4.0.0" /></ItemGroup></Project>\n', encoding="utf-8")
+        lines = zh._adopt_cpm_step(root, types.SimpleNamespace(migrate_cpm=False))
+        self.assertTrue(lines)
+        self.assertFalse((root / "Directory.Packages.props").exists())
+
+    def test_adopt_cpm_step_with_flag(self):
+        root = self._repo()
+        (root / "App.csproj").write_text(
+            '<Project><ItemGroup><PackageReference Include="Serilog" '
+            'Version="4.0.0" /></ItemGroup></Project>\n', encoding="utf-8")
+        lines = zh._adopt_cpm_step(root, types.SimpleNamespace(migrate_cpm=True))
+        self.assertIn("Migrated 1", "\n".join(lines))
+        self.assertTrue((root / "Directory.Packages.props").exists())
+
+    def test_adopt_cpm_step_no_inline(self):
+        root = self._repo()
+        self.assertEqual(
+            zh._adopt_cpm_step(root, types.SimpleNamespace(migrate_cpm=True)), [])
+
+    def test_health_targets_include_csproj_scan(self):
+        root = self._repo()
+        (root / "App.csproj").write_text("<Project />\n", encoding="utf-8")
+        targets = zh._health_targets(False, [])
+        self.assertIn(["--scan-csproj", "."], targets)
+
+    def test_enforcement_skips_without_dotnet(self):
+        root = self._repo()
+        (root / ".editorconfig").write_text(
+            "[*.cs]\ndotnet_diagnostic.CS1591.severity = error\n",
+            encoding="utf-8")
+        with mock.patch.object(zh.shutil, "which", return_value=None):
+            row = zh._doctor_enforcement_row()
+        self.assertEqual(row["status"], "skip")
+        self.assertIn("dotnet not installed", row["detail"])
+
+    def test_enforcement_skips_unreachable_section(self):
+        root = self._repo()
+        (root / ".editorconfig").write_text(
+            "[*.cs]\ndotnet_diagnostic.CA9999.severity = error\n",
+            encoding="utf-8")
+        (root / "App.csproj").write_text("<Project />\n", encoding="utf-8")
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/dotnet"):
+            row = zh._doctor_enforcement_row()
+        self.assertEqual(row["status"], "skip")
+        self.assertIn("not reachable", row["detail"])
+
+    @unittest.skipUnless(shutil.which("dotnet"), "dotnet required")
+    def test_enforcement_inconclusive_on_broken_build(self):
+        root = self._repo()
+        (root / ".editorconfig").write_text(
+            "root = true\n\n[*.cs]\ndotnet_diagnostic.CS1591.severity = error\n",
+            encoding="utf-8")
+        (root / "App.csproj").write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+            "<TargetFramework>net10.0</TargetFramework>"
+            "</PropertyGroup></Project>\n", encoding="utf-8")
+        (root / "Broken.cs").write_text("this is not csharp\n", encoding="utf-8")
+        row = zh._doctor_enforcement_row()
+        self.assertEqual(row["status"], "skip", row["detail"])
+        self.assertIn("inconclusive", row["detail"])
+        self.assertFalse((root / "ZhEnforcementProbe.cs").exists())

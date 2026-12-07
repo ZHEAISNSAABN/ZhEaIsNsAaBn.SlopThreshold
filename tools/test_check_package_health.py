@@ -123,7 +123,7 @@ class CsprojScanTests(unittest.TestCase):
             '<PackageReference Include="Serilog" Version="4.0.0" />'
             '<PackageReference Include="NoVersion" />'
             '<PackageReference Include="Override" VersionOverride="1.2.3" />')
-        self.assertEqual(refs, [("Serilog", "4.0.0"), ("Override", "1.2.3")])
+        self.assertEqual([("Serilog", "4.0.0"), ("Override", "1.2.3")], refs)
 
     def test_collect_csproj_pins_groups_versions(self):
         import pathlib
@@ -140,4 +140,4 @@ class CsprojScanTests(unittest.TestCase):
         (root / "bin" / "c.csproj").write_text(
             '<PackageReference Include="Ghost" Version="9.9.9" />', encoding="utf-8")
         pins = health.collect_csproj_pins(root)
-        self.assertEqual(pins, {"Serilog": {"4.0.0", "4.1.0"}})
+        self.assertEqual({"Serilog": {"4.0.0", "4.1.0"}}, pins)

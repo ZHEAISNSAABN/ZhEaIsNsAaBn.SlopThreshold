@@ -60,6 +60,7 @@ CHECK_CI_CONFIG_PY = "check_ci_config.py"
 CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
 WORKFLOWS_DIR = ".github/workflows"
 EDITORCONFIG_NAME = ".editorconfig"
+VENV_TOOLS_DIR = ".venv-tools"
 REQ_TOOLS_NAME = "requirements-tools.txt"
 
 
@@ -180,7 +181,7 @@ def _pin_applies(filename, staged_mode, staged):
 
 _DISCOVERY_SKIP_DIRS = {
     ".git", "node_modules", "bin", "obj", "dist", ".angular", ".next",
-    ".venv", ".venv-tools", "__pycache__", "artifacts", "coverage",
+    ".venv", VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
     "TestResults", ".vs",
 }
 _DISCOVERY_MAX_DEPTH = 3
@@ -209,8 +210,8 @@ def _node_app_roots():
 
 
 def _has_csproj():
-    return any(not any(part in ("bin", "obj", ".venv-tools") for part in p.parts)
-               for p in pathlib.Path(".").rglob("*.csproj"))
+    return any(not any(part in ("bin", "obj", VENV_TOOLS_DIR) for part in p.parts)
+               for p in pathlib.Path(".").rglob(CSPROJ_GLOB))
 
 
 def _health_targets(staged_mode, staged):
@@ -1237,20 +1238,30 @@ def _brief_section(conflict):
     return lines
 
 
-_INLINE_VERSION_RE = re.compile(
-    r'(<PackageReference\s+Include="([^"]+)"[^>]*?)\s+Version(?:Override)?="([^"]+)"')
+_PACKAGE_TAG_RE = re.compile(r'<PackageReference\s+Include="([^"]+)"[^>]*>')
+_VERSION_ATTR_RE = re.compile(r'\s+Version(?:Override)?="([^"]+)"')
+
+
+def _inline_refs(text):
+    """(package, version) pairs from PackageReference tags with an
+    inline Version/VersionOverride attribute."""
+    refs = []
+    for match in _PACKAGE_TAG_RE.finditer(text):
+        version = _VERSION_ATTR_RE.search(match.group(0))
+        if version:
+            refs.append((match.group(1), version.group(1)))
+    return refs
 
 
 def _inline_package_versions(target):
     """{package: {versions}} and {package: [csproj relpaths]} for
     inline PackageReference versions under target."""
     versions, files = {}, {}
-    for csproj in sorted(target.rglob("*.csproj")):
-        if any(part in ("bin", "obj", ".git", ".venv-tools") for part in csproj.parts):
+    for csproj in sorted(target.rglob(CSPROJ_GLOB)):
+        if any(part in ("bin", "obj", ".git", VENV_TOOLS_DIR) for part in csproj.parts):
             continue
         text = csproj.read_text(encoding="utf-8-sig", errors="ignore")
-        for match in _INLINE_VERSION_RE.finditer(text):
-            package_id, version = match.group(2), match.group(3)
+        for package_id, version in _inline_refs(text):
             versions.setdefault(package_id, set()).add(version)
             files.setdefault(package_id, []).append(
                 csproj.relative_to(target).as_posix())
@@ -1317,9 +1328,13 @@ def _migrate_cpm(target):
         _backup(target, rel)
         csproj = target / rel
         text = csproj.read_text(encoding="utf-8-sig")
-        text = _INLINE_VERSION_RE.sub(
-            lambda m: m.group(1) if m.group(2) in migrated_ids else m.group(0), text)
-        csproj.write_text(text, encoding="utf-8")
+
+        def _strip(match):
+            if match.group(1) in migrated_ids:
+                return _VERSION_ATTR_RE.sub("", match.group(0), count=1)
+            return match.group(0)
+
+        csproj.write_text(_PACKAGE_TAG_RE.sub(_strip, text), encoding="utf-8")
     return migrated, drifted
 
 
@@ -1374,6 +1389,21 @@ def _print_plan(plan, notes):
         print(f"  note: {note}")
 
 
+def _adopt_cpm_step(target, args):
+    versions, _files = _inline_package_versions(target)
+    if not versions:
+        return []
+    if getattr(args, "migrate_cpm", False):
+        migrated, drifted = _migrate_cpm(target)
+        print(f"CPM migration: {len(migrated)} version(s) centralized, "
+              f"{len(drifted)} drifted package(s) left inline")
+        return _cpm_brief_lines(versions, migrated, drifted)
+    print("note: inline PackageReference versions found - "
+          "see the CPM section of the merge brief "
+          "(zh adopt --migrate-cpm centralizes them)")
+    return _cpm_brief_lines(versions, [], {})
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -1400,19 +1430,7 @@ def adopt(args):
             conflicts.append({"dst": entry["dst"], "notes": entry_notes})
         merge_notes += [f"{entry['dst']}: {n}" for n in entry_notes
                         if action == "merge"]
-    versions, _files = _inline_package_versions(target)
-    cpm_lines = []
-    if versions:
-        if getattr(args, "migrate_cpm", False):
-            migrated, drifted = _migrate_cpm(target)
-            cpm_lines = _cpm_brief_lines(versions, migrated, drifted)
-            print(f"CPM migration: {len(migrated)} version(s) centralized, "
-                  f"{len(drifted)} drifted package(s) left inline")
-        else:
-            cpm_lines = _cpm_brief_lines(versions, [], {})
-            print("note: inline PackageReference versions found - "
-                  "see the CPM section of the merge brief "
-                  "(zh adopt --migrate-cpm centralizes them)")
+    cpm_lines = _adopt_cpm_step(target, args)
     if conflicts or merge_notes or cpm_lines:
         _write_merge_brief(target, conflicts, merge_notes, cpm_lines)
     if conflicts:
@@ -1800,7 +1818,7 @@ def _editorconfig_glob_match(pattern, rel_path):
 def _probe_target(strict):
     """(project_dir, csproj, covered_ids) for the first strict section
     a probe file can reach, or None."""
-    for csproj in sorted(pathlib.Path(".").rglob("*.csproj")):
+    for csproj in sorted(pathlib.Path(".").rglob(CSPROJ_GLOB)):
         if any(part in ("bin", "obj") for part in csproj.parts):
             continue
         rel = (csproj.parent / "ZhEnforcementProbe.cs").as_posix()
