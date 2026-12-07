@@ -6,6 +6,8 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -38,6 +40,9 @@ class LoadZhConfigTests(unittest.TestCase):
         fake_zh.write_text("# placeholder\n", encoding="utf-8")
         if content is not None:
             (pathlib.Path(tmp) / "zh.json").write_text(content, encoding="utf-8")
+        old_cwd = os.getcwd()
+        os.chdir(tmp)
+        self.addCleanup(os.chdir, old_cwd)
         with mock.patch.object(zh, "__file__", str(fake_zh)):
             return zh._load_zh_config()
 
@@ -159,5 +164,248 @@ class FindPackagesTests(unittest.TestCase):
         self.assertEqual(tags.find_packages(text), ["ZhEaIsNsAaBn.Sql", "@zheaisnsaabn/page-builder"])
 
 
+class FirstRunFixTests(unittest.TestCase):
+    """ApiTestHub first-external-run fixes: taxonomy wiring, monorepo
+    discovery, honest skips, not-adopted drift."""
+
+    def _repo(self, files):
+        root = pathlib.Path(tempfile.mkdtemp())
+        for rel, content in files.items():
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        old = os.getcwd()
+        os.chdir(root)
+        self.addCleanup(os.chdir, old)
+        return root
+
+    def test_language_args_from_config(self):
+        with mock.patch.object(zh, "ZH_CONFIG", {"languages": ["en", "ar"]}):
+            self.assertEqual(zh._chars_language_args(),
+                             ["--language", "en", "--language", "ar"])
+
+    def test_chars_detail_groups_buckets(self):
+        out = ("ERROR invisible/bidi/BOM (ST-FMT-14): 2 in 1 file(s)\n"
+               "  fix: remove\n"
+               "WARN language (ST-FMT-15): 9 char(s) in 2 file(s)\n"
+               "checked 3 file(s), 2 error(s), 9 warning(s)")
+        detail = zh._chars_detail(out)
+        self.assertIn("ERROR invisible", detail)
+        self.assertIn("checked 3 file(s)", detail)
+        self.assertNotIn("fix:", detail)
+
+    def test_health_targets_find_nested_package_json(self):
+        self._repo({
+            "Directory.Packages.props": "<Project />\n",
+            "web/app/package.json": "{}\n",
+            "web/app/node_modules/x/package.json": "{}\n",
+        })
+        targets = zh._health_targets(False, [])
+        self.assertIn(["--props", "Directory.Packages.props"], targets)
+        self.assertIn(["--npm", "web/app/package.json"], targets)
+        self.assertEqual(len(targets), 2)
+
+    def test_health_targets_staged_scopes_to_staged_pins(self):
+        self._repo({"web/app/package.json": "{}\n", "package.json": "{}\n"})
+        targets = zh._health_targets(True, ["web/app/package.json"])
+        self.assertEqual(targets, [["--npm", "web/app/package.json"]])
+
+    def test_node_roots_and_lint_hint_name_nested_app(self):
+        self._repo({"web/app/package.json": "{}\n"})
+        self.assertEqual(zh._node_app_roots(), ["web/app"])
+        self.assertEqual(zh._lint_skip_hint(), "run npm ci in web/app first")
+
+    def test_honest_skip_without_workflow_step(self):
+        self._repo({".github/workflows/ci.yml": "name: CI\n"})
+        detail = zh._not_checked_detail("gitleaks", "gitleaks", "secrets")
+        self.assertIn("not checked", detail)
+        self.assertNotIn("CI enforces", detail)
+
+    def test_honest_skip_with_workflow_step(self):
+        self._repo({".github/workflows/ci.yml": "steps:\n  - run: gitleaks detect\n"})
+        detail = zh._not_checked_detail("gitleaks", "gitleaks", "secrets")
+        self.assertIn("workflow step runs it", detail)
+
+    def test_drift_skips_before_adoption(self):
+        self._repo({"src/a.cs": "// ok\n"})
+        out = zh.check_drift(types.SimpleNamespace())
+        self.assertEqual(out["status"], "skip")
+        self.assertIn("zh adopt", out["detail"])
+
+    def test_run_missing_tool_is_a_result_not_a_crash(self):
+        # Windows first-run: probing an absent optional tool raised
+        # FileNotFoundError out of run() and crashed zh doctor.
+        code, out = zh.run(["zh-no-such-tool-xyz", "--version"])
+        self.assertEqual(code, 127)
+        self.assertIn("could not run", out)
+
+    def test_windows_shim_cmd_wraps_cmd_shims(self):
+        with mock.patch.dict(os.environ, {"COMSPEC": "C:\\Windows\\cmd.exe"}):
+            cmd = zh._windows_shim_cmd("C:\\nodejs\\npx.cmd", ["--version"])
+        self.assertEqual(cmd, ["C:\\Windows\\cmd.exe", "/c",
+                               "C:\\nodejs\\npx.cmd", "--version"])
+
+    def test_doctor_skips_missing_tools_without_crashing(self):
+        self._repo({"src/a.cs": "// ok\n"})
+        with mock.patch.object(zh.shutil, "which", return_value=None):
+            out = zh.doctor(types.SimpleNamespace(json=True))
+        self.assertEqual(out, 0)
+
+    def test_doctor_failed_version_probe_is_skip(self):
+        self._repo({"src/a.cs": "// ok\n"})
+        seen = {}
+
+        def fake_run(cmd, cwd=None):
+            seen["cmd"] = cmd
+            return 127, "could not run"
+
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/npx"), \
+             mock.patch.object(zh, "run", side_effect=fake_run):
+            code = zh.doctor(types.SimpleNamespace(json=True))
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["cmd"], ["/usr/bin/npx", "--version"])
+
+    def test_tags_skip_names_adopt(self):
+        self._repo({"src/a.cs": "// ok\n"})
+        out = zh.check_tags(types.SimpleNamespace(guide=None))
+        self.assertEqual(out["status"], "skip")
+        self.assertIn("zh adopt", out["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class AdoptPlanTests(unittest.TestCase):
+    """Adopt plan/apply: never silently overwrite an existing repo."""
+
+    def _repo(self, files):
+        root = pathlib.Path(tempfile.mkdtemp())
+        for rel, content in files.items():
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content, encoding="utf-8")
+        old = os.getcwd()
+        os.chdir(root)
+        self.addCleanup(os.chdir, old)
+        return root
+
+    def _adopt(self, **kw):
+        args = types.SimpleNamespace(kind="app", pip=True, plan=False, force=False)
+        for key, value in kw.items():
+            setattr(args, key, value)
+        return zh.adopt(args)
+
+    def _existing_repo(self):
+        return self._repo({
+            "Directory.Packages.props": (
+                "<Project>\n  <ItemGroup>\n"
+                '    <PackageVersion Include="Custom.Package" Version="1.2.3" />\n'
+                '    <PackageVersion Include="SonarAnalyzer.CSharp" Version="9.0.0" />\n'
+                "  </ItemGroup>\n</Project>\n"),
+            "package.json": json.dumps({
+                "name": "existing-app",
+                "scripts": {"start": "ng serve"},
+                "devDependencies": {"eslint": "9.0.0"},
+            }),
+            ".editorconfig": "root = true\n\n[*.cs]\nindent_size = 8\ncustom_key = keep\n",
+            "docs/STYLE_GUIDE.md": "# My project guide\n\nGC rules live here.\n",
+            "global.json": '{"sdk": {"version": "8.0.100"}}\n',
+            "README.md": "# Existing readme\n",
+            ".gitignore": "bin/\n",
+        })
+
+    def test_existing_pins_survive_and_missing_pins_are_added(self):
+        root = self._existing_repo()
+        self.assertEqual(self._adopt(), 0)
+        props = (root / "Directory.Packages.props").read_text()
+        self.assertIn('Include="Custom.Package" Version="1.2.3"', props)
+        self.assertIn('Include="SonarAnalyzer.CSharp" Version="9.0.0"', props)
+        self.assertIn("Meziantou.Analyzer", props)
+        self.assertIn("ManagePackageVersionsCentrally", props)
+        backup = root / ".slopthreshold" / "backup" / "Directory.Packages.props"
+        self.assertTrue(backup.is_file())
+        self.assertNotIn("Meziantou", backup.read_text())
+
+    def test_package_json_merge_keeps_existing_scripts_and_versions(self):
+        root = self._existing_repo()
+        self._adopt()
+        pkg = json.loads((root / "package.json").read_text())
+        self.assertEqual(pkg["scripts"]["start"], "ng serve")
+        self.assertIn("lint", pkg["scripts"])
+        self.assertEqual(pkg["devDependencies"]["eslint"], "9.0.0")
+        self.assertIn("typescript", pkg["devDependencies"])
+
+    def test_editorconfig_merge_keeps_existing_values(self):
+        root = self._existing_repo()
+        self._adopt()
+        text = (root / ".editorconfig").read_text()
+        self.assertIn("indent_size = 8", text)
+        self.assertIn("custom_key = keep", text)
+        self.assertIn("dotnet_naming_rule", text)
+
+    def test_conflicts_are_staged_not_overwritten(self):
+        root = self._existing_repo()
+        self._adopt()
+        self.assertIn("GC rules live here",
+                      (root / "docs" / "STYLE_GUIDE.md").read_text())
+        self.assertIn("8.0.100", (root / "global.json").read_text())
+        staging = root / ".slopthreshold" / "adopt-staging"
+        self.assertTrue((staging / "docs" / "STYLE_GUIDE.md").is_file())
+        self.assertTrue((staging / "global.json").is_file())
+        brief = (root / ".slopthreshold" / "ADOPT-MERGE.md").read_text()
+        self.assertIn("global.json", brief)
+        self.assertIn("SonarAnalyzer.CSharp: kept existing 9.0.0", brief)
+        self.assertEqual((root / "README.md").read_text(), "# Existing readme\n")
+        self.assertFalse((staging / "README.md").exists())
+
+    def test_gitignore_and_pin_merge(self):
+        root = self._existing_repo()
+        self._adopt()
+        self.assertIn(".venv-tools/", (root / ".gitignore").read_text())
+        self.assertIn("bin/", (root / ".gitignore").read_text())
+        self.assertIn("slopthreshold==",
+                      (root / "requirements-tools.txt").read_text())
+
+    def test_plan_mode_writes_nothing(self):
+        root = self._existing_repo()
+        self.assertEqual(self._adopt(plan=True), 0)
+        self.assertFalse((root / ".slopthreshold").exists())
+        self.assertNotIn("Meziantou",
+                         (root / "Directory.Packages.props").read_text())
+
+    def test_frontend_pack_skipped_without_node_app(self):
+        root = self._repo({"src/a.cs": "// ok\n"})
+        self._adopt()
+        self.assertFalse((root / "package.json").exists())
+        self.assertTrue((root / "Directory.Packages.props").is_file())
+
+    def test_dirty_file_is_staged_not_merged(self):
+        root = self._existing_repo()
+        git = shutil.which("git")
+        subprocess.run([git, "init", "-q"], check=True)
+        subprocess.run([git, "config", "user.email", "t@t"], check=True)
+        subprocess.run([git, "config", "user.name", "t"], check=True)
+        subprocess.run([git, "add", "-A"], check=True)
+        subprocess.run([git, "commit", "-qm", "init"], check=True)
+        props = root / "Directory.Packages.props"
+        props.write_text(props.read_text() + "<!-- local edit -->\n")
+        self._adopt()
+        self.assertIn("local edit", props.read_text())
+        self.assertNotIn("Meziantou", props.read_text())
+        self.assertTrue((root / ".slopthreshold" / "adopt-staging"
+                         / "Directory.Packages.props").is_file())
+
+    def test_hooks_written_with_lf(self):
+        root = self._repo({"src/a.cs": "// ok\n"})
+        self._adopt()
+        hook = (root / ".githooks" / "pre-commit").read_bytes()
+        self.assertNotIn(b"\r\n", hook)
+
+    def test_doctor_warns_about_staged_files(self):
+        root = self._existing_repo()
+        self._adopt()
+        row = zh._doctor_adopt_row()
+        self.assertEqual(row["status"], "skip")
+        self.assertIn("ADOPT-MERGE", row["detail"])
+        self.assertTrue((root / ".slopthreshold").is_dir())

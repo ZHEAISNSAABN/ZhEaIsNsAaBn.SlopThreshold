@@ -62,8 +62,17 @@ class TestCiConfig(unittest.TestCase):
         self.assertTrue(any("ST-CI-01" in m for _, _, m in check_file(p)))
 
     def test_pinned_action_passes(self):
-        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n")
+        p = self._file("permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n")
         self.assertEqual(check_file(p), [])
+
+    def test_missing_concurrency_warns(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n")
+        self.assertTrue(any("ST-CI-05" in m and "concurrency" in m
+                            for _, _, m in check_file(p)))
+
+    def test_job_level_concurrency_passes(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    concurrency:\n      group: build-${{ github.ref }}\n      cancel-in-progress: true\n    steps:\n      - run: echo ok\n")
+        self.assertFalse(any("concurrency" in m for _, _, m in check_file(p)))
 
     def test_checkout_without_persist_credentials_fails(self):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n")
@@ -90,6 +99,20 @@ class TestCiConfig(unittest.TestCase):
     def test_safe_context_in_run_passes(self):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ${{ github.sha }} ${{ vars.CHANNEL }}\n")
         self.assertFalse(any("ST-CI-09" in m for _, _, m in check_file(p)))
+
+    def test_pack_workflows_are_scanned(self):
+        clean = ("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+                 f"      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n")
+        violating = ("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+                     f"      - uses: actions/checkout@{SHA} # v7.0.1\n")
+        root = self._repo({
+            ".github/workflows/ci.yml": clean,
+            "packs/demo/.github/workflows/demo.yml": violating,
+        })
+        scanned = {str(p) for p in iter_workflows([root])}
+        self.assertTrue(any(s.endswith("packs/demo/.github/workflows/demo.yml") for s in scanned), scanned)
+        findings = [f for p in iter_workflows([root]) for f in check_file(p)]
+        self.assertTrue(any("ST-CI-08" in m and "demo.yml" in str(path) for path, _, m in findings), findings)
 
     def test_venv_tools_props_are_not_scanned(self):
         # The pip model's venv bundles the house packs (with their own
@@ -159,7 +182,7 @@ class TestCiConfig(unittest.TestCase):
         # Block scalar content is literal shell text: repeated -d: flags
         # are not YAML keys, and $VAR token references are not literals.
         p = self._file(
-            "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+            "permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
             "      - name: Sonar begin\n"
             "        env:\n"
             "          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}\n"
@@ -188,13 +211,13 @@ class TestCiConfig(unittest.TestCase):
         self.assertTrue(PINNED.match(SUBPATH_REF))
         self.assertTrue(PINNED.match(REUSABLE_REF))
         p = self._file(
-            "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+            "permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
             f"      - uses: {SUBPATH_REF} # v1\n")
         self.assertEqual(check_file(p), [])
 
     def test_reusable_workflow_pin_passes(self):
         p = self._file(
-            "permissions: {}\njobs:\n  reports:\n    timeout-minutes: 10\n"
+            "permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  reports:\n    timeout-minutes: 10\n"
             f"    uses: {REUSABLE_REF}\n")
         self.assertEqual(check_file(p), [])
 

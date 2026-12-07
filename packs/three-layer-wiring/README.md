@@ -2,7 +2,7 @@
 
 Layer 1 (while coding): the editorconfig pack and the frontend lint pack.
 Layer 2 (commit + CI): this folder — deterministic, zero-token checks.
-Layer 3 (PR review): SonarQube gate plus the stack_code_review skill,
+Layer 3 (PR review): SonarQube gate plus the SlopThreshold Review skill,
 scoped by its Layer discipline section to judgment findings only.
 
 ## Hooks by moment
