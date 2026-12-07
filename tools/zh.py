@@ -1238,19 +1238,45 @@ def _brief_section(conflict):
     return lines
 
 
-_PACKAGE_TAG_RE = re.compile(r'<PackageReference\s+Include="([^"]+)"[^>]*>')
-_VERSION_ATTR_RE = re.compile(r'\s+Version(?:Override)?="([^"]+)"')
+_PACKAGE_INCLUDE_RE = re.compile(r'<PackageReference\s+Include="([^"]+)"')
+_VERSION_ATTR_RES = (re.compile(r'\sVersion="([^"]+)"'),
+                     re.compile(r'\sVersionOverride="([^"]+)"'))
+
+
+def _tag_slice(text, start):
+    end = text.find(">", start)
+    return text[start:end + 1] if end != -1 else text[start:]
 
 
 def _inline_refs(text):
     """(package, version) pairs from PackageReference tags with an
     inline Version/VersionOverride attribute."""
     refs = []
-    for match in _PACKAGE_TAG_RE.finditer(text):
-        version = _VERSION_ATTR_RE.search(match.group(0))
-        if version:
-            refs.append((match.group(1), version.group(1)))
+    for match in _PACKAGE_INCLUDE_RE.finditer(text):
+        tag = _tag_slice(text, match.start())
+        for pattern in _VERSION_ATTR_RES:
+            version = pattern.search(tag)
+            if version:
+                refs.append((match.group(1), version.group(1)))
+                break
     return refs
+
+
+def _strip_inline_version(text, package_id):
+    """Remove the Version attribute from one package's references."""
+    out, pos = [], 0
+    for match in _PACKAGE_INCLUDE_RE.finditer(text):
+        if match.group(1) != package_id:
+            continue
+        tag = _tag_slice(text, match.start())
+        stripped = tag
+        for pattern in _VERSION_ATTR_RES:
+            stripped = pattern.sub("", stripped, count=1)
+        out.append(text[pos:match.start()])
+        out.append(stripped)
+        pos = match.start() + len(tag)
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _inline_package_versions(target):
@@ -1328,13 +1354,9 @@ def _migrate_cpm(target):
         _backup(target, rel)
         csproj = target / rel
         text = csproj.read_text(encoding="utf-8-sig")
-
-        def _strip(match):
-            if match.group(1) in migrated_ids:
-                return _VERSION_ATTR_RE.sub("", match.group(0), count=1)
-            return match.group(0)
-
-        csproj.write_text(_PACKAGE_TAG_RE.sub(_strip, text), encoding="utf-8")
+        for package_id in migrated_ids:
+            text = _strip_inline_version(text, package_id)
+        csproj.write_text(text, encoding="utf-8")
     return migrated, drifted
 
 
