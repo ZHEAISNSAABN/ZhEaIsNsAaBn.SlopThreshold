@@ -998,6 +998,297 @@ class FreshReviewFixTests(unittest.TestCase):
         args = self._pack_args(root, max_bytes=0)
         self.assertEqual(zh.review_pack(args), 2)
 
+    def test_review_pack_rejects_unknown_or_option_like_base(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        for bad in ("no-such-ref", "--upload-pack=touch", "-x", "a..b"):
+            args = self._pack_args(root, base=bad)
+            self.assertEqual(zh.review_pack(args), 2, bad)
+            self.assertFalse((root / "pack.md").exists(), bad)
+
+    def test_review_pack_base_by_commit_sha(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        head = subprocess.run([git, "rev-parse", "HEAD"], cwd=root,
+                              check=True, capture_output=True,
+                              text=True).stdout.strip()
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "change"], cwd=root,
+                       check=True, capture_output=True)
+        for ref in (head, head[:8]):
+            args = self._pack_args(root, base=ref)
+            self.assertEqual(zh.review_pack(args), 0, ref)
+            pack = (root / "pack.md").read_text(encoding="utf-8")
+            self.assertIn("+x = 2", pack)
+
+    def test_review_pack_out_outside_repo_rejected(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        escape = root.parent / "escape-pack.md"
+        for out in (str(escape), "../escape-pack.md"):
+            args = self._pack_args(root, out=out)
+            self.assertEqual(zh.review_pack(args), 2, out)
+            self.assertFalse(escape.exists(), out)
+
+    def test_review_pack_out_relative_inside_repo(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        sub = root / "sub"
+        sub.mkdir()
+        os.chdir(sub)
+        args = self._pack_args(root, out="pack.md")
+        self.assertEqual(zh.review_pack(args), 0)
+        self.assertTrue((sub / "pack.md").is_file())
+
+    def test_review_pack_tombstones_stale_pack(self):
+        root = self._git_repo()
+        (root / "pack.md").write_text(
+            "# Fresh-session review pack (mechanical - no author prose)\nold\n",
+            encoding="utf-8")
+        self.assertEqual(zh.review_pack(self._pack_args(root)), 2)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("# No review pack generated", pack)
+        self.assertIn("No changes vs HEAD", pack)
+
+    def test_review_pack_not_a_git_repo(self):
+        root = self._repo()
+        (root / "pack.md").write_text(
+            "# Fresh-session review pack (mechanical - no author prose)\nold\n",
+            encoding="utf-8")
+        args = types.SimpleNamespace(base="HEAD", out="pack.md",
+                                     max_bytes=None)
+        self.assertEqual(zh.review_pack(args), 2)
+        self.assertIn("Not a git repository",
+                      (root / "pack.md").read_text(encoding="utf-8"))
+
+    def test_review_pack_write_failure_is_setup_error(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        (root / "pack.md").mkdir()
+        self.assertEqual(zh.review_pack(self._pack_args(root)), 2)
+
+    def test_review_pack_rename_in_base_diff(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        subprocess.run([git, "branch", "base"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "mv", "app.py", "renamed.py"], cwd=root,
+                       check=True, capture_output=True)
+        subprocess.run([git, "commit", "-qm", "rename"], cwd=root,
+                       check=True, capture_output=True)
+        args = self._pack_args(root, base="base")
+        self.assertEqual(zh.review_pack(args), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("| renamed.py |", pack)
+        self.assertIn("rename to renamed.py", pack)
+
+    def test_review_pack_missing_guide_and_missing_rule(self):
+        root = self._git_repo()
+        (root / "docs" / "style-guide.md").write_text(
+            "- **ST-ERR-03 [REQUIRED]** Never swallow errors silently.\n"
+            "  Continuation line stays with its rule.\n",
+            encoding="utf-8")
+        git = shutil.which("git")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "guide"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "app.py").write_text(
+            "# ST-ERR-03 and ST-ZZZ-99\nx = 2\n", encoding="utf-8")
+        self.assertEqual(zh.review_pack(self._pack_args(root)), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("Continuation line stays with its rule", pack)
+        self.assertIn("not found in the guide: ST-ZZZ-99", pack)
+
+    def test_review_pack_without_guide(self):
+        root = self._repo()
+        git = shutil.which("git")
+        for cmd in ([git, "init", "-q"], [git, "config", "user.email", "t@t"],
+                    [git, "config", "user.name", "T"]):
+            subprocess.run(cmd, cwd=root, check=True, capture_output=True)
+        (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "base"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        self.assertEqual(zh.review_pack(self._pack_args(root)), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("No readable style guide", pack)
+
+    def test_review_pack_verify_commands_cover_stacks(self):
+        root = self._git_repo()
+        (root / "App.csproj").write_text("<Project />\n", encoding="utf-8")
+        (root / "package.json").write_text(
+            '{"scripts": {"test": "node --test"}}', encoding="utf-8")
+        (root / "tools").mkdir()
+        (root / "tools" / "test_dummy.py").write_text("x = 1\n",
+                                                      encoding="utf-8")
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        self.assertEqual(zh.review_pack(self._pack_args(root)), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("dotnet build", pack)
+        self.assertIn("npm test", pack)
+        self.assertIn("Python test command", pack)
+
+    def test_review_pack_incomplete_diff_fails_loudly(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        with mock.patch.object(zh, "_pack_file_diff",
+                               return_value=("(diff unavailable)", False)):
+            self.assertEqual(zh.review_pack(self._pack_args(root)), 1)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("could not be diffed", pack)
+
+    def test_review_pack_git_failure_is_setup_error(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        with mock.patch.object(zh, "_pack_changed_files", return_value=None):
+            self.assertEqual(zh.review_pack(self._pack_args(root)), 2)
+
+    def test_pack_helpers(self):
+        root = self._git_repo()
+        self.assertEqual(zh._pack_sum_counts("2", "3"), "5")
+        self.assertEqual(zh._pack_sum_counts("-", "-"), "-")
+        self.assertEqual(zh._pack_sort_key(("a.py", "1", "0"))[0], 0)
+        self.assertEqual(zh._pack_sort_key(("test_a.py", "1", "0"))[0], 1)
+        self.assertEqual(zh._pack_sort_key(("notes.md", "1", "0"))[0], 2)
+        self.assertEqual(zh._pack_sort_key(("package-lock.json", "1", "0"))[0], 3)
+        self.assertEqual(zh._pack_resolve_base(root, "HEAD"), "HEAD")
+        self.assertIsNone(zh._pack_resolve_base(root, "nope"))
+        self.assertIsNone(zh._pack_resolve_base(root, "--help"))
+        inside = zh._pack_out_path(root, "pack.md")
+        self.assertEqual(inside, (root / "pack.md").resolve())
+        self.assertIsNone(zh._pack_out_path(root, "../escape.md"))
+        header = zh._pack_header(root, "HEAD", "HEAD", [], [], ["x.py"])
+        self.assertTrue(any("could not be diffed" in ln for ln in header))
+
+    def test_pack_untracked_diff_edges(self):
+        root = self._git_repo()
+        (root / "big.py").write_text("y = 1\n" * 100, encoding="utf-8")
+        text, ok = zh._pack_untracked_diff(root, "big.py", 50)
+        self.assertTrue(ok)
+        self.assertIn("truncated by pack cap", text)
+        (root / "lossy.py").write_bytes(b"x = '\xff'\n")
+        text, ok = zh._pack_untracked_diff(root, "lossy.py", 1000)
+        self.assertTrue(ok)
+        self.assertIn("lossy", text)
+        text, ok = zh._pack_untracked_diff(root, "missing.py", 100)
+        self.assertTrue(ok)
+        self.assertIn("not a regular file", text)
+        try:
+            os.symlink("app.py", root / "link.py")
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        text, ok = zh._pack_untracked_diff(root, "link.py", 100)
+        self.assertTrue(ok)
+        self.assertIn("symlink to", text)
+
+    def test_pack_git_failure_branches(self):
+        root = self._git_repo()
+        with mock.patch.object(zh, "_pack_git", return_value=(1, "")):
+            self.assertIsNone(zh._pack_numstat(root, "HEAD"))
+            text, ok = zh._pack_file_diff(root, "HEAD", "app.py", "1")
+            self.assertFalse(ok)
+            self.assertIsNone(zh._pack_resolve_base(root, "main"))
+            self.assertIsNone(
+                zh._pack_changed_files(root, "HEAD", root / "pack.md"))
+        with mock.patch.object(zh, "_pack_git",
+                               side_effect=[(0, ""), (1, "")]):
+            self.assertIsNone(
+                zh._pack_changed_files(root, "HEAD", root / "pack.md"))
+        sha = "a" * 40
+        refs = f"garbage line\nrefs/heads/main {sha}\n"
+
+        def fake_git(_root, git_args):
+            return (0, refs) if git_args[0] == "for-each-ref" else (0, "")
+
+        with mock.patch.object(zh, "_pack_git", side_effect=fake_git):
+            self.assertEqual(zh._pack_resolve_base(root, "main"), sha)
+            self.assertEqual(zh._pack_resolve_base(root, sha), sha)
+            self.assertEqual(zh._pack_resolve_base(root, sha[:8]), sha)
+
+    def test_pack_untracked_read_failure(self):
+        root = self._git_repo()
+        (root / "big.py").write_text("y = 1\n", encoding="utf-8")
+        original = pathlib.Path.open
+
+        def flaky(self, *args, **kwargs):
+            if self.name == "big.py":
+                raise OSError("unreadable")
+            return original(self, *args, **kwargs)
+
+        with mock.patch.object(zh.pathlib.Path, "open", flaky):
+            text, ok = zh._pack_untracked_diff(root, "big.py", 100)
+        self.assertFalse(ok)
+        self.assertIn("cannot read file", text)
+
+    def test_pack_rules_guide_states(self):
+        root = self._git_repo()
+        with mock.patch.object(zh, "_pack_guide_lines", return_value=None):
+            _r, _i, missing, found = zh._pack_rules(root, "see ST-ERR-03")
+        self.assertFalse(found)
+        self.assertEqual(missing, ["ST-ERR-03"])
+        with mock.patch.object(zh, "_pack_guide_lines", return_value=[]):
+            _r, _i, _m, found = zh._pack_rules(root, "see ST-ERR-03")
+        self.assertFalse(found)
+
+    def test_pack_guide_unreadable(self):
+        root = self._git_repo()
+        original = pathlib.Path.read_text
+
+        def flaky(self, *args, **kwargs):
+            if self.name == "style-guide.md":
+                raise OSError("unreadable")
+            return original(self, *args, **kwargs)
+
+        with mock.patch.object(zh.pathlib.Path, "read_text", flaky):
+            self.assertEqual(zh._pack_guide_lines(root), [])
+
+    def test_pack_check_output_truncates(self):
+        root = self._git_repo()
+        noisy = "\n".join(["SKIP demo"] + [f"line {i}" for i in range(200)])
+        with mock.patch.object(zh, "run", return_value=(1, noisy)):
+            sections = zh._pack_check_output(root)
+        joined = "\n".join(sections)
+        self.assertIn("truncated by pack cap", joined)
+        self.assertIn("NOT VERIFIED", joined)
+
+    def test_pack_verify_commands_npm_unreadable(self):
+        root = self._git_repo()
+        (root / "package.json").write_text('{"test": 1}', encoding="utf-8")
+        original = pathlib.Path.read_text
+
+        def flaky(self, *args, **kwargs):
+            if self.name == "package.json":
+                raise OSError("unreadable")
+            return original(self, *args, **kwargs)
+
+        with mock.patch.object(zh.pathlib.Path, "read_text", flaky):
+            commands = zh._pack_verify_commands(root)
+        self.assertFalse(any("npm test" in c for c in commands))
+
+    def test_pack_tombstone_failure_warns(self):
+        root = self._git_repo()
+        stale = root / "pack.md"
+        stale.write_text(
+            "# Fresh-session review pack (mechanical - no author prose)\nold\n",
+            encoding="utf-8")
+        with mock.patch.object(zh, "_pack_write", return_value="disk full"):
+            zh._pack_tombstone(stale, "reason")
+        self.assertIn("old", stale.read_text(encoding="utf-8"))
+        original = pathlib.Path.read_text
+
+        def flaky(self, *args, **kwargs):
+            if self.name == "pack.md":
+                raise OSError("unreadable")
+            return original(self, *args, **kwargs)
+
+        with mock.patch.object(zh.pathlib.Path, "read_text", flaky):
+            zh._pack_tombstone(stale, "reason")
+
     def test_case_insensitive_package_grouping(self):
         root = self._repo()
         (root / "A.csproj").write_text(

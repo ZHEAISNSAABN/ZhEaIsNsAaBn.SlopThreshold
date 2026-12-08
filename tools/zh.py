@@ -63,6 +63,9 @@ WORKFLOWS_DIR = ".github/workflows"
 EDITORCONFIG_NAME = ".editorconfig"
 VENV_TOOLS_DIR = ".venv-tools"
 REQ_TOOLS_NAME = "requirements-tools.txt"
+CSPROJ_SUFFIX = ".csproj"
+JSON_SUFFIX = ".json"
+PROPS_SUFFIX = ".props"
 
 
 def find_tool(*relative_candidates):
@@ -245,7 +248,7 @@ def _health_targets(staged_mode, staged):
     # Inline PackageReference versions are invisible to a props-only
     # scan; repos without central management still get graded.
     if _has_csproj() and (not staged_mode
-                          or any(name.endswith(".csproj") for name in staged)):
+                          or any(name.endswith(CSPROJ_SUFFIX) for name in staged)):
         targets.append(["--scan-csproj", "."])
     return targets
 
@@ -1194,7 +1197,7 @@ def _merger_for(dst_rel):
         return _merge_editorconfig
     if name == "global.json":
         return None  # SDK pin is a decision, not a merge: stage it
-    if name.endswith(".json"):
+    if name.endswith(JSON_SUFFIX):
         return _merge_json
     return None
 
@@ -1659,8 +1662,8 @@ RULE_CONTEXT = {
     ".tsx": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only",
     ".yml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
     ".yaml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
-    ".props": "ST-DEP-02/03 package health gate; ST-DEP-04 pin evidence comments",
-    ".json": "ST-DEP-02/03 package health gate for dependency files; ST-FMT-13 ASCII only",
+    PROPS_SUFFIX: "ST-DEP-02/03 package health gate; ST-DEP-04 pin evidence comments",
+    JSON_SUFFIX: "ST-DEP-02/03 package health gate for dependency files; ST-FMT-13 ASCII only",
     ".md": "ST-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
 }
 
@@ -1798,7 +1801,7 @@ def _hook_workflow_findings(files):
 
 
 def _hook_pkg_finding(script, pf):
-    flag = "--props" if pf.endswith(".props") else "--package-json"
+    flag = "--props" if pf.endswith(PROPS_SUFFIX) else "--package-json"
     code, out = run([sys.executable, str(script), flag, pf])
     if code == 0:
         return None
@@ -1840,7 +1843,7 @@ def _hook_format_finding(cs_files):
 
 def _add_build_project(projects, f):
     project = _nearest_project(f)
-    if project and project.endswith(".csproj"):
+    if project and project.endswith(CSPROJ_SUFFIX):
         projects.add(project)
 
 
@@ -2291,8 +2294,8 @@ def _hook_args_from_argv(argv):
 REVIEW_PACK_DEFAULT = ".slopthreshold/review-pack.md"
 REVIEW_PACK_MAX_BYTES = 60000
 _CODE_SUFFIXES = {".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
-                  ".java", ".sql", ".yml", ".yaml", ".json", ".csproj",
-                  ".props", ".targets", ".sh"}
+                  ".java", ".sql", ".yml", ".yaml", JSON_SUFFIX,
+                  CSPROJ_SUFFIX, PROPS_SUFFIX, ".targets", ".sh"}
 _LOCKFILE_NAMES = {"package-lock.json", "packages.lock.json", "uv.lock",
                    "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock"}
 _SECRET_NAME_RE = re.compile(
@@ -2311,8 +2314,73 @@ def _pack_root():
     return pathlib.Path(out.strip()) if code == 0 and out.strip() else None
 
 
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_SHORT_SHA_RE = re.compile(r"[0-9a-f]{7,39}")
+
+
+def _pack_ref_map(out):
+    """({refname or short name: sha}, {sha}) from for-each-ref output."""
+    refs, shas = {}, set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or not _SHA_RE.fullmatch(parts[1]):
+            continue
+        refname, sha = parts
+        refs[refname] = sha
+        for prefix in ("refs/heads/", "refs/tags/", "refs/remotes/"):
+            if refname.startswith(prefix):
+                refs.setdefault(refname[len(prefix):], sha)
+        shas.add(sha)
+    return refs, shas
+
+
+def _pack_resolve_base(root, base):
+    """Commit SHA for --base, or None when it names no known ref.
+
+    The CLI value is matched against refs and commits git itself
+    lists; it never becomes a git argument, so a hostile --base
+    cannot turn into a git option. Accepts HEAD, a branch, tag or
+    remote name (short or full refname), or a full/short commit SHA
+    reachable from a ref."""
+    if base == "HEAD":
+        return "HEAD"
+    code, out = _pack_git(root, ["for-each-ref",
+                                 "--format=%(refname) %(objectname)"])
+    if code != 0:
+        return None
+    refs, shas = _pack_ref_map(out)
+    code, out = _pack_git(root, ["rev-list", "--all", "--max-count=5000"])
+    if code == 0:
+        shas.update(sha for sha in out.split() if _SHA_RE.fullmatch(sha))
+    if base in refs:
+        return refs[base]
+    if _SHA_RE.fullmatch(base):
+        return base if base in shas else None
+    if _SHORT_SHA_RE.fullmatch(base):
+        matches = [sha for sha in shas if sha.startswith(base)]
+        return matches[0] if len(matches) == 1 else None
+    return None
+
+
+def _pack_out_path(root, out_arg):
+    """Pack output path constrained to root, or None when it escapes.
+
+    A pack is a repo artifact: --out may name any path inside the
+    repository (relative paths resolve from the caller's cwd), never
+    a traversal out of it. Symlinks resolve before the check, so a
+    linked directory cannot smuggle the write outside."""
+    candidate = pathlib.Path(out_arg) if out_arg else root / REVIEW_PACK_DEFAULT
+    if not candidate.is_absolute():
+        candidate = pathlib.Path.cwd() / candidate
+    resolved = candidate.resolve()
+    return resolved if resolved.is_relative_to(root.resolve()) else None
+
+
 def _pack_numstat(root, ref):
-    """[(path, added, deleted)] for one diff ref, or None on failure."""
+    """[(path, added, deleted, old_path)] for one diff ref, or None.
+
+    old_path is set only for renames: the diff needs both paths in
+    its pathspec or git cannot pair them and reports a new file."""
     code, out = _pack_git(root, ["diff", "--numstat", "-z", ref])
     if code != 0:
         return None
@@ -2324,13 +2392,13 @@ def _pack_numstat(root, ref):
         if not record:
             continue
         parts = record.split("\t")
-        if len(parts) == 3:
-            entries.append((parts[2], parts[0], parts[1]))
-        elif len(parts) == 2:  # rename: old and new paths follow
+        if len(parts) == 3 and parts[2]:
+            entries.append((parts[2], parts[0], parts[1], None))
+        elif len(parts) == 3:  # rename: empty path field, old/new follow
             old = fields[i] if i < len(fields) else ""
             new = fields[i + 1] if i + 1 < len(fields) else ""
             i += 2
-            entries.append((new or old, parts[0], parts[1]))
+            entries.append((new or old, parts[0], parts[1], old or None))
     return entries
 
 
@@ -2350,29 +2418,32 @@ def _pack_escape_path(path):
 def _pack_changed_files(root, base, out_path):
     """Union of committed (base...HEAD) and working-tree changes.
 
-    Returns [(path, added, deleted)] root-relative, or None when
-    git fails - an incomplete file list must never read as complete."""
+    Returns [(path, added, deleted, old_path)] root-relative, or
+    None when git fails - an incomplete file list must never read
+    as complete."""
     merged = {}
     refs = ["HEAD"] if base == "HEAD" else [f"{base}...HEAD", "HEAD"]
     for ref in refs:
         entries = _pack_numstat(root, ref)
         if entries is None:
             return None
-        for path, added, deleted in entries:
+        for path, added, deleted, old_path in entries:
             if path in merged:
-                prev_added, prev_deleted = merged[path]
+                prev_added, prev_deleted, prev_old = merged[path]
                 added = _pack_sum_counts(prev_added, added)
                 deleted = _pack_sum_counts(prev_deleted, deleted)
-            merged[path] = (added, deleted)
+                old_path = old_path or prev_old
+            merged[path] = (added, deleted, old_path)
     code, out = _pack_git(root, ["status", "--porcelain", "-z",
                                  "--untracked-files=all"])
     if code != 0:
         return None
     for record in out.split("\0"):
         if record.startswith("?? "):
-            merged[record[3:]] = ("new", "0")
+            merged[record[3:]] = ("new", "0", None)
     out_resolved = out_path.resolve()
-    return [(path, added, deleted) for path, (added, deleted)
+    return [(path, added, deleted, old_path)
+            for path, (added, deleted, old_path)
             in sorted(merged.items())
             if (root / path).resolve() != out_resolved]
 
@@ -2408,17 +2479,20 @@ def _pack_untracked_diff(root, path, limit):
     return body, True
 
 
-def _pack_file_diff(root, base, path, added, limit=REVIEW_PACK_MAX_BYTES):
+def _pack_file_diff(root, base, path, added, limit=REVIEW_PACK_MAX_BYTES,
+                    old_path=None):
     """(diff_text, ok). ok=False means the diff could not be read."""
-    if _pack_secret_path(path):
+    if _pack_secret_path(path) or (old_path and _pack_secret_path(old_path)):
         return "(omitted: secret-shaped path - content never packed)", True
     if added == "new":
         return _pack_untracked_diff(root, path, limit)
+    pathspecs = [f":(literal){path}"]
+    if old_path:
+        pathspecs.append(f":(literal){old_path}")
     parts = []
     refs = ["HEAD"] if base == "HEAD" else [f"{base}...HEAD", "HEAD"]
     for ref in refs:
-        code, out = _pack_git(root, ["diff", "-U8", ref, "--",
-                                     f":(literal){path}"])
+        code, out = _pack_git(root, ["diff", "-U8", ref, "--", *pathspecs])
         if code != 0:
             return f"(diff unavailable: git diff {ref} failed)", False
         if out.strip():
@@ -2512,7 +2586,7 @@ def _pack_verify_commands(root):
     commands = []
     skip_dirs = {".git", "node_modules", "bin", "obj", ".venv"}
     has_csproj = any(
-        path.suffix == ".csproj"
+        path.suffix == CSPROJ_SUFFIX
         for path in root.rglob("*")
         if not skip_dirs.intersection(path.parts))
     if has_csproj:
@@ -2534,7 +2608,7 @@ def _pack_verify_commands(root):
     return commands
 
 
-def _pack_header(root, base, changed, omitted, incomplete):
+def _pack_header(root, base, base_ref, changed, omitted, incomplete):
     code, head = _pack_git(root, ["rev-parse", "--short", "HEAD"])
     code_b, branch = _pack_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     lines = [
@@ -2573,15 +2647,15 @@ def _pack_header(root, base, changed, omitted, incomplete):
         f"- Base: `{base}`; head: `{head.strip() if code == 0 else '?'}`; "
         f"branch: `{branch.strip() if code_b == 0 else '?'}`",
     ]
-    if base != "HEAD":
-        code, log = _pack_git(root, ["log", "--format=%h", f"{base}..HEAD"])
+    if base_ref != "HEAD":
+        code, log = _pack_git(root, ["log", "--format=%h", f"{base_ref}..HEAD"])
         if code == 0 and log.strip():
             hashes = log.splitlines()
             lines.append(f"- Commits since base: {len(hashes)} "
                          f"({', '.join(hashes[:10])})")
     lines += ["", "| File | + | - |", "|---|---|---|"]
     lines += [f"| {_pack_escape_path(path)} | {added} | {deleted} |"
-              for path, added, deleted in changed]
+              for path, added, deleted, _old in changed]
     if omitted:
         lines += ["", f"Pack size cap reached: {len(omitted)} file(s) omitted "
                   "from the diff below (code files kept first): "
@@ -2600,6 +2674,7 @@ def _pack_fence(text):
 
 def _pack_write(out_path, pack):
     """Atomic write; returns an error string or ''."""
+    out_path = out_path.resolve()
     tmp = out_path.with_suffix(out_path.suffix + ".tmp")
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2621,6 +2696,7 @@ def _pack_tombstone(out_path, reason):
     Only files whose first line is the exact generated-pack marker
     are touched. Failure is loud: a stale pack left readable is
     worse than a noisy error."""
+    out_path = out_path.resolve()
     try:
         if not out_path.is_file():
             return
@@ -2639,9 +2715,11 @@ def _pack_tombstone(out_path, reason):
 def _pack_collect_diffs(root, base, changed, budget):
     """(diff blocks, omitted paths, incomplete paths) within budget."""
     diffs, omitted, incomplete, used = [], [], [], 0
-    for path, added, _deleted in sorted(changed, key=_pack_sort_key):
+    for path, added, _deleted, old_path in sorted(changed,
+                                                  key=_pack_sort_key):
         text, ok = _pack_file_diff(root, base, path, added,
-                                   limit=max(budget - used, 0))
+                                   limit=max(budget - used, 0),
+                                   old_path=old_path)
         if not ok:
             incomplete.append(path)
         fence = _pack_fence(text)
@@ -2660,44 +2738,10 @@ def _pack_collect_diffs(root, base, changed, budget):
     return diffs, omitted, incomplete
 
 
-def review_pack(args):
-    """Write a mechanical evidence pack for a fresh-session review.
-
-    The pack is generated, never authored: git facts, the diff,
-    guide rules the diff mentions, the full rule index, and deterministic check output. Zero
-    author prose is the point - a pack the author summarizes for
-    the reviewer is not independent evidence."""
-    base = args.base or "HEAD"
-    max_bytes = REVIEW_PACK_MAX_BYTES if args.max_bytes is None else args.max_bytes
-    if max_bytes <= 0:
-        print("review-pack: --max-bytes must be positive", file=sys.stderr)
-        return 2
-    root = _pack_root()
-    if root is None:
-        print("review-pack: not a git repository", file=sys.stderr)
-        _pack_tombstone(pathlib.Path(args.out or REVIEW_PACK_DEFAULT),
-                        "Not a git repository.")
-        return 2
-    out_path = pathlib.Path(args.out) if args.out else root / REVIEW_PACK_DEFAULT
-    changed = _pack_changed_files(root, base, out_path)
-    if changed is None:
-        print("review-pack: git failed (bad --base ref?)", file=sys.stderr)
-        _pack_tombstone(out_path, "Git failed while listing changes.")
-        return 2
-    if not changed:
-        print(f"review-pack: no changes vs {base} - nothing to review",
-              file=sys.stderr)
-        _pack_tombstone(out_path, f"No changes vs {base}.")
-        return 2
-    # max_bytes caps the diff section; header, rules and checks are
-    # bounded separately and the total size is reported to the caller.
-    diffs, omitted, incomplete = _pack_collect_diffs(root, base, changed,
-                                                     max_bytes)
-    diff_text = "\n".join(diffs)
-    lines = _pack_header(root, base, changed, omitted, incomplete)
-    lines += ["", "## Diff", "", diff_text]
+def _pack_guide_section(root, diff_text):
+    """Guide-rules section lines for the pack."""
     rules, index, missing, guide_found = _pack_rules(root, diff_text)
-    lines += ["", "## Guide rules mentioned in the diff (verbatim)", ""]
+    lines = ["", "## Guide rules mentioned in the diff (verbatim)", ""]
     if not guide_found:
         lines.append("No readable style guide was found in this repository "
                      "- the guide-conflict lens has no rules to check "
@@ -2714,6 +2758,70 @@ def review_pack(args):
     if index:
         lines += ["", "## Guide rule index (all rules)", "",
                   "```", "\n".join(index), "```"]
+    return lines
+
+
+def _pack_setup(args):
+    """Validated (root, base, base_ref, out_path, max_bytes), or None.
+
+    Every failure prints its reason, tombstones a stale pack when the
+    output path is safe to touch, and returns None: the caller exits
+    2 without generating anything."""
+    base = args.base or "HEAD"
+    max_bytes = REVIEW_PACK_MAX_BYTES if args.max_bytes is None else args.max_bytes
+    if max_bytes <= 0:
+        print("review-pack: --max-bytes must be positive", file=sys.stderr)
+        return None
+    root = _pack_root()
+    if root is None:
+        print("review-pack: not a git repository", file=sys.stderr)
+        stray = _pack_out_path(pathlib.Path.cwd(), args.out)
+        if stray is not None:
+            _pack_tombstone(stray, "Not a git repository.")
+        return None
+    out_path = _pack_out_path(root, args.out)
+    if out_path is None:
+        print("review-pack: --out must stay inside the repository",
+              file=sys.stderr)
+        return None
+    base_ref = _pack_resolve_base(root, base)
+    if base_ref is None:
+        print(f"review-pack: invalid --base ref: {base}", file=sys.stderr)
+        _pack_tombstone(out_path, f"Invalid --base ref: {base}.")
+        return None
+    return root, base, base_ref, out_path, max_bytes
+
+
+def review_pack(args):
+    """Write a mechanical evidence pack for a fresh-session review.
+
+    The pack is generated, never authored: git facts, the diff,
+    guide rules the diff mentions, the full rule index, and deterministic check output. Zero
+    author prose is the point - a pack the author summarizes for
+    the reviewer is not independent evidence."""
+    setup = _pack_setup(args)
+    if setup is None:
+        return 2
+    root, base, base_ref, out_path, max_bytes = setup
+    changed = _pack_changed_files(root, base_ref, out_path)
+    if changed is None:
+        print("review-pack: git failed while listing changes",
+              file=sys.stderr)
+        _pack_tombstone(out_path, "Git failed while listing changes.")
+        return 2
+    if not changed:
+        print(f"review-pack: no changes vs {base} - nothing to review",
+              file=sys.stderr)
+        _pack_tombstone(out_path, f"No changes vs {base}.")
+        return 2
+    # max_bytes caps the diff section; header, rules and checks are
+    # bounded separately and the total size is reported to the caller.
+    diffs, omitted, incomplete = _pack_collect_diffs(root, base_ref, changed,
+                                                     max_bytes)
+    diff_text = "\n".join(diffs)
+    lines = _pack_header(root, base, base_ref, changed, omitted, incomplete)
+    lines += ["", "## Diff", "", diff_text]
+    lines += _pack_guide_section(root, diff_text)
     lines += ["", "## Deterministic checks", ""] + _pack_check_output(root)
     commands = _pack_verify_commands(root)
     if commands:
@@ -2749,7 +2857,7 @@ def _build_parser():
     ap.add_argument("--plan", action="store_true", help="adopt: print the plan (new/merge/conflict) and write nothing")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written)")
     ap.add_argument("--migrate-cpm", action="store_true", help="adopt: move inline PackageReference versions into Directory.Packages.props")
-    ap.add_argument("--base", help="review-pack: base ref to diff against (default HEAD; use the target branch for PR review)")
+    ap.add_argument("--base", help="review-pack: base ref to diff against - branch, tag or commit SHA (default HEAD; use the target branch for PR review)")
     ap.add_argument("--out", help="review-pack: pack output path (default .slopthreshold/review-pack.md)")
     ap.add_argument("--max-bytes", type=int, help="review-pack: diff byte cap (default 60000)")
     ap.add_argument("hook_files", nargs="*", help="hook: edited files (default: hook JSON on stdin)")
