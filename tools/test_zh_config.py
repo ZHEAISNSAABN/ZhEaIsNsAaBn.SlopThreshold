@@ -851,6 +851,153 @@ class FreshReviewFixTests(unittest.TestCase):
         self.assertEqual(zh._strict_editorconfig_sections(),
                          [(sub, "*.cs", {"CS1591"})])
 
+    def _git_repo(self):
+        root = self._repo()
+        git = shutil.which("git")
+        for cmd in ([git, "init", "-q"], [git, "config", "user.email", "t@t"],
+                    [git, "config", "user.name", "T"]):
+            subprocess.run(cmd, cwd=root, check=True, capture_output=True)
+        (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (root / "docs").mkdir()
+        (root / "docs" / "style-guide.md").write_text(
+            "- **ST-ERR-03 [REQUIRED]** Never swallow errors silently.\n"
+            "- **ST-API-01 [DEFAULT]** Unrelated rule text.\n",
+            encoding="utf-8")
+        git = shutil.which("git")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "base"], cwd=root,
+                       check=True, capture_output=True)
+        return root
+
+    def _pack_args(self, root, **overrides):
+        values = {"base": "HEAD", "out": str(root / "pack.md"),
+                  "max_bytes": None}
+        values.update(overrides)
+        return types.SimpleNamespace(**values)
+
+    def test_review_pack_writes_diff_and_governing_rules(self):
+        root = self._git_repo()
+        (root / "app.py").write_text(
+            "x = 1\n# follows ST-ERR-03\ntry:\n    pass\nexcept Exception:\n    pass\n",
+            encoding="utf-8")
+        self.assertEqual(zh.review_pack(self._pack_args(root)), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("Fresh-session review pack", pack)
+        self.assertIn("+except Exception:", pack)
+        self.assertIn("Never swallow errors silently", pack)
+        self.assertNotIn("Unrelated rule text", pack)
+        self.assertIn("zh check", pack)
+        self.assertIn("ST-API-01", pack)  # rule index lists every rule
+
+    def test_review_pack_no_changes_is_setup_error(self):
+        root = self._git_repo()
+        self.assertEqual(zh.review_pack(self._pack_args(root)), 2)
+        self.assertFalse((root / "pack.md").exists())
+
+    def test_review_pack_cap_omits_and_names_files(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 1\n" + "y = 2\n" * 50,
+                                     encoding="utf-8")
+        (root / "notes.md").write_text("hello\n" * 50, encoding="utf-8")
+        args = self._pack_args(root, max_bytes=200)
+        self.assertEqual(zh.review_pack(args), 1)  # omissions fail loudly
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("omitted", pack)
+        self.assertIn("notes.md", pack)
+        self.assertNotIn("+hello", pack)  # omitted diff is really absent
+
+    def test_review_pack_base_includes_uncommitted_edits(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        subprocess.run([git, "branch", "base"], cwd=root, check=True,
+                       capture_output=True)
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "change"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "app.py").write_text("x = 3\n", encoding="utf-8")
+        args = self._pack_args(root, base="base")
+        self.assertEqual(zh.review_pack(args), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("+x = 2", pack)   # committed part
+        self.assertIn("+x = 3", pack)   # working-tree part
+        self.assertIn("Commits since base: 1", pack)
+
+    def test_review_pack_untracked_secret_and_binary_skipped(self):
+        root = self._git_repo()
+        (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (root / "blob.bin").write_bytes(b"\x00\x01\x02")
+        (root / "new.py").write_text("z = 9\n", encoding="utf-8")
+        self.assertEqual(zh.review_pack(self._pack_args(root)), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertNotIn("SECRET=1", pack)
+        self.assertIn("secret-shaped", pack)
+        self.assertIn("binary file", pack)
+        self.assertIn("+z = 9", pack)
+
+    def test_review_pack_regeneration_excludes_own_output(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 5\n", encoding="utf-8")
+        args = self._pack_args(root)
+        self.assertEqual(zh.review_pack(args), 0)
+        self.assertEqual(zh.review_pack(args), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertNotIn("### pack.md", pack)
+
+    def test_review_pack_subdirectory_invocation(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 7\n", encoding="utf-8")
+        sub = root / "sub"
+        sub.mkdir()
+        os.chdir(sub)
+        args = self._pack_args(root)
+        self.assertEqual(zh.review_pack(args), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("+x = 7", pack)
+
+    def test_review_pack_staged_secret_never_packed(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "secrets").mkdir()
+        (root / "secrets" / "prod.txt").write_text("TOKEN=abc\n",
+                                                   encoding="utf-8")
+        subprocess.run([git, "add", "secrets/prod.txt"], cwd=root,
+                       check=True, capture_output=True)
+        self.assertEqual(zh.review_pack(self._pack_args(root)), 0)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertNotIn("TOKEN=abc", pack)
+        self.assertIn("secret-shaped path", pack)
+
+    def test_review_pack_subdirectory_default_output(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 11\n", encoding="utf-8")
+        sub = root / "sub"
+        sub.mkdir()
+        os.chdir(sub)
+        args = types.SimpleNamespace(base="HEAD", out=None, max_bytes=None)
+        self.assertEqual(zh.review_pack(args), 0)
+        self.assertTrue((root / ".slopthreshold" / "review-pack.md").is_file())
+        self.assertFalse((sub / ".slopthreshold").exists())
+
+    def test_review_pack_diff_section_within_cap(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 1\n" + "y = 2\n" * 500,
+                                     encoding="utf-8")
+        args = self._pack_args(root, max_bytes=1000)
+        zh.review_pack(args)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        diff_section = pack.split("## Diff", 1)[1].split("## Guide", 1)[0]
+        self.assertLessEqual(len(diff_section.encode()), 1100)
+        self.assertIn("truncated by pack cap", diff_section)
+
+    def test_review_pack_rejects_nonpositive_cap(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 8\n", encoding="utf-8")
+        args = self._pack_args(root, max_bytes=0)
+        self.assertEqual(zh.review_pack(args), 2)
+
     def test_case_insensitive_package_grouping(self):
         root = self._repo()
         (root / "A.csproj").write_text(
