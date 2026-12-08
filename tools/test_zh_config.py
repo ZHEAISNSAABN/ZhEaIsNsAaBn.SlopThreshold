@@ -1284,6 +1284,15 @@ class FreshReviewFixTests(unittest.TestCase):
         zh._pack_tombstone(root, outside, "reason")
         self.assertIn("old", outside.read_text(encoding="utf-8"))
 
+    def test_pack_write_inside_root(self):
+        root = self._git_repo()
+        target = root / "sub" / "pack.md"
+        self.assertEqual(zh._pack_write(root, target, "pack body"), "")
+        self.assertEqual(target.read_text(encoding="utf-8"), "pack body")
+        self.assertFalse((root / "sub" / "pack.md.tmp").exists())
+        error = zh._pack_write(root, root, "pack body")
+        self.assertTrue(error)
+
     def test_pack_numstat_entry_and_ref_diff(self):
         root = self._git_repo()
         entry, nxt = zh._pack_numstat_entry(["1", "2"], [], 0)

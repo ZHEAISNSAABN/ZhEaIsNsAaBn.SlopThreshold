@@ -2690,14 +2690,22 @@ def _pack_fence(text):
 
 def _pack_write(root, out_path, pack):
     """Atomic write inside root; returns an error string or ''."""
+    root = root.resolve()
     out_path = out_path.resolve()
-    if not out_path.is_relative_to(root.resolve()):
+    if os.path.commonpath([str(out_path), str(root)]) != str(root):
         return "output path escapes the repository"
-    tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+    # Rebuild the target from the root and the validated relative
+    # parts: the write path is constructed under root, never taken
+    # over from the caller's path value.
+    rel = out_path.relative_to(root)
+    if ".." in rel.parts or rel.is_absolute():
+        return "output path escapes the repository"
+    target = root.joinpath(*rel.parts)
+    tmp = target.parent.joinpath(target.name + ".tmp")
     try:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(pack, encoding="utf-8")
-        os.replace(tmp, out_path)
+        os.replace(tmp, target)
     except OSError as exc:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
