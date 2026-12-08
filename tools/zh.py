@@ -2335,15 +2335,16 @@ def _pack_ref_map(out):
 
 
 def _pack_resolve_base(root, base):
-    """Commit SHA for --base, or None when it names no known ref.
+    """(commit SHA, display name) for --base, or None if unknown.
 
     The CLI value is matched against refs and commits git itself
     lists; it never becomes a git argument, so a hostile --base
-    cannot turn into a git option. Accepts HEAD, a branch, tag or
-    remote name (short or full refname), or a full/short commit SHA
-    reachable from a ref."""
+    cannot turn into a git option. Both returned strings come from
+    git's own listing, never from the CLI value. Accepts HEAD, a
+    branch, tag or remote name (short or full refname), or a
+    full/short commit SHA reachable from a ref."""
     if base == "HEAD":
-        return "HEAD"
+        return "HEAD", "HEAD"
     code, out = _pack_git(root, ["for-each-ref",
                                  "--format=%(refname) %(objectname)"])
     if code != 0:
@@ -2352,14 +2353,24 @@ def _pack_resolve_base(root, base):
     code, out = _pack_git(root, ["rev-list", "--all", "--max-count=5000"])
     if code == 0:
         shas.update(sha for sha in out.split() if _SHA_RE.fullmatch(sha))
-    if base in refs:
-        return refs[base]
-    if _SHA_RE.fullmatch(base):
-        return base if base in shas else None
+    for name, sha in refs.items():
+        if name == base:
+            return sha, name
+    for sha in shas:
+        if sha == base:
+            return sha, sha
     if _SHORT_SHA_RE.fullmatch(base):
         matches = [sha for sha in shas if sha.startswith(base)]
-        return matches[0] if len(matches) == 1 else None
+        if len(matches) == 1:
+            return matches[0], matches[0]
     return None
+
+
+# One path segment: optional leading dot, then alphanumerics and
+# . _ - or space. "." and ".." segments cannot match, and neither
+# can separators or control characters.
+_OUT_SEGMENT = r"\.?[A-Za-z0-9][A-Za-z0-9._ -]*"
+_OUT_PATH_RE = re.compile(_OUT_SEGMENT + r"(?:/" + _OUT_SEGMENT + r")*")
 
 
 def _pack_out_path(root, out_arg):
@@ -2367,13 +2378,31 @@ def _pack_out_path(root, out_arg):
 
     A pack is a repo artifact: --out may name any path inside the
     repository (relative paths resolve from the caller's cwd), never
-    a traversal out of it. Symlinks resolve before the check, so a
+    a traversal out of it. Every segment must match the allowlist
+    above, and symlinks resolve before the containment check, so a
     linked directory cannot smuggle the write outside."""
-    candidate = pathlib.Path(out_arg) if out_arg else root / REVIEW_PACK_DEFAULT
-    if not candidate.is_absolute():
-        candidate = pathlib.Path.cwd() / candidate
-    resolved = candidate.resolve()
-    return resolved if resolved.is_relative_to(root.resolve()) else None
+    root = root.resolve()
+    if not out_arg:
+        return root.joinpath(*pathlib.PurePosixPath(REVIEW_PACK_DEFAULT).parts)
+    raw = pathlib.Path(out_arg)
+    if raw.is_absolute():
+        candidate = raw
+    else:
+        # Validate the caller's segments before resolving: a ".."
+        # segment is rejected even when it would resolve back inside.
+        if not _OUT_PATH_RE.fullmatch("/".join(raw.parts)):
+            return None
+        candidate = pathlib.Path.cwd() / raw
+    try:
+        parts = candidate.resolve().relative_to(root).parts
+    except ValueError:
+        return None
+    rel_text = "/".join(parts)
+    if not _OUT_PATH_RE.fullmatch(rel_text):
+        return None
+    target = root.joinpath(*rel_text.split("/")).resolve()
+    return target if target.is_relative_to(root) else None
+
 
 
 def _pack_numstat(root, ref):
@@ -2697,10 +2726,10 @@ def _pack_write(root, out_path, pack):
     # Rebuild the target from the root and the validated relative
     # parts: the write path is constructed under root, never taken
     # over from the caller's path value.
-    rel = out_path.relative_to(root)
-    if ".." in rel.parts or rel.is_absolute():
+    rel_text = "/".join(out_path.relative_to(root).parts)
+    if not _OUT_PATH_RE.fullmatch(rel_text):
         return "output path escapes the repository"
-    target = root.joinpath(*rel.parts)
+    target = root.joinpath(*rel_text.split("/"))
     tmp = target.parent.joinpath(target.name + ".tmp")
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -2814,12 +2843,13 @@ def _pack_setup(args):
         print("review-pack: --out must stay inside the repository",
               file=sys.stderr)
         return None
-    base_ref = _pack_resolve_base(root, base)
-    if base_ref is None:
+    resolved = _pack_resolve_base(root, base)
+    if resolved is None:
         print(f"review-pack: invalid --base ref: {base}", file=sys.stderr)
-        _pack_tombstone(root, out_path, f"Invalid --base ref: {base}.")
+        _pack_tombstone(root, out_path, "Invalid --base ref.")
         return None
-    return root, base, base_ref, out_path, max_bytes
+    base_ref, display = resolved
+    return root, display, base_ref, out_path, max_bytes
 
 
 def review_pack(args):

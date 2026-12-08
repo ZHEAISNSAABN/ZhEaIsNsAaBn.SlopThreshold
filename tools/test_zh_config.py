@@ -1033,6 +1033,31 @@ class FreshReviewFixTests(unittest.TestCase):
             self.assertEqual(zh.review_pack(args), 2, out)
             self.assertFalse(escape.exists(), out)
 
+    def test_review_pack_out_segment_allowlist(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        for bad in ("sub/../pack.md", "../pack.md", "sub/../../pack.md",
+                    "pack|md", ".hidden/../pack.md"):
+            args = self._pack_args(root, out=bad)
+            self.assertEqual(zh.review_pack(args), 2, bad)
+        args = self._pack_args(root, out=str(root / "pack|md"))
+        self.assertEqual(zh.review_pack(args), 2)
+        args = self._pack_args(root, out=".slopthreshold/my pack.md")
+        self.assertEqual(zh.review_pack(args), 0)
+        self.assertTrue((root / ".slopthreshold" / "my pack.md").is_file())
+
+    def test_review_pack_invalid_base_tombstone_omits_value(self):
+        root = self._git_repo()
+        (root / "app.py").write_text("x = 2\n", encoding="utf-8")
+        (root / "pack.md").write_text(
+            "# Fresh-session review pack (mechanical - no author prose)\nold\n",
+            encoding="utf-8")
+        args = self._pack_args(root, base="--upload-pack=touch")
+        self.assertEqual(zh.review_pack(args), 2)
+        pack = (root / "pack.md").read_text(encoding="utf-8")
+        self.assertIn("Invalid --base ref.", pack)
+        self.assertNotIn("upload-pack", pack)
+
     def test_review_pack_out_relative_inside_repo(self):
         root = self._git_repo()
         (root / "app.py").write_text("x = 2\n", encoding="utf-8")
@@ -1157,7 +1182,7 @@ class FreshReviewFixTests(unittest.TestCase):
         self.assertEqual(zh._pack_sort_key(("test_a.py", "1", "0"))[0], 1)
         self.assertEqual(zh._pack_sort_key(("notes.md", "1", "0"))[0], 2)
         self.assertEqual(zh._pack_sort_key(("package-lock.json", "1", "0"))[0], 3)
-        self.assertEqual(zh._pack_resolve_base(root, "HEAD"), "HEAD")
+        self.assertEqual(zh._pack_resolve_base(root, "HEAD"), ("HEAD", "HEAD"))
         self.assertIsNone(zh._pack_resolve_base(root, "nope"))
         self.assertIsNone(zh._pack_resolve_base(root, "--help"))
         inside = zh._pack_out_path(root, "pack.md")
@@ -1207,9 +1232,9 @@ class FreshReviewFixTests(unittest.TestCase):
             return (0, refs) if git_args[0] == "for-each-ref" else (0, "")
 
         with mock.patch.object(zh, "_pack_git", side_effect=fake_git):
-            self.assertEqual(zh._pack_resolve_base(root, "main"), sha)
-            self.assertEqual(zh._pack_resolve_base(root, sha), sha)
-            self.assertEqual(zh._pack_resolve_base(root, sha[:8]), sha)
+            self.assertEqual(zh._pack_resolve_base(root, "main"), (sha, "main"))
+            self.assertEqual(zh._pack_resolve_base(root, sha), (sha, sha))
+            self.assertEqual(zh._pack_resolve_base(root, sha[:8]), (sha, sha))
 
     def test_pack_untracked_read_failure(self):
         root = self._git_repo()
