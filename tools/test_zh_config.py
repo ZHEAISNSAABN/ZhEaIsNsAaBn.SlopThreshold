@@ -1026,8 +1026,9 @@ class FreshReviewFixTests(unittest.TestCase):
     def test_review_pack_out_outside_repo_rejected(self):
         root = self._git_repo()
         (root / "app.py").write_text("x = 2\n", encoding="utf-8")
-        escape = root.parent / "escape-pack.md"
-        for out in (str(escape), "../escape-pack.md"):
+        escape = root.parent / f"escape-{root.name}.md"
+        self.addCleanup(lambda: escape.unlink(missing_ok=True))
+        for out in (str(escape), f"../escape-{root.name}.md"):
             args = self._pack_args(root, out=out)
             self.assertEqual(zh.review_pack(args), 2, out)
             self.assertFalse(escape.exists(), out)
@@ -1270,6 +1271,37 @@ class FreshReviewFixTests(unittest.TestCase):
             commands = zh._pack_verify_commands(root)
         self.assertFalse(any("npm test" in c for c in commands))
 
+    def test_pack_write_and_tombstone_refuse_escape(self):
+        root = self._git_repo()
+        outside = root.parent / f"outside-{root.name}.md"
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        error = zh._pack_write(root, outside, "pack")
+        self.assertIn("escapes", error)
+        self.assertFalse(outside.exists())
+        outside.write_text(
+            "# Fresh-session review pack (mechanical - no author prose)\nold\n",
+            encoding="utf-8")
+        zh._pack_tombstone(root, outside, "reason")
+        self.assertIn("old", outside.read_text(encoding="utf-8"))
+
+    def test_pack_numstat_entry_and_ref_diff(self):
+        root = self._git_repo()
+        entry, nxt = zh._pack_numstat_entry(["1", "2"], [], 0)
+        self.assertIsNone(entry)
+        self.assertEqual(nxt, 0)
+        entry, nxt = zh._pack_numstat_entry(
+            ["0", "0", ""], ["old.py", "new.py"], 0)
+        self.assertEqual(entry, ("new.py", "0", "0", "old.py"))
+        self.assertEqual(nxt, 2)
+        with mock.patch.object(zh, "_pack_git", return_value=(0, "  \n")):
+            text, ok = zh._pack_ref_diff(root, "HEAD", [":(literal)app.py"],
+                                         False)
+        self.assertEqual((text, ok), ("", True))
+        with mock.patch.object(zh, "_pack_git", return_value=(1, "")):
+            text, ok = zh._pack_ref_diff(root, "HEAD", [":(literal)app.py"],
+                                         False)
+        self.assertFalse(ok)
+
     def test_pack_tombstone_failure_warns(self):
         root = self._git_repo()
         stale = root / "pack.md"
@@ -1277,7 +1309,7 @@ class FreshReviewFixTests(unittest.TestCase):
             "# Fresh-session review pack (mechanical - no author prose)\nold\n",
             encoding="utf-8")
         with mock.patch.object(zh, "_pack_write", return_value="disk full"):
-            zh._pack_tombstone(stale, "reason")
+            zh._pack_tombstone(root, stale, "reason")
         self.assertIn("old", stale.read_text(encoding="utf-8"))
         original = pathlib.Path.read_text
 
@@ -1287,7 +1319,7 @@ class FreshReviewFixTests(unittest.TestCase):
             return original(self, *args, **kwargs)
 
         with mock.patch.object(zh.pathlib.Path, "read_text", flaky):
-            zh._pack_tombstone(stale, "reason")
+            zh._pack_tombstone(root, stale, "reason")
 
     def test_case_insensitive_package_grouping(self):
         root = self._repo()

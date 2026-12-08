@@ -2391,15 +2391,22 @@ def _pack_numstat(root, ref):
         i += 1
         if not record:
             continue
-        parts = record.split("\t")
-        if len(parts) == 3 and parts[2]:
-            entries.append((parts[2], parts[0], parts[1], None))
-        elif len(parts) == 3:  # rename: empty path field, old/new follow
-            old = fields[i] if i < len(fields) else ""
-            new = fields[i + 1] if i + 1 < len(fields) else ""
-            i += 2
-            entries.append((new or old, parts[0], parts[1], old or None))
+        entry, i = _pack_numstat_entry(record.split("\t"), fields, i)
+        if entry:
+            entries.append(entry)
     return entries
+
+
+def _pack_numstat_entry(parts, fields, i):
+    """(entry, next field index) for one split numstat record."""
+    if len(parts) != 3:
+        return None, i
+    if parts[2]:
+        return (parts[2], parts[0], parts[1], None), i
+    # Rename: the path field is empty; old and new paths follow.
+    old = fields[i] if i < len(fields) else ""
+    new = fields[i + 1] if i + 1 < len(fields) else ""
+    return (new or old, parts[0], parts[1], old or None), i + 2
 
 
 def _pack_sum_counts(first, second):
@@ -2492,14 +2499,23 @@ def _pack_file_diff(root, base, path, added, limit=REVIEW_PACK_MAX_BYTES,
     parts = []
     refs = ["HEAD"] if base == "HEAD" else [f"{base}...HEAD", "HEAD"]
     for ref in refs:
-        code, out = _pack_git(root, ["diff", "-U8", ref, "--", *pathspecs])
-        if code != 0:
-            return f"(diff unavailable: git diff {ref} failed)", False
-        if out.strip():
-            label = "committed" if ref != "HEAD" else "working tree"
-            parts.append(f"# {label} changes vs {ref}\n{out}" if len(refs) > 1
-                         else out)
+        text, ok = _pack_ref_diff(root, ref, pathspecs, len(refs) > 1)
+        if not ok:
+            return text, False
+        if text:
+            parts.append(text)
     return "\n".join(parts), True
+
+
+def _pack_ref_diff(root, ref, pathspecs, labelled):
+    """(diff text for one ref, ok); empty text when the ref is clean."""
+    code, out = _pack_git(root, ["diff", "-U8", ref, "--", *pathspecs])
+    if code != 0:
+        return f"(diff unavailable: git diff {ref} failed)", False
+    if not out.strip():
+        return "", True
+    label = "committed" if ref != "HEAD" else "working tree"
+    return (f"# {label} changes vs {ref}\n{out}" if labelled else out), True
 
 
 def _pack_is_test(path):
@@ -2672,9 +2688,11 @@ def _pack_fence(text):
     return "`" * max(3, longest + 1)
 
 
-def _pack_write(out_path, pack):
-    """Atomic write; returns an error string or ''."""
+def _pack_write(root, out_path, pack):
+    """Atomic write inside root; returns an error string or ''."""
     out_path = out_path.resolve()
+    if not out_path.is_relative_to(root.resolve()):
+        return "output path escapes the repository"
     tmp = out_path.with_suffix(out_path.suffix + ".tmp")
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2690,19 +2708,22 @@ def _pack_write(out_path, pack):
 _PACK_MARKER = "# Fresh-session review pack (mechanical - no author prose)"
 
 
-def _pack_tombstone(out_path, reason):
+def _pack_tombstone(root, out_path, reason):
     """Replace a stale generated pack so it is never read as current.
 
     Only files whose first line is the exact generated-pack marker
     are touched. Failure is loud: a stale pack left readable is
     worse than a noisy error."""
     out_path = out_path.resolve()
+    if not out_path.is_relative_to(root.resolve()):
+        return
     try:
         if not out_path.is_file():
             return
         first = out_path.read_text(encoding="utf-8", errors="ignore").splitlines()
         if first and first[0] == _PACK_MARKER:
-            error = _pack_write(out_path, f"# No review pack generated\n\n{reason}\n")
+            error = _pack_write(root, out_path,
+                                f"# No review pack generated\n\n{reason}\n")
             if error:
                 print(f"review-pack: WARNING stale pack at {out_path} "
                       f"could not be tombstoned ({error}) - delete it "
@@ -2777,7 +2798,8 @@ def _pack_setup(args):
         print("review-pack: not a git repository", file=sys.stderr)
         stray = _pack_out_path(pathlib.Path.cwd(), args.out)
         if stray is not None:
-            _pack_tombstone(stray, "Not a git repository.")
+            _pack_tombstone(pathlib.Path.cwd(), stray,
+                            "Not a git repository.")
         return None
     out_path = _pack_out_path(root, args.out)
     if out_path is None:
@@ -2787,7 +2809,7 @@ def _pack_setup(args):
     base_ref = _pack_resolve_base(root, base)
     if base_ref is None:
         print(f"review-pack: invalid --base ref: {base}", file=sys.stderr)
-        _pack_tombstone(out_path, f"Invalid --base ref: {base}.")
+        _pack_tombstone(root, out_path, f"Invalid --base ref: {base}.")
         return None
     return root, base, base_ref, out_path, max_bytes
 
@@ -2807,12 +2829,12 @@ def review_pack(args):
     if changed is None:
         print("review-pack: git failed while listing changes",
               file=sys.stderr)
-        _pack_tombstone(out_path, "Git failed while listing changes.")
+        _pack_tombstone(root, out_path, "Git failed while listing changes.")
         return 2
     if not changed:
         print(f"review-pack: no changes vs {base} - nothing to review",
               file=sys.stderr)
-        _pack_tombstone(out_path, f"No changes vs {base}.")
+        _pack_tombstone(root, out_path, f"No changes vs {base}.")
         return 2
     # max_bytes caps the diff section; header, rules and checks are
     # bounded separately and the total size is reported to the caller.
@@ -2830,7 +2852,7 @@ def review_pack(args):
                   "show real output from:"]
         lines += [f"- `{command}`" for command in commands]
     pack = "\n".join(lines) + "\n"
-    error = _pack_write(out_path, pack)
+    error = _pack_write(root, out_path, pack)
     if error:
         print(f"review-pack: cannot write {out_path} ({error})", file=sys.stderr)
         return 2
