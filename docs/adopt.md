@@ -74,6 +74,40 @@ check treats those letters in content files as expected content
 
 Run `zh tags` to validate your tags against the guide.
 
+Land the filled guide and `zh.json` before the first feature
+prompt runs in the repo. Rules an agent cannot see in-repo
+cannot steer it; `zh doctor` warns while the guide is still
+the starter template.
+
+### Baselining an existing codebase
+
+Grandfathered code will not pass strict analyzer severities
+on day one. Baseline it with `suggestion` severities in
+`.editorconfig` for the grandfathered rules, placed before
+the strict sections that raise new code to `error`. Never
+baseline with MSBuild `WarningsNotAsErrors`: it silently
+downgrades the strict sections' `error` severities too, so
+new code looks enforced while nothing enforces it. `zh
+doctor` proves the point either way — its enforcement probe
+compiles a file that violates a strict diagnostic and
+requires the build to fail.
+
+Working in adopted code: touchpoints on grandfathered code
+are additive-only; reuse by duplication first, and extract
+shared code from grandfathered files only with explicit
+approval. If the repo keeps mirrored copies (for example a
+copied test project beside the original), guard them with a
+byte-parity assertion test, or the copies drift silently.
+
+### The first feature prompt
+
+Briefs cause more rework than style slips. Mark every
+asserted name, column, and domain fact in the brief as
+**verified** (checked against the code or schema) or
+**assumed**. Assumed items become inspection targets the
+implementer confirms before writing code — never names to
+invent around.
+
 ## 4. Check and gate
 
 ```bash

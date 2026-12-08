@@ -364,10 +364,100 @@ def grade_npm(registry, github, today, pinned_version=None, vulns=None):
     return _verdict(fails, warns), fails + warns, facts
 
 
+def _localname(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def _parse_xml_root(text):
+    """Root element for csproj/props text, or None when malformed.
+
+    Bare element fragments (no single root) retry wrapped in a
+    Project element; text that still does not parse yields None so
+    callers report no refs rather than wrong ones."""
+    import xml.etree.ElementTree as ET
+    data = text.encode("utf-8")
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError:
+        try:
+            return ET.fromstring(b"<Project>" + data + b"</Project>")
+        except ET.ParseError:
+            return None
+
+
+def _element_version(el, version_names):
+    """First non-empty version for an element: attribute form wins
+    per name, then the element form (<Version>..</Version>)."""
+    for version_name in version_names:
+        version = el.get(version_name)
+        if version:
+            return version
+        for child in el:
+            if _localname(child.tag) == version_name and child.text:
+                version = child.text.strip()
+                break
+        if version:
+            return version
+    return None
+
+
+def _xml_refs(text, element, version_names):
+    """(package, version) pairs from XML elements, parsed properly.
+
+    Regex parsing missed valid forms: attribute order, single
+    quotes, element-form versions, Update= references. ElementTree
+    handles all of them; malformed XML yields no refs rather than
+    wrong ones."""
+    root_el = _parse_xml_root(text)
+    if root_el is None:
+        return []
+    refs = []
+    for el in root_el.iter():
+        if _localname(el.tag) != element:
+            continue
+        name = el.get("Include") or el.get("Update")
+        if not name:
+            continue
+        version = _element_version(el, version_names)
+        if version:
+            refs.append((name, version))
+    return refs
+
+
 def parse_props(text):
-    pins = []
-    for m in re.finditer(r'<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"', text):
-        pins.append((m.group(1), m.group(2)))
+    return _xml_refs(text, "PackageVersion", ("Version",))
+
+
+CSPROJ_SKIP_DIRS = {"bin", "obj", ".git", ".venv-tools", "node_modules"}
+
+
+def parse_csproj_refs(text):
+    """(package, version) pairs from inline PackageReference versions.
+
+    Repos without central package management carry versions in the
+    project files; a props-only scan is blind to them. The graded
+    version is the effective one: VersionOverride wins over Version,
+    because that is what restore resolves."""
+    return _xml_refs(text, "PackageReference", ("VersionOverride", "Version"))
+
+
+def collect_csproj_pins(root):
+    """{package: {versions}} across every .csproj under root.
+    Skip dirs match on parts relative to root; NuGet IDs group
+    case-insensitively under the first-seen casing."""
+    pins, display = {}, {}
+    root_path = pathlib.Path(root)
+    for csproj in sorted(root_path.rglob("*.csproj")):
+        try:
+            parts = csproj.relative_to(root_path).parts
+        except ValueError:
+            parts = csproj.parts
+        if any(part in CSPROJ_SKIP_DIRS for part in parts):
+            continue
+        for package_id, version in parse_csproj_refs(
+                csproj.read_text(encoding="utf-8-sig", errors="ignore")):
+            name = display.setdefault(package_id.lower(), package_id)
+            pins.setdefault(name, set()).add(version)
     return pins
 
 
@@ -396,9 +486,20 @@ def load_exemptions(props_path):
     return {}
 
 
+def _exemption_for(exemptions, package_id):
+    """Case-insensitive exemption lookup (NuGet IDs ignore case)."""
+    if package_id in exemptions:
+        return exemptions[package_id]
+    lowered = package_id.lower()
+    for key, value in exemptions.items():
+        if key.lower() == lowered:
+            return value
+    return {}
+
+
 def apply_bypass(package_id, verdict, reasons, exemptions, today):
     """A recorded ST-DEP-02 bypass (approver + unexpired review date) downgrades FAIL to WARN."""
-    entry = exemptions.get(package_id, {})
+    entry = _exemption_for(exemptions, package_id)
     bypass = entry.get("bypass")
     if verdict != "FAIL" or not bypass:
         return verdict, reasons
@@ -447,7 +548,7 @@ def check_nuget_package(package_id, version, today, exemptions):
         latest["licenseExpression"] = "" if nuspec["licence"] == "file" else nuspec["licence"]
     repo = parse_github_repo(nuspec.get("repository") or (latest.get("repository") or {}).get("url") or latest.get("projectUrl"))
     github = fetch_github(*repo) if repo else None
-    build_only = bool(exemptions.get(package_id, {}).get("buildOnly"))
+    build_only = bool(_exemption_for(exemptions, package_id).get("buildOnly"))
     vulns = fetch_osv("NuGet", package_id, version or latest["version"])
     verdict, reasons, facts = grade_nuget(version, entries, github, today, build_only, vulns=vulns)
     verdict, reasons = apply_bypass(package_id, verdict, reasons, exemptions, today)
@@ -457,6 +558,7 @@ def check_nuget_package(package_id, version, today, exemptions):
 def _parse_args(argv):
     ap = argparse.ArgumentParser(description="Grade packages against the style-guide health gate.")
     ap.add_argument("--props", help="Directory.Packages.props to check")
+    ap.add_argument("--scan-csproj", help="directory to scan for inline PackageReference versions")
     ap.add_argument("--package", action="append", default=[], help="NuGet package, optionally Name@Version")
     ap.add_argument("--npm", help="package.json to check")
     ap.add_argument("--write-evidence", action="store_true", help="write checked-date evidence comments into the props file")
@@ -469,10 +571,28 @@ def _collect_props_results(args, today, exemptions, results):
         return
     text = pathlib.Path(args.props).expanduser().read_text(encoding="utf-8")
     for package_id, version in parse_props(text):
-        if package_id.startswith("ZhEaIsNsAaBn."):
+        if package_id.lower().startswith("zheaisnsaabn."):
             print(f"SKIP {package_id} (house package)")
             continue
         results.append(check_nuget_package(package_id, version, today, exemptions))
+
+
+def _collect_csproj_results(args, today, exemptions, results):
+    if not args.scan_csproj:
+        return
+    covered = {(package_id.lower(), version)
+               for package_id, version, *_ in results}
+    for package_id, versions in sorted(collect_csproj_pins(args.scan_csproj).items()):
+        if package_id.lower().startswith("zheaisnsaabn."):
+            continue
+        if len(versions) > 1:
+            results.append((package_id, "drift", "WARN",
+                            [f"{len(versions)} inline versions "
+                             f"({', '.join(sorted(versions))}) - version drift; "
+                             "centralize with zh adopt --migrate-cpm"], {}))
+        for version in sorted(versions):
+            if (package_id.lower(), version) not in covered:
+                results.append(check_nuget_package(package_id, version, today, exemptions))
 
 
 def _collect_package_results(args, today, exemptions, results):
@@ -543,6 +663,7 @@ def main(argv=None):
     exemptions = load_exemptions(args.props or args.npm)
     results = []
     _collect_props_results(args, today, exemptions, results)
+    _collect_csproj_results(args, today, exemptions, results)
     _collect_package_results(args, today, exemptions, results)
     _collect_npm_results(args, today, exemptions, results)
     any_fail, evidence = _report_results(results)
