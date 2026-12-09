@@ -43,6 +43,7 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -165,6 +166,10 @@ def _zh_config_shape_error(config):
                 isinstance(value, list)
                 and all(isinstance(item, str) for item in value)):
             return f"zh.json {key} must be a list of strings"
+    for key in ("neutral_guide",):
+        value = config.get(key)
+        if value is not None and not isinstance(value, bool):
+            return f"zh.json {key} must be true or false"
     return ""
 
 
@@ -192,7 +197,10 @@ def check_tags(args):
         return result("tags", "skip", "validator not found")
     if not guide:
         return result("tags", "skip", "no project guide found - run zh adopt first")
-    code, out = run([sys.executable, str(script), guide, "--strict"])
+    cmd = [sys.executable, str(script), guide, "--strict"]
+    if ZH_CONFIG.get("neutral_guide") is True:
+        cmd.append("--neutral")
+    code, out = run(cmd)
     return result("tags", "pass" if code == 0 else "fail", out.splitlines()[-1] if out else "")
 
 
@@ -274,14 +282,116 @@ def _health_results(script, targets):
     return worst, details
 
 
+def _props_pins(text):
+    """{package_id: version} from Directory.Packages.props text.
+
+    XML-parsed from bytes (BOM and encoding declarations handled;
+    any attribute order/quote style, Include or Update, Version
+    attribute or child element). Malformed XML raises ValueError:
+    an unparsable staged pin file must fail health loudly, never
+    read as "pins unchanged"."""
+    try:
+        root = ET.fromstring(text.encode("utf-8"))
+    except ET.ParseError as exc:
+        raise ValueError(f"unparsable Directory.Packages.props: {exc}") from exc
+    pins = {}
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] != "PackageVersion":
+            continue
+        pid = elem.get("Include") or elem.get("Update")
+        version = elem.get("Version")
+        if version is None:
+            for child in elem:
+                if child.tag.rsplit("}", 1)[-1] == "Version" and child.text:
+                    version = child.text.strip()
+        if pid and version:
+            pins[pid] = version
+    return pins
+
+
+def _pins_in_text(name, text):
+    """{package_id: version} from one props/csproj text."""
+    if name.endswith(DIRECTORY_PACKAGES_PROPS):
+        return _props_pins(text)
+    pins = {}
+    for pid, version in _inline_refs(text):
+        pins[pid] = version
+    return pins
+
+
+def _changed_pins(staged):
+    """(changed [(id, version)], total pin count) from staged pin files.
+
+    Staged health grades only pins the change touches; unchanged
+    pins are baseline debt, reported but never blocking."""
+    changed, total = [], 0
+    property_file_staged = any(
+        name.endswith("Directory.Build.props") for name in staged)
+    for name in staged:
+        if not (name.endswith(DIRECTORY_PACKAGES_PROPS)
+                or name.endswith(CSPROJ_SUFFIX)):
+            continue
+        code, new_text = run(["git", "show", f":{name}"])
+        if code != 0:
+            in_index, _out = run(["git", "cat-file", "-e", f":{name}"])
+            if in_index != 0:
+                continue  # staged deletion: pins removed, nothing to grade
+            raise RuntimeError(
+                f"git show :{name} failed; staged pins cannot be "
+                "verified")
+        code, old_text = run(["git", "show", f"HEAD:{name}"])
+        if code != 0:
+            exists, _out = run(["git", "cat-file", "-e", f"HEAD:{name}"])
+            if exists == 0:
+                raise RuntimeError(
+                    f"git show HEAD:{name} failed; staged pins cannot "
+                    "be verified")
+            old_text = ""  # new file: every pin is changed
+        try:
+            new_pins = _pins_in_text(name, new_text)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        try:
+            old_pins = _pins_in_text(name, old_text)
+        except ValueError:
+            old_pins = {}  # unparsable baseline: grade every new pin
+        total += len(new_pins)
+        # Property-indirected versions ($(SerilogVersion)) cannot be
+        # diffed textually; grade every pin in the file instead.
+        indirect = property_file_staged or any(
+            "$(" in version for version in new_pins.values())
+        for pid, version in sorted(new_pins.items()):
+            if indirect or old_pins.get(pid) != version:
+                changed.append((pid, version))
+    return changed, total
+
+
 def check_health(args):
     script = find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT)
     if not script:
         return result("health", "skip", "health checker not found")
     staged = staged_files() if args.staged else []
+    if args.staged:
+        try:
+            changed, total = _changed_pins(staged)
+        except RuntimeError as exc:
+            return result("health", "fail", str(exc))
+        targets = [["--package", f"{pid}@{version}"]
+                   for pid, version in sorted(set(changed))]
+        # npm pins grade whole-file (package.json is small); a
+        # staged package.json must never slip through as unchanged.
+        npm_staged = [name for name in staged
+                      if name.endswith(PACKAGE_JSON)]
+        targets += [["--npm", name] for name in npm_staged]
+        if not targets:
+            return result("health", "skip", "pins unchanged")
+        worst, details = _health_results(script, targets)
+        baseline = total - len(changed)
+        details.append(f"{len(set(changed))} changed NuGet pin(s) graded; "
+                       f"{baseline} unchanged pin(s) in staged pin "
+                       "files not graded")
+        return result("health", worst, "; ".join(details))
     targets = _health_targets(args.staged, staged)
-    if args.staged and not targets:
-        return result("health", "skip", "pins unchanged")
     if not targets:
         return result("health", "skip", "no Directory.Packages.props, .csproj, or package.json found (root or nested app roots)")
     worst, details = _health_results(script, targets)

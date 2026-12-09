@@ -992,6 +992,76 @@ class FreshReviewFixTests(unittest.TestCase):
         self.assertLessEqual(len(diff_section.encode()), 1100)
         self.assertIn("truncated by pack cap", diff_section)
 
+    def test_changed_pins_from_staged_props(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="3.0.0" />'
+            '<PackageVersion Include="Dapper" Version="2.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "pins"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="4.0.0" />'
+            '<PackageVersion Include="Dapper" Version="2.0.0" />'
+            '<PackageVersion Include="Polly" Version="8.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        changed, total = zh._changed_pins(["Directory.Packages.props"])
+        self.assertEqual(changed, [("Polly", "8.0.0"), ("Serilog", "4.0.0")])
+        self.assertEqual(total, 3)
+
+    def test_props_pins_bom_and_encoding_declaration(self):
+        pins = zh._props_pins(
+            '\ufeff<?xml version="1.0" encoding="utf-8"?>\n'
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="4.0.0" />'
+            '</ItemGroup></Project>')
+        self.assertEqual(pins, {"Serilog": "4.0.0"})
+
+    def test_props_pins_malformed_raises(self):
+        with self.assertRaises(ValueError):
+            zh._props_pins('<Project><PackageVersion Include="X"')
+
+    def test_changed_pins_staged_deletion_and_property_versions(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="$(SerilogVersion)" />'
+            '<PackageVersion Include="Dapper" Version="2.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "pins"], cwd=root,
+                       check=True, capture_output=True)
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        changed, _total = zh._changed_pins(["Directory.Packages.props"])
+        # property-indirected version: every pin grades conservatively
+        self.assertEqual(changed, [("Dapper", "2.0.0"),
+                                   ("Serilog", "$(SerilogVersion)")])
+        subprocess.run([git, "rm", "-q", "Directory.Packages.props"],
+                       cwd=root, check=True, capture_output=True)
+        changed, total = zh._changed_pins(["Directory.Packages.props"])
+        self.assertEqual((changed, total), ([], 0))
+
+    def test_props_pins_all_xml_forms(self):
+        pins = zh._props_pins(
+            '<Project><ItemGroup>'
+            '<PackageVersion Version="1.0.0" Include="AttrFirst" />'
+            "<PackageVersion Include='Single' Version='2.0.0' />"
+            '<PackageVersion Include="Elem"><Version>3.0.0</Version></PackageVersion>'
+            '<PackageVersion Update="Upd" Version="4.0.0" />'
+            '</ItemGroup></Project>')
+        self.assertEqual(pins, {"AttrFirst": "1.0.0", "Single": "2.0.0",
+                                "Elem": "3.0.0", "Upd": "4.0.0"})
+
     def test_review_pack_rejects_nonpositive_cap(self):
         root = self._git_repo()
         (root / "app.py").write_text("x = 8\n", encoding="utf-8")

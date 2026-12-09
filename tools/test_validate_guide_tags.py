@@ -148,6 +148,44 @@ class TestAdoption(unittest.TestCase):
         self.assertNotIn("ERROR", levels(f))
         self.assertNotIn("WARN", levels(f))
 
+    def test_neutral_marker_satisfies_adoption(self):
+        f = run_full("# P\n\n<!-- adopted-style-guide -->\n\n"
+                     "## Generalized guide overrides\n\n"
+                     "- OVERRIDE ST-FMT-03: a \u2014 b\n")
+        self.assertNotIn("ERROR", levels(f))
+        self.assertTrue(any("neutral adoption" in m for m in messages(f)))
+
+    def test_neutral_flag_satisfies_adoption(self):
+        f = validate("# P\n\n## Generalized guide overrides\n\n"
+                       "- OVERRIDE ST-FMT-03: a \u2014 b\n",
+                       RULES, PACKAGES, TODAY,
+                       generalized_version=GEN_VERSION, neutral=True)
+        self.assertNotIn("ERROR", levels(f))
+
+    def test_neutral_marker_still_validates_tags(self):
+        f = run_full("# P\n\n<!-- adopted-style-guide -->\n\n"
+                     "## Generalized guide overrides\n\n"
+                     "- OVERRIDE ST-NOPE-99: a \u2014 b\n")
+        self.assertTrue(any(level == "ERROR" for level, _, _ in f))
+
+    def test_neutral_marker_in_tilde_fence_does_not_count(self):
+        f = run_full("# P\n\n~~~\n<!-- adopted-style-guide -->\n~~~\n\n"
+                     "## Generalized guide overrides\n\n"
+                     "- OVERRIDE ST-FMT-03: a \u2014 b\n")
+        self.assertTrue(any("missing adoption line" in m for m in messages(f)))
+
+    def test_neutral_marker_in_inline_code_does_not_count(self):
+        f = run_full("# P\n\nUse `<!-- adopted-style-guide -->` to adopt.\n\n"
+                     "## Generalized guide overrides\n\n"
+                     "- OVERRIDE ST-FMT-03: a \u2014 b\n")
+        self.assertTrue(any("missing adoption line" in m for m in messages(f)))
+
+    def test_neutral_marker_in_fence_does_not_count(self):
+        f = run_full("# P\n\n```markdown\n<!-- adopted-style-guide -->\n```\n\n"
+                     "## Generalized guide overrides\n\n"
+                     "- OVERRIDE ST-FMT-03: a \u2014 b\n")
+        self.assertTrue(any("missing adoption line" in m for m in messages(f)))
+
     def test_adoption_in_fence_does_not_count(self):
         f = run_full("# P\n\n```markdown\nThis project adopts the "
                      "Generalized Style Guide v1.1.\n```\n\n"
