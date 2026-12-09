@@ -258,6 +258,44 @@ class Health404Tests(unittest.TestCase):
                                side_effect=[(index, {}), err]), self.assertRaises(health.LookupFailed):
             health.fetch_nuget("Paged.Package")
 
+    def test_fetch_nuget_non404_http_is_lookup_failed(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 503, "down", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Down.Package")
+
+    def test_fetch_nuget_network_error_is_lookup_failed(self):
+        import check_package_health as health
+        with mock.patch.object(health, "http_json",
+                               side_effect=OSError("dns")), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Dns.Package")
+
+    def test_fetch_nuget_non_dict_index_is_lookup_failed(self):
+        import check_package_health as health
+        with mock.patch.object(health, "http_json",
+                               return_value=(["not", "a", "dict"], {})), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Odd.Package")
+
+    def test_fetch_nuget_paged_page_success(self):
+        import check_package_health as health
+        index = {"items": [{"@id": "https://api.nuget.org/page2"}]}
+        page = {"items": [{"catalogEntry": {"version": "1.0.0"}}]}
+        with mock.patch.object(health, "http_json",
+                               side_effect=[(index, {}), (page, {})]):
+            entries = health.fetch_nuget("Paged.Package")
+        self.assertEqual([e["version"] for e in entries], ["1.0.0"])
+
+    def test_npm_lookup_failure_is_unknown_warn(self):
+        import check_package_health as health
+        with mock.patch.object(health, "http_json",
+                               side_effect=OSError("dns")):
+            _name, _ver, verdict, reasons, _facts = \
+                health._check_npm_dependency("left-pad", "^1.0.0",
+                                             TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("unknown", reasons[0])
+
     def test_lookup_failure_is_unknown_warn(self):
         import check_package_health as health
         _pid, _ver, verdict, reasons, _facts = self._check(

@@ -116,7 +116,7 @@ def fetch_nuget(package_id):
         if exc.code == 404:
             raise PackageNotFound(package_id) from exc
         raise LookupFailed(f"nuget.org HTTP {exc.code}") from exc
-    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError) as exc:
         raise LookupFailed(f"nuget.org lookup failed: {exc}") from exc
     # Only the index 404 means "package not found"; a failed page or
     # a malformed payload is a lookup failure (unknown), never SKIP.
@@ -125,21 +125,28 @@ def fetch_nuget(package_id):
             raise LookupFailed("nuget.org index is not an object")
         entries = []
         for page in index.get("items", []):
-            items = page.get("items")
-            if items is None:
-                page_data, _ = http_json(page["@id"])
-                items = page_data.get("items", [])
-            for item in items:
-                entry = item["catalogEntry"]
-                if not isinstance(entry, dict) or "version" not in entry:
-                    raise LookupFailed("catalog entry without a version")
-                entries.append(entry)
+            entries.extend(_nuget_page_entries(page))
         return entries
     except LookupFailed:
         raise
-    except (urllib.error.URLError, OSError, KeyError, TypeError,
+    except (OSError, KeyError, TypeError,
             AttributeError, json.JSONDecodeError) as exc:
         raise LookupFailed(f"nuget.org lookup failed: {exc}") from exc
+
+
+def _nuget_page_entries(page):
+    """Catalog entries from one registration page (inline or paged)."""
+    items = page.get("items")
+    if items is None:
+        page_data, _ = http_json(page["@id"])
+        items = page_data.get("items", [])
+    entries = []
+    for item in items:
+        entry = item["catalogEntry"]
+        if not isinstance(entry, dict) or "version" not in entry:
+            raise LookupFailed("catalog entry without a version")
+        entries.append(entry)
+    return entries
 
 
 def is_stable(version):
@@ -737,7 +744,7 @@ def _check_npm_dependency(name, spec, today, exemptions):
         return (name, _npm_pinned_version(spec), "WARN",
                 [f"registry lookup failed (HTTP {exc.code}) - verdict "
                  "unknown, not graded"], {})
-    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError) as exc:
         return (name, _npm_pinned_version(spec), "WARN",
                 [f"registry lookup failed ({exc}) - verdict unknown, "
                  "not graded"], {})

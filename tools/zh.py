@@ -37,7 +37,6 @@ import contextlib
 import importlib.util
 import json
 import os
-import os
 import pathlib
 import re
 import shutil
@@ -53,6 +52,7 @@ BYPASS_TAG_VALIDATOR_SCRIPT = "bypass-tag-validator/validate_guide_tags.py"
 CHECK_PACKAGE_HEALTH_PY = "check_package_health.py"
 HEALTH_GATE_CHECKER_SCRIPT = "health-gate-checker/check_package_health.py"
 DIRECTORY_PACKAGES_PROPS = "Directory.Packages.props"
+DIRECTORY_BUILD_PROPS = "Directory.Build.props"
 PACKAGE_JSON = "package.json"
 CHECK_CHARACTERS_PY = "check_characters.py"
 HUMAN_CHARACTERS_SCRIPT = "human-characters/check_characters.py"
@@ -296,17 +296,23 @@ def _props_pins(text):
         raise ValueError(f"unparsable Directory.Packages.props: {exc}") from exc
     pins = {}
     for elem in root.iter():
-        if elem.tag.rsplit("}", 1)[-1] != "PackageVersion":
-            continue
-        pid = elem.get("Include") or elem.get("Update")
-        version = elem.get("Version")
-        if version is None:
-            for child in elem:
-                if child.tag.rsplit("}", 1)[-1] == "Version" and child.text:
-                    version = child.text.strip()
-        if pid and version:
-            pins[pid] = version
+        pin = _pin_from_element(elem)
+        if pin:
+            pins[pin[0]] = pin[1]
     return pins
+
+
+def _pin_from_element(elem):
+    """(package_id, version) from one PackageVersion element, or None."""
+    if elem.tag.rsplit("}", 1)[-1] != "PackageVersion":
+        return None
+    pid = elem.get("Include") or elem.get("Update")
+    version = elem.get("Version")
+    if version is None:
+        for child in elem:
+            if child.tag.rsplit("}", 1)[-1] == "Version" and child.text:
+                version = child.text.strip()
+    return (pid, version) if pid and version else None
 
 
 def _pins_in_text(name, text):
@@ -326,44 +332,50 @@ def _changed_pins(staged):
     pins are baseline debt, reported but never blocking."""
     changed, total = [], 0
     property_file_staged = any(
-        name.endswith("Directory.Build.props") for name in staged)
+        name.endswith(DIRECTORY_BUILD_PROPS) for name in staged)
     for name in staged:
         if not (name.endswith(DIRECTORY_PACKAGES_PROPS)
                 or name.endswith(CSPROJ_SUFFIX)):
             continue
-        code, new_text = run(["git", "show", f":{name}"])
-        if code != 0:
-            in_index, _out = run(["git", "cat-file", "-e", f":{name}"])
-            if in_index != 0:
-                continue  # staged deletion: pins removed, nothing to grade
-            raise RuntimeError(
-                f"git show :{name} failed; staged pins cannot be "
-                "verified")
-        code, old_text = run(["git", "show", f"HEAD:{name}"])
-        if code != 0:
-            exists, _out = run(["git", "cat-file", "-e", f"HEAD:{name}"])
-            if exists == 0:
-                raise RuntimeError(
-                    f"git show HEAD:{name} failed; staged pins cannot "
-                    "be verified")
-            old_text = ""  # new file: every pin is changed
-        try:
-            new_pins = _pins_in_text(name, new_text)
-        except ValueError as exc:
-            raise RuntimeError(str(exc)) from exc
-        try:
-            old_pins = _pins_in_text(name, old_text)
-        except ValueError:
-            old_pins = {}  # unparsable baseline: grade every new pin
-        total += len(new_pins)
-        # Property-indirected versions ($(SerilogVersion)) cannot be
-        # diffed textually; grade every pin in the file instead.
-        indirect = property_file_staged or any(
-            "$(" in version for version in new_pins.values())
-        for pid, version in sorted(new_pins.items()):
-            if indirect or old_pins.get(pid) != version:
-                changed.append((pid, version))
+        file_changed, file_total = _changed_pins_in_file(
+            name, property_file_staged)
+        changed.extend(file_changed)
+        total += file_total
     return changed, total
+
+
+def _staged_text(name, ref):
+    """File text at a git ref; None when the path does not exist there."""
+    code, text = run(["git", "show", f"{ref}:{name}"])
+    if code == 0:
+        return text
+    exists, _out = run(["git", "cat-file", "-e", f"{ref}:{name}"])
+    if exists != 0:
+        return None
+    raise RuntimeError(
+        f"git show {ref}:{name} failed; staged pins cannot be verified")
+
+
+def _changed_pins_in_file(name, property_file_staged):
+    new_text = _staged_text(name, "")
+    if new_text is None:
+        return [], 0  # staged deletion: pins removed, nothing to grade
+    old_text = _staged_text(name, "HEAD") or ""
+    try:
+        new_pins = _pins_in_text(name, new_text)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    try:
+        old_pins = _pins_in_text(name, old_text)
+    except ValueError:
+        old_pins = {}  # unparsable baseline: grade every new pin
+    # Property-indirected versions ($(SerilogVersion)) cannot be
+    # diffed textually; grade every pin in the file instead.
+    indirect = property_file_staged or any(
+        "$(" in version for version in new_pins.values())
+    changed = [(pid, version) for pid, version in sorted(new_pins.items())
+               if indirect or old_pins.get(pid) != version]
+    return changed, len(new_pins)
 
 
 def check_health(args):
@@ -1301,7 +1313,7 @@ def _merger_for(dst_rel):
         return _merge_requirements
     if name == DIRECTORY_PACKAGES_PROPS:
         return _merge_packages_props
-    if name in ("Directory.Build.props", "Directory.Build.targets"):
+    if name in (DIRECTORY_BUILD_PROPS, "Directory.Build.targets"):
         return _merge_build_props
     if name == EDITORCONFIG_NAME:
         return _merge_editorconfig
@@ -2256,7 +2268,7 @@ def _probe_applicable(csproj, covered):
     folder = csproj.parent
     candidates = [csproj]
     while True:
-        candidates.append(folder / "Directory.Build.props")
+        candidates.append(folder / DIRECTORY_BUILD_PROPS)
         if folder == root or root not in folder.parents:
             break
         folder = folder.parent

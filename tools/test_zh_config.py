@@ -1051,6 +1051,31 @@ class FreshReviewFixTests(unittest.TestCase):
         changed, total = zh._changed_pins(["Directory.Packages.props"])
         self.assertEqual((changed, total), ([], 0))
 
+    def test_staged_text_raises_when_show_fails_but_path_exists(self):
+        def fake_run(cmd):
+            if cmd[1] == "show":
+                return 1, ""
+            return 0, ""
+        with mock.patch.object(zh, "run", side_effect=fake_run):
+            with self.assertRaises(RuntimeError):
+                zh._staged_text("Directory.Packages.props", "HEAD")
+
+    def test_staged_health_npm_and_unchanged_paths(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "package.json").write_text(
+            '{"dependencies": {"left-pad": "^1.0.0"}}\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        args = types.SimpleNamespace(staged=True)
+        with mock.patch.object(zh, "find_tool", return_value="health.py"), \
+                mock.patch.object(zh, "_health_results",
+                                  return_value=("pass", ["ok"])) as results:
+            outcome = zh.check_health(args)
+        self.assertEqual(outcome["status"], "pass")
+        targets = results.call_args[0][1]
+        self.assertIn(["--npm", "package.json"], targets)
+
     def test_props_pins_all_xml_forms(self):
         pins = zh._props_pins(
             '<Project><ItemGroup>'
