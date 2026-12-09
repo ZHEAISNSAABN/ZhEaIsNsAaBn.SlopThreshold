@@ -48,6 +48,27 @@ their job.
   account. It reviews what is in front of it. The Sonar edition
   reads Sonar results you provide or that your tooling exposes.
 
+## Reviewing code your AI just wrote
+
+An agent reviewing its own code shares the assumptions that produced
+the defects, so the skill adds a fresh-session stage for code the
+agent wrote itself. After your deterministic checks pass, it runs
+`zh review-pack` to generate a mechanical evidence pack — git facts,
+the diff, the guide rules the diff mentions (plus the full rule index), and check output, with
+no author summary — and gives that pack to a new agent session that
+has never seen the code. The fresh reviewer works three lenses
+(correctness, silent failure, guide conflict); the author then
+verifies every finding against the code before fixing anything.
+
+Run it yourself any time:
+
+```sh
+zh review-pack --base Dev   # writes .slopthreshold/review-pack.md
+```
+
+Omit `--base` to pack uncommitted work. The pack is diff-scoped and
+size-capped; files left out by the cap are named in the pack.
+
 ## After the first review
 
 Fix the BLOCKERs and HIGHs, then ask for a re-review. Re-reviews are

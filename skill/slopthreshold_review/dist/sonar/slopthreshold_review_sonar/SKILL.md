@@ -54,6 +54,19 @@ Enforcement runs in three layers; this review is only the third. Layer 1 (while 
 - **Diff only, incremental on re-review:** review the change, and on later pushes only the commits since the last review.
 - **Missing layers are one finding, not fifty:** if the repository has no pack or CI gates, report that once (LOW, process) with at most three concrete examples of what the pack would have caught, instead of listing every machine-checkable violation.
 
+## Fresh-session review stage (after writing code)
+
+When you wrote or edited the code yourself, your own review of it is not independent: you share the assumptions that produced the defects. After the deterministic layers pass (build, tests, `zh check` / `zh pr`), run one fresh-session review before declaring the change done:
+
+1. **Trigger.** Code changes only — skip docs-only diffs. Run it when the diff changes behavior, enforcement, configuration, security or data handling, or is larger than ~50 changed code lines. Small mechanical edits (renames, formatting, version bumps) do not need it.
+2. **Generate the pack mechanically.** Run `zh review-pack` with `--base` set to the target branch (omit `--base` to review uncommitted work). The pack is generated, never authored: git facts, the diff, guide rules the diff mentions verbatim plus the full rule index, deterministic check output. Never summarize the change for the reviewer yourself — an author-written summary smuggles the author's assumptions into the evidence and defeats the stage. If `zh` is unavailable, build the same pack by hand from `git diff` output and the guide file, with no prose of yours beyond file names.
+3. **Spawn a fresh reviewer.** Give the pack — and only the pack — to an agent session with no memory of writing the code: a subagent where the harness supports one, otherwise a new session the user opens with the pack pasted in. The pack already carries the reviewer instructions and the three lenses (correctness, silent failure, guide conflict). One reviewer by default; for high-risk diffs (auth, payments, migrations, enforcement logic, public API), run three reviewers, one per lens, in parallel.
+4. **Verify findings with evidence.** Treat every finding as a claim to check against the code, not as an order: mark each confirmed, refuted or nuanced, quoting the exact lines that decide it. When you are the author working under a fix mandate, fix confirmed findings; in a review-only session, report the fixes instead of applying them — this stage never licenses editing code the user only asked you to review. For refuted findings, record the one-line rebuttal with its evidence. A reviewer claim you cannot verify stays open — say so, never silently drop it.
+5. **At most two rounds.** After fixes, regenerate the pack and re-review once. A third round means the change needs a human decision, not more agent rounds — report what remains open.
+6. **Report honestly.** Tell the user: pack size and token cost, findings by verdict (confirmed/refuted/nuanced), what you fixed, and what remains open. If no fresh session was possible and you reviewed in your own context, label the review same-context — never present it as independent.
+
+Why this earns its tokens: the deterministic layers catch what machines can check; same-context review misses defects born from the author's own assumptions (silent downgrades, wrong-cause diagnostics, half-applied states). A fresh reviewer with mechanical evidence catches exactly that class. Keep the pack diff-scoped — a whole-repository pack is token waste and dilutes the review.
+
 ## 2. Review philosophy
 
 - **Zero findings is a valid result.** Prefer a few real issues over many speculative ones.
