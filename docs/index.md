@@ -6,7 +6,7 @@ SlopThreshold keeps code quality from depending on who reviewed the
 change. It does three things:
 
 1. **It writes the rules down.** One style guide with stable rule IDs
-   (the [Style Guide](style-guide.md), 279 rules), so "good code" is
+   (the [Style Guide](style-guide.md), 282 rules), so "good code" is
    a document, not an opinion.
 2. **It makes most rules automatic.** Editor and lint packs, git
    hooks, and CI checks catch the machine-checkable rules before a
@@ -50,7 +50,7 @@ track the Dev branch.
 
 ## Reference
 
-- [Style Guide](style-guide.md) — the 279 rules, the OVERRIDE/BYPASS
+- [Style Guide](style-guide.md) — the 282 rules, the OVERRIDE/BYPASS
   tag system, the ZhEaIsNsAaBn library map, the dependency health gate.
 - [AI hooks](ai-hooks.md) — run the deterministic checks on every
   AI edit.

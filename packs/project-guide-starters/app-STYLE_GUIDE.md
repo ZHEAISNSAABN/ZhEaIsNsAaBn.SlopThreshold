@@ -1,6 +1,6 @@
 # <Project> — Style Guide
 
-This project adopts the Generalized Style Guide v2.3. Project rules below
+This project adopts the Generalized Style Guide v2.3.2. Project rules below
 add to it. Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
 
@@ -20,6 +20,17 @@ add to it. Overrides and bypasses of generalized rules are listed under
 - **Money (ST-MONEY-02):** <rounding mode at each boundary, or "no money handling">
 - **Time (ST-TIME-03):** <calendar library decision for recurrence, or "instants only">
 - **Domain rules:** <invariants reviewers must enforce, one per bullet>
+
+## Working in adopted code
+
+- Touchpoints on grandfathered code are additive-only. Reuse by
+  duplication first; extracting shared code from grandfathered
+  files needs explicit approval recorded here.
+- Mirrored copies (for example a copied test project beside the
+  original) carry a byte-parity assertion test, or they drift.
+- Package versions live in `Directory.Packages.props` (central
+  management). Inline `PackageReference` versions are migration
+  debt: `zh adopt --migrate-cpm` centralizes them.
 
 ## Generalized guide overrides
 

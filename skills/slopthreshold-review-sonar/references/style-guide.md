@@ -1,6 +1,6 @@
 # Generalized Style Guide — .NET and Frontend
 
-**Version:** 2.3 (2026-12-05). v2.3 adds the messaging and backpressure rules ST-MSG-06..11 and ST-PERF-05, plus ST-API-07..09, ST-ASYNC-06, ST-OBS-06 and ST-HOST-05, generalized from verified streaming-system findings. v2.2 added the CI supply-chain rules ST-CI-08..12 and ST-DEP-12. Rule IDs are stable across versions; a rule whose meaning changes gets a new ID. v2.0 renamed the ID prefix from `SG-` to `ST-` (SlopThreshold) with numbers unchanged: `SG-CI-01` is now `ST-CI-01`. Project guides written against v1.x keep validating — the tag validator accepts legacy `SG-` tags and warns to rename them — but new tags use `ST-`.
+**Version:** 2.3.2 (2026-12-09). v2.3.2 adds the compose rules ST-COMPOSE-01..05 and scopes ST-CI-02 to GitHub Actions (other pipeline systems apply the same intent through their own controls), generalized from a verified adoption on an Azure Pipelines + Docker Compose codebase where GitHub-shaped checks produced only false findings. v2.3.1 adds ST-EF-09, ST-EF-10 and ST-STRUCT-06, generalized from a verified agent-implementation root-cause analysis (raw-SQL workarounds around unmapped tables, cross-user id pre-loads, public query seams). v2.3 adds the messaging and backpressure rules ST-MSG-06..11 and ST-PERF-05, plus ST-API-07..09, ST-ASYNC-06, ST-OBS-06 and ST-HOST-05, generalized from verified streaming-system findings. v2.2 added the CI supply-chain rules ST-CI-08..12 and ST-DEP-12. Rule IDs are stable across versions; a rule whose meaning changes gets a new ID. v2.0 renamed the ID prefix from `SG-` to `ST-` (SlopThreshold) with numbers unchanged: `SG-CI-01` is now `ST-CI-01`. Project guides written against v1.x keep validating — the tag validator accepts legacy `SG-` tags and warns to rename them — but new tags use `ST-`.
 
 This guide is project-agnostic. It carries the shared house rules for .NET backends, libraries and frontends, plus the shared-library map. A project adopts it by referencing it from the project's own `STYLE_GUIDE.md`; project rules then add to it, override its defaults, or bypass its required rules with explicit tags (next section). If project code and this guide disagree and no valid tag covers the difference, the guide wins.
 
@@ -90,6 +90,7 @@ Prefer libraries the project already references over adding a second package for
 - **ST-STRUCT-03 [DEFAULT]** Blocks depend only on the contracts of the blocks below them; the application composes them. A library block never reaches sideways into another block's internals.
 - **ST-STRUCT-04 [DEFAULT]** If the existing layout differs, move toward the target layout feature by feature. No big-bang moves.
 - **ST-STRUCT-05 [DEFAULT]** `GlobalUsings.cs` per project for shared imports; file-specific usings stay explicit per ST-FMT-03.
+- **ST-STRUCT-06 [DEFAULT]** Query composition stays private to the repository; tests go through the repository surface or real SQL (`InternalsVisibleTo` if a seam is unavoidable), never public static query pieces. Query-row types live with the repository; shared contract assemblies hold API contracts only.
 
 ## 3. Patterns
 
@@ -154,6 +155,8 @@ Prefer libraries the project already references over adding a second package for
 - **ST-EF-06 [DEFAULT]** Project to `*Response` inside the query, not after loading full entities. Avoid N+1 queries and cartesian explosion (`Include`, projections, split queries as the shape needs).
 - **ST-EF-07 [REQUIRED]** Migrations: one per change, PascalCase name. Never edit a migration that has shipped.
 - **ST-EF-08 [REQUIRED]** `DbContext` is never shared across threads or held in a singleton; one per scope or unit of work. Multi-step writes run in a transaction.
+- **ST-EF-09 [DEFAULT]** Raw SQL against a mappable entity is a finding. Map a query-only `DbSet` (`ExcludeFromMigrations`, only the properties the queries need) and compose LINQ; prefer composed or separate queries over one raw-SQL mega-join. Raw SQL that remains carries a stated justification at the call site.
+- **ST-EF-10 [DEFAULT]** Authorization and search predicates compose in one query; never materialize cross-user id sets to intersect with visibility later. Latest-per-group selection runs in SQL (group/max), not in memory. Paging and ordering run in the database, not over a merged in-memory set.
 
 ## 9. Formatting
 
@@ -236,7 +239,7 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **ST-GIT-02 [DEFAULT]** Conventional Commits: `feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`, `feat!:` for breaking. Scope is the feature or package name.
 - **ST-GIT-03 [REQUIRED]** Each commit builds, passes tests and passes the gate on its own. One commit per feature; foundation pieces land first. Small pull requests, in order.
 - **ST-CI-01 [REQUIRED]** Third-party and first-party actions are pinned by full commit SHA with a version comment (`uses: owner/action@<40-hex> # vX.Y.Z`). Mutable tags and branch refs are forbidden: a moved tag is a supply-chain hole that runs with your token.
-- **ST-CI-02 [REQUIRED]** Least-privilege pipeline token: workflows declare `permissions: {}` (or read-only) at the top level and grant write scopes per job only where the job needs them (`id-token: write` only on publish jobs, `contents: write` only on release jobs). `write-all` is forbidden.
+- **ST-CI-02 [REQUIRED]** Least-privilege pipeline token: workflows declare `permissions: {}` (or read-only) at the top level and grant write scopes per job only where the job needs them (`id-token: write` only on publish jobs, `contents: write` only on release jobs). `write-all` is forbidden. Scope: GitHub Actions workflows; other pipeline systems (Azure Pipelines, GitLab CI) apply the same least-privilege intent through their own token controls, and the deterministic checker classifies files by system instead of demanding GitHub keys everywhere.
 - **ST-CI-03 [REQUIRED]** Untrusted code never runs with secrets. No `pull_request_target` or `workflow_run` job checks out and executes pull-request head code; fork pull requests receive no secrets; secrets are never echoed, printed, or passed into untrusted scripts.
 - **ST-CI-04 [REQUIRED]** No download-and-execute in pipelines (piping a fetched script into a shell, unpinned installers). Tools come from pinned versions through package managers or checksum-verified downloads, and pipeline tools pass the same health gate as dependencies (ST-DEP-02).
 - **ST-CI-05 [DEFAULT]** Every job declares `timeout-minutes`; concurrency groups cancel superseded runs on pull requests and integration branches; deployments run through protected environments.
@@ -247,6 +250,11 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **ST-CI-10 [DEFAULT]** Pull requests run dependency review: a change that introduces a dependency with a high or critical advisory fails the pull request before merge.
 - **ST-CI-11 [DEFAULT]** Published packages carry build provenance attestations generated in the publish pipeline, so consumers can verify the artifact came from this repository and workflow.
 - **ST-CI-12 [DEFAULT]** Workflow files pass a dedicated security lint (zizmor or equivalent) in CI, offline where the tool supports it. The lint complements the deterministic checker; it does not replace it.
+- **ST-COMPOSE-01 [DEFAULT]** Compose service images are pinned to a version tag or digest; `latest` and untagged images are forbidden (a moved tag changes the runtime without a code change).
+- **ST-COMPOSE-02 [DEFAULT]** Services do not run `privileged`, host network/pid/ipc namespaces, or added capabilities beyond the default set without a justification recorded beside the service (`zh-compose-ok` marker with the reason).
+- **ST-COMPOSE-03 [DEFAULT]** Every long-running service declares a `healthcheck`, so dependents and orchestrators can tell ready from merely started.
+- **ST-COMPOSE-04 [DEFAULT]** Every service declares a `restart` policy; the default (no restart) is a decision, not an accident.
+- **ST-COMPOSE-05 [DEFAULT]** Secrets reach services through env files or secret references, never plaintext values in the compose file (ST-SEC-01 applies to compose files as committed config).
 
 ## 15. Security
 

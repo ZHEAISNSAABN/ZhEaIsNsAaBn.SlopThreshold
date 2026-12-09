@@ -133,14 +133,17 @@ def _mixed_script_tokens(line):
     return hits
 
 
-def analyze_file(path, kind, languages=(), allowed=False):
+def analyze_file(path, kind, languages=(), allowed=False, only_lines=None):
     """Bucket counts and examples for one file.
 
     Returns {"errors": [...], "buckets": Counter, "language": Counter,
     "examples": {bucket: [(line, col, text)]}, "unreadable": str|None}.
-    """
+
+    only_lines (diff scope): findings on other lines are counted in
+    "skipped" (pre-existing debt, reported, never blocking)."""
     result = {"errors": [], "buckets": Counter(), "language": Counter(),
-              "language_warn": Counter(), "examples": {}, "unreadable": None}
+              "language_warn": Counter(), "examples": {}, "unreadable": None,
+              "skipped": 0}
     try:
         text = path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, OSError) as exc:
@@ -153,6 +156,14 @@ def analyze_file(path, kind, languages=(), allowed=False):
     ctx = {"result": result, "path": path, "kind": kind,
            "declared": declared, "allowed": allowed}
     for lineno, line in enumerate(text.split("\n"), 1):
+        if only_lines is not None and lineno not in only_lines:
+            scratch = {"errors": [], "buckets": Counter(),
+                       "language": Counter(), "language_warn": Counter(),
+                       "examples": {}, "unreadable": None}
+            _scan_line({**ctx, "result": scratch}, lineno, line)
+            result["skipped"] += (sum(scratch["buckets"].values())
+                                  + sum(scratch["language_warn"].values()))
+            continue
         _scan_line(ctx, lineno, line)
     return result
 
@@ -303,6 +314,10 @@ def summarize(per_file, checked, strict):
         errors += len(unreadable)
         lines.append(f"ERROR unreadable as UTF-8: {len(unreadable)} file(s): "
                      + ", ".join(unreadable[:MAX_EXAMPLES]))
+    skipped = sum(a.get("skipped", 0) for _, a in per_file)
+    if skipped:
+        lines.append(f"INFO diff scope: {skipped} pre-existing finding(s) "
+                     "on unchanged lines counted, not blocking")
     lines.append(f"checked {checked} file(s), {errors} error(s), {warnings} warning(s)")
     failed = errors > 0 or (strict and warnings > 0)
     return lines, failed
@@ -361,6 +376,24 @@ def _warn_lines(per_file, totals, language_scripts):
     return lines
 
 
+def _read_cli_json_file(raw_path):
+    """Read a JSON file named on the command line, safely.
+
+    The changed-lines map is written by zh to a temp file; accept
+    only an existing .json file inside the working tree or the
+    system temp directory, never an arbitrary path."""
+    import tempfile
+    path = pathlib.Path(raw_path).resolve()
+    allowed_roots = (pathlib.Path.cwd().resolve(),
+                     pathlib.Path(tempfile.gettempdir()).resolve())
+    if path.suffix != ".json" or not path.is_file() or \
+            not any(path.is_relative_to(root) for root in allowed_roots):
+        raise SystemExit(
+            f"refusing to read changed-lines file outside the "
+            f"working tree or temp directory: {raw_path}")
+    return path.read_text(encoding="utf-8")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="ST-FMT-13/14/15 character check")
     ap.add_argument("paths", nargs="*", default=["."])
@@ -370,7 +403,15 @@ def main(argv=None):
                     help="declared content language code, e.g. ar (repeatable)")
     ap.add_argument("--strict", action="store_true",
                     help="fail on WARN buckets too, not only ERROR buckets")
+    ap.add_argument("--changed-lines-file",
+                    help="JSON map of path -> changed line numbers; "
+                         "findings elsewhere count as pre-existing")
     args = ap.parse_args(argv)
+    changed = {}
+    if args.changed_lines_file:
+        import json as _json
+        raw = _json.loads(_read_cli_json_file(args.changed_lines_file))
+        changed = {path: set(lines) for path, lines in raw.items()}
     per_file = []
     checked = 0
     for f in iter_files(args.paths):
@@ -379,8 +420,10 @@ def main(argv=None):
             continue
         checked += 1
         kind = "code" if ext in CODE_EXTS else "content"
+        only = changed.get(str(f), set()) if args.changed_lines_file else None
         per_file.append((str(f), analyze_file(f, kind, args.language,
-                                              _is_allowed(f, args.allow))))
+                                              _is_allowed(f, args.allow),
+                                              only_lines=only)))
     lines, failed = summarize(per_file, checked, args.strict)
     for line in lines:
         print(line)
