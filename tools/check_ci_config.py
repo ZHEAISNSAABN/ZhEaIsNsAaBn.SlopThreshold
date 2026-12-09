@@ -436,14 +436,218 @@ def _concurrency_finding(path, lines, text):
             "same PR/branch are not cancelled")
 
 
+def classify_file(path, text):
+    """github | azure | compose | other - rules follow the kind.
+
+    Unknown systems get generic checks only; GitHub demands are
+    never applied to a file that is not a GitHub workflow."""
+    name = path.name.lower()
+    parts = {p.lower() for p in path.parts}
+    if ".github" in parts:
+        return "github"
+    if re.search(r"^services\s*:", text, re.MULTILINE) and \
+            not re.search(r"^on\s*:", text, re.MULTILINE):
+        return "compose"
+    if "gitlab" in name or (
+            re.search(r"^stages\s*:", text, re.MULTILINE)
+            and re.search(r"^\s*script\s*:", text, re.MULTILINE)):
+        return "other"
+    if name.startswith("azure-pipelines") or (
+            re.search(r"^(trigger|pool)\s*:", text, re.MULTILINE)
+            and not re.search(r"^on\s*:", text, re.MULTILINE)) or \
+            re.search(r"^\s*-\s*task\s*:", text, re.MULTILINE):
+        return "azure"
+    if re.search(r"^on\s*:", text, re.MULTILINE) or \
+            re.search(r"^\s*-?\s*uses\s*:", text, re.MULTILINE) or \
+            re.search(r"^\s*runs-on\s*:", text, re.MULTILINE) or \
+            re.search(r"^permissions\s*:", text, re.MULTILINE):
+        return "github"
+    return "other"
+
+
+def _azure_findings(path, lines, text):
+    """Azure Pipelines checks: no GitHub permissions-key demand."""
+    findings = []
+    pending_secret = None
+    for lineno, line in enumerate(lines, 1):
+        if re.search(r"persistCredentials\s*:\s*true", line, re.IGNORECASE):
+            findings.append((str(path), lineno,
+                             "ERROR ST-CI-08: checkout persists credentials "
+                             "(persistCredentials: true); the token would "
+                             "leak into artifacts"))
+        named = re.search(r"^\s*-?\s*name\s*:\s*(\S+)", line)
+        if named:
+            pending_secret = named.group(1) if re.search(
+                r"password|secret|token|api[_-]?key", named.group(1),
+                re.IGNORECASE) else None
+            continue
+        if pending_secret and not re.match(r"^\s*value\s*:", line):
+            pending_secret = None  # only the immediate value: line binds
+        value_line = re.search(r"^\s*value\s*:\s*(\S.*)$", line)
+        if value_line and pending_secret:
+            value = value_line.group(1).strip().strip("'\"")
+            if value and not value.startswith(("$(", "$[")) \
+                    and value.lower() not in ("true", "false"):
+                findings.append((str(path), lineno,
+                                 f"ERROR ST-SEC-15: inline secret value for "
+                                 f"{pending_secret} in pipeline YAML; use a "
+                                 "secret variable group or key vault "
+                                 "reference"))
+            pending_secret = None
+            continue
+        secret = re.search(
+            r"^\s*-?\s*([A-Za-z0-9_.-]*(?:password|secret|token|api[_-]?key)[A-Za-z0-9_.-]*)\s*:\s*(\S.*)$",
+            line, re.IGNORECASE)
+        if secret:
+            value = secret.group(2).strip().strip("'\"")
+            if value and not value.startswith(("$(", "$[")) \
+                    and value.lower() not in ("true", "false") \
+                    and "isSecret" not in line:
+                findings.append((str(path), lineno,
+                                 "ERROR ST-SEC-15: inline secret value in "
+                                 "pipeline YAML; use a secret variable "
+                                 "group or key vault reference"))
+    jobs = len(re.findall(r"^\s*-\s*job\s*:", text, re.MULTILINE))
+    timeouts = len(re.findall(r"timeoutInMinutes\s*:", text))
+    if jobs and timeouts < jobs:
+        findings.append((str(path), 1,
+                         f"WARN ST-CI-05: {timeouts} timeoutInMinutes "
+                         f"for {jobs} job(s) (Azure form of the job "
+                         "timeout rule)"))
+    elif not jobs and not timeouts:
+        findings.append((str(path), 1,
+                         "WARN ST-CI-05: no timeoutInMinutes declared "
+                         "(Azure form of the job timeout rule)"))
+    return findings
+
+
+def _compose_findings(path, lines, text):
+    """ST-COMPOSE-01..05 deterministic checks (DEFAULT rules warn;
+    plaintext secrets also violate REQUIRED ST-SEC-01)."""
+    findings = []
+    services = _compose_services(lines)
+    if not services:
+        return [(str(path), 1,
+                 "ERROR compose: file declares services: but no "
+                 "service could be parsed; refusing to pass unread "
+                 "content")]
+    for name, (start, block) in services.items():
+        block_text = "\n".join(block)
+        justified = any(re.search(r"#.*zh-compose-ok\s+\S", ln)
+                        for ln in block)
+        image = re.search(r"^\s*image\s*:\s*(\S+)", block_text, re.MULTILINE)
+        if image:
+            ref = image.group(1).strip("'\"")
+            if ref.endswith(":latest") or (":" not in ref.rsplit("/", 1)[-1]
+                                           and "@sha256:" not in ref):
+                image_line = start + 1 + next(
+                    i for i, ln in enumerate(block)
+                    if re.match(r"\s*image\s*:", ln))
+                findings.append((str(path), image_line,
+                                 f"WARN ST-COMPOSE-01: service {name} image "
+                                 f"{ref} is not pinned to a version"))
+        risky = _compose_risky_keys(block_text)
+        if risky and not justified:
+            findings.append((str(path), start,
+                             f"WARN ST-COMPOSE-02: service {name} uses "
+                             f"{', '.join(risky)} without a zh-compose-ok "
+                             "justification comment"))
+        code_text = "\n".join(ln for ln in block
+                              if not ln.lstrip().startswith("#"))
+        one_shot = re.search(r"restart\s*:\s*\"?no\"?", code_text)
+        has_healthcheck = "healthcheck:" in code_text and \
+            not re.search(r"disable\s*:\s*true", code_text)
+        if not has_healthcheck and not one_shot:
+            findings.append((str(path), start,
+                             f"WARN ST-COMPOSE-03: service {name} has no "
+                             "healthcheck"))
+        if "restart:" not in code_text:
+            findings.append((str(path), start,
+                             f"WARN ST-COMPOSE-04: service {name} has no "
+                             "restart policy"))
+        for offset, line in enumerate(block):
+            if line.lstrip().startswith("#"):
+                continue
+            secret = re.search(
+                r"([A-Za-z0-9_]*(?:PASSWORD|SECRET|TOKEN|API[_-]?KEY)[A-Za-z0-9_]*)\s*[:=]\s*(\S+)",
+                line, re.IGNORECASE)
+            if secret and not secret.group(1).upper().endswith("_FILE") \
+                    and not secret.group(2).startswith(("${", "$")):
+                findings.append((str(path), start + 1 + offset,
+                                 f"ERROR ST-COMPOSE-05: service {name} sets "
+                                 f"{secret.group(1)} to a plaintext value; "
+                                 "use an env file or secret reference "
+                                 "(ST-SEC-01)"))
+    return findings
+
+
+def _compose_risky_keys(block_text):
+    risky = []
+    if re.search(r"privileged\s*:\s*\"?true\"?", block_text):
+        risky.append("privileged")
+    for key in ("network_mode", "pid", "ipc"):
+        if re.search(key + r"\s*:\s*\"?host\"?", block_text):
+            risky.append(f"{key}: host")
+    cap = re.search(r"cap_add\s*:\s*(\[[^\]]*\])?", block_text)
+    if cap and (cap.group(1) is None or cap.group(1).strip("[] ")):
+        risky.append("cap_add")
+    if re.search(r"security_opt\s*:.*(seccomp=unconfined|"
+                 r"apparmor=unconfined|label:disable)", block_text):
+        risky.append("security_opt (weakening)")
+    return risky
+
+
+def _compose_services(lines):
+    """{service: (start_line, [lines])} from the services: block.
+
+    Service indent is learned from the first service header, so
+    2-space, 4-space and commented headers all parse."""
+    services = {}
+    in_services = False
+    current = None
+    service_indent = None
+    for lineno, line in enumerate(lines, 1):
+        if re.match(r"^services\s*:", line):
+            in_services = True
+            continue
+        if not in_services:
+            continue
+        if line and not line[0].isspace():
+            break
+        match = re.match(r"^(\s+)([A-Za-z0-9_.-]+)\s*:\s*(.*)$", line)
+        if match and (service_indent is None
+                      or len(match.group(1)) == service_indent):
+            service_indent = len(match.group(1))
+            current = match.group(2)
+            rest = match.group(3).strip()
+            # Anchored/flow headers keep their inline content checkable.
+            services[current] = (lineno, [line] if rest.startswith("{")
+                                 else [])
+            continue
+        if current:
+            services[current][1].append(line)
+    return services
+
+
 def check_file(path):
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
         return [(str(path), 0, f"unreadable: {exc}")]
     text = "\n".join(lines)
+    kind = classify_file(path, text)
     findings = []
     findings.extend(_duplicate_key_findings(path, lines))
+    if kind == "compose":
+        findings.extend(_compose_findings(path, lines, text))
+        return findings
+    if kind == "azure":
+        findings.extend(_azure_findings(path, lines, text))
+        findings.extend(_line_findings(path, lines))
+        return findings
+    if kind == "other":
+        findings.extend(_line_findings(path, lines))
+        return findings
     findings.extend(_workflow_only_findings(path, text))
     findings.extend(_line_findings(path, lines))
     findings.extend(_checkout_findings(path, lines))
@@ -461,10 +665,15 @@ def _candidates_for_root(p):
     """Workflow and action files under one root path, in scan order."""
     if p.is_file():
         return [p]
+    extra = []
+    for pattern in ("azure-pipelines*.y*ml", "docker-compose*.y*ml",
+                    "compose*.y*ml"):
+        extra += [f for f in sorted(p.rglob(pattern)) if not _skipped(f)]
     wf = p / GITHUB_DIR / "workflows"
     if not wf.is_dir():
-        return [f for f in sorted(p.rglob("*.y*ml")) if not _skipped(f)]
-    candidates = [f for f in sorted(wf.rglob("*.y*ml")) if not _skipped(f)]
+        return extra + [f for f in sorted(p.rglob("*.y*ml"))
+                        if not _skipped(f) and f not in extra]
+    candidates = extra + [f for f in sorted(wf.rglob("*.y*ml")) if not _skipped(f)]
     # Shipped pack workflow templates are held to the same rules as the
     # repo's own workflows (ST-CI-08 included): scan packs/*/.github too.
     candidates += [f for f in sorted(p.glob("packs/*/.github/workflows/*.y*ml")) if not _skipped(f)]
