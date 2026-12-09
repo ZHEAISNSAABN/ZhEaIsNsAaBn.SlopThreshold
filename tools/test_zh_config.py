@@ -447,7 +447,7 @@ class DoctorRobustnessTests(unittest.TestCase):
         root = self._repo()
         (root / "docs").mkdir()
         (root / "docs" / "STYLE_GUIDE.md").write_text(
-            "# <Project> — Style Guide\n\n- **Purpose:** <one or two sentences>\n",
+            "# <Project> \u2014 Style Guide\n\n- **Purpose:** <one or two sentences>\n",
             encoding="utf-8")
         row = zh._doctor_guide_row()
         self.assertEqual(row["status"], "skip")
@@ -457,7 +457,7 @@ class DoctorRobustnessTests(unittest.TestCase):
         root = self._repo()
         (root / "docs").mkdir()
         (root / "docs" / "STYLE_GUIDE.md").write_text(
-            "# GeneralClaims — Style Guide\n\n- **Purpose:** Tracking.\n",
+            "# GeneralClaims \u2014 Style Guide\n\n- **Purpose:** Tracking.\n",
             encoding="utf-8")
         self.assertEqual(zh._doctor_guide_row()["status"], "pass")
 
