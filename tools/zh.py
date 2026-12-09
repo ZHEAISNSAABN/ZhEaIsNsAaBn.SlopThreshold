@@ -52,6 +52,7 @@ BYPASS_TAG_VALIDATOR_SCRIPT = "bypass-tag-validator/validate_guide_tags.py"
 CHECK_PACKAGE_HEALTH_PY = "check_package_health.py"
 HEALTH_GATE_CHECKER_SCRIPT = "health-gate-checker/check_package_health.py"
 DIRECTORY_PACKAGES_PROPS = "Directory.Packages.props"
+NUGET_CONFIG_NAME = "nuget.config"
 DIRECTORY_BUILD_PROPS = "Directory.Build.props"
 PACKAGE_JSON = "package.json"
 CHECK_CHARACTERS_PY = "check_characters.py"
@@ -166,7 +167,7 @@ def _zh_config_shape_error(config):
                 isinstance(value, list)
                 and all(isinstance(item, str) for item in value)):
             return f"zh.json {key} must be a list of strings"
-    for key in ("neutral_guide",):
+    for key in ("neutral_guide", "house_packages"):
         value = config.get(key)
         if value is not None and not isinstance(value, bool):
             return f"zh.json {key} must be true or false"
@@ -1453,6 +1454,32 @@ def _insert_before_project_close(text, block):
     return text[:idx] + block + text[idx:]
 
 
+_ADOPT_CONTEXT = {"referenced": set(), "pack_refs": set(),
+                  "house_mode": False, "neutral": False, "set": False}
+HOUSE_PACKAGE_PREFIX = "zheaisnsaabn."
+BRAND_FEED_MARKER = "nuget.pkg.github.com/zheaisnsaabn"
+
+
+def _pin_allowed(name):
+    """(allowed, reason) for one pack pin under GC gate sections 5/7."""
+    lowered = name.lower()
+    if not _ADOPT_CONTEXT["set"]:
+        return True, "adopt context unset; pin added (legacy merge path)"
+    if lowered.startswith(HOUSE_PACKAGE_PREFIX):
+        if _ADOPT_CONTEXT["house_mode"]:
+            return True, "house package (house mode)"
+        if lowered in _ADOPT_CONTEXT["referenced"]:
+            # The repo already references it; dropping the pin would
+            # break restore (and CPM migration strips inline versions).
+            return True, "house package already referenced by the repo; pin kept so the reference keeps working"
+        return False, "house package skipped (not house mode)"
+    if lowered in _ADOPT_CONTEXT["referenced"]:
+        return True, "already referenced by the repo"
+    if lowered in _ADOPT_CONTEXT["pack_refs"]:
+        return True, "referenced by the pack build props being adopted"
+    return False, "not referenced by the repo or the pack build props"
+
+
 def _merge_packages_props(existing, incoming):
     text = existing.decode("utf-8", "replace")
     have = {m.group(1).lower(): m.group(2)
@@ -1461,7 +1488,12 @@ def _merge_packages_props(existing, incoming):
     for m in _PACKAGE_VERSION_RE.finditer(incoming.decode("utf-8", "replace")):
         name, version = m.group(1), m.group(2)
         if name.lower() not in have:
-            additions.append(f'    <PackageVersion Include="{name}" Version="{version}" />')
+            allowed, reason = _pin_allowed(name)
+            if allowed:
+                additions.append(f'    <PackageVersion Include="{name}" Version="{version}" />')
+                notes.append(f"pin {name} {version}: {reason}")
+            else:
+                notes.append(f"pin {name} {version}: {reason}")
         elif have[name.lower()] != version:
             notes.append(f"{name}: kept existing {have[name.lower()]}, pack has {version}")
     if "ManagePackageVersionsCentrally" not in text:
@@ -1476,6 +1508,73 @@ def _merge_packages_props(existing, incoming):
         text = _insert_before_project_close(text, block)
         notes.append(f"added {len(additions)} PackageVersion pin(s)")
     return text.encode(), notes
+
+
+def _nuget_sources(text):
+    """[(key, value)] from packageSources <add> elements, any
+    attribute order or quoting (XML-parsed, regex fallback)."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(text.encode())
+        sources = []
+        for elem in root.iter():
+            if elem.tag.rsplit("}", 1)[-1] == "add" and \
+                    elem.get("key") and elem.get("value"):
+                sources.append((elem.get("key"), elem.get("value")))
+        return sources
+    except ET.ParseError:
+        sources = []
+        for tag in re.finditer(r"<add\b[^>]*>", text):
+            attrs = _tag_attrs(tag.group(0))
+            if attrs.get("key") and attrs.get("value"):
+                sources.append((attrs["key"], attrs["value"]))
+        return sources
+
+
+def _merge_nuget_config(existing, incoming):
+    """Merge package sources; existing sources preserved verbatim.
+
+    Brand feed sources are added only in house mode (GC gate
+    section 7); every addition is listed with its reason."""
+    text = existing.decode("utf-8", "replace")
+    have = {value for _key, value in _nuget_sources(text)}
+    have_keys = {key.lower() for key, _value in _nuget_sources(text)}
+    notes, additions = [], []
+    for key, value in _nuget_sources(incoming.decode("utf-8", "replace")):
+        if value in have:
+            continue
+        if key.lower() in have_keys:
+            notes.append(f"source {key}: key already exists with a "
+                         "different value; existing kept (duplicate "
+                         "keys break NuGet restore)")
+            continue
+        if BRAND_FEED_MARKER in value.lower() \
+                and not _ADOPT_CONTEXT["house_mode"]:
+            notes.append(f"source {key}: brand feed skipped (not house mode)")
+            continue
+        additions.append(f'    <add key="{key}" value="{value}" />')
+        notes.append(f"source {key}: added ({value})")
+    if not additions:
+        return existing, notes
+    marker = "</packageSources>"
+    idx = text.find(marker)
+    if idx == -1:
+        return None, notes + ["no <packageSources> section to merge into"]
+    merged = text[:idx] + "\n".join(additions) + "\n  " + text[idx:]
+    return merged.encode(), notes
+
+
+def _filter_brand_sources(data):
+    """Strip brand feed <add> elements from a fresh nuget.config."""
+    if _ADOPT_CONTEXT["house_mode"]:
+        return data
+    text = data.decode("utf-8", "replace")
+    text = re.sub(r"\s*<add\b[^>]*" + re.escape(BRAND_FEED_MARKER)
+                  + r"[^>]*/>", "", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"\s*<add\b[^>]*" + re.escape(BRAND_FEED_MARKER)
+                  + r"[^>]*>.*?</add>", "", text,
+                  flags=re.IGNORECASE | re.DOTALL)
+    return text.encode()
 
 
 def _merge_build_props(existing, incoming):
@@ -1584,6 +1683,8 @@ def _merger_for(dst_rel):
         return _merge_requirements
     if name == DIRECTORY_PACKAGES_PROPS:
         return _merge_packages_props
+    if name.lower() == NUGET_CONFIG_NAME:
+        return _merge_nuget_config
     if name in (DIRECTORY_BUILD_PROPS, "Directory.Build.targets"):
         return _merge_build_props
     if name == EDITORCONFIG_NAME:
@@ -1919,6 +2020,7 @@ def _apply_migration(target, props_path, existing, migrated, touched):
         incoming = ("<Project>\n  <ItemGroup>\n" + "".join(
             f'    <PackageVersion Include="{name}" Version="{version}" />\n'
             for name, version in migrated) + "  </ItemGroup>\n</Project>\n").encode()
+        _ADOPT_CONTEXT["referenced"] |= {n.lower() for n in migrated_ids}
         merged, _notes = _merge_packages_props(existing, incoming)
         for rel in touched:
             _backup(target, rel)
@@ -1970,7 +2072,10 @@ def _apply_entry(entry, action, merged, target, force):
     if action == "new" or force:
         if dst.is_file():
             _backup(target, entry["dst"])
-        _write_file(dst, _entry_bytes(entry), executable=executable)
+        data = _entry_bytes(entry)
+        if pathlib.Path(entry["dst"]).name.lower() == NUGET_CONFIG_NAME:
+            data = _filter_brand_sources(data)
+        _write_file(dst, data, executable=executable)
     elif action == "merge":
         _backup(target, entry["dst"])
         _write_file(dst, merged, executable=executable)
@@ -2010,6 +2115,59 @@ def _adopt_cpm_step(target, args):
     return _cpm_brief_lines(versions, [], {})
 
 
+def _referenced_packages(target):
+    """Package ids the repo references, versioned or versionless."""
+    versions, _files = _inline_package_versions(target)
+    referenced = {pid.lower() for pid in versions}
+    # Versionless CPM references count too: their pin may not exist yet.
+    for csproj in target.rglob(CSPROJ_GLOB):
+        if any(part in _DISCOVERY_SKIP_DIRS for part in csproj.parts):
+            continue
+        with contextlib.suppress(OSError):
+            text = csproj.read_text(encoding="utf-8", errors="ignore")
+            for start, end in _ref_tag_spans(text):
+                attrs = _tag_attrs(text[start:end])
+                if attrs.get("Include"):
+                    referenced.add(attrs["Include"].lower())
+    props = target / DIRECTORY_PACKAGES_PROPS
+    if props.is_file():
+        try:
+            referenced |= {pid.lower() for pid in _props_pins(
+                props.read_text(encoding="utf-8", errors="ignore"))}
+        except ValueError:
+            print("note: Directory.Packages.props could not be parsed; "
+                  "the referenced-package set may be incomplete")
+    return referenced
+
+
+def _pack_referenced_packages(entries):
+    pack_refs = set()
+    for entry in entries:
+        if pathlib.Path(entry["dst"]).name in ("Directory.Build.props",
+                                               "Directory.Build.targets"):
+            text = _entry_bytes(entry).decode("utf-8", "replace")
+            pack_refs |= {m.group(1).lower()
+                          for m in _PACKAGE_REFERENCE_RE.finditer(text)}
+    return pack_refs
+
+
+def _set_adopt_context(target, entries, args):
+    """House-mode + referenced-package context for pin/feed filtering."""
+    referenced = _referenced_packages(target)
+    pack_refs = _pack_referenced_packages(entries)
+    neutral = ZH_CONFIG.get("neutral_guide") is True
+    house = (any(pid.startswith(HOUSE_PACKAGE_PREFIX) for pid in referenced)
+             or getattr(args, "with_house_packages", False)
+             or ZH_CONFIG.get("house_packages") is True)
+    _ADOPT_CONTEXT.update({
+        "referenced": referenced, "pack_refs": pack_refs,
+        "house_mode": bool(house and not neutral), "neutral": neutral,
+        "set": True})
+    if house and neutral:
+        print("note: house packages requested but neutral_guide is on; "
+              "house pins and the house feed stay out (neutral wins)")
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -2020,6 +2178,7 @@ def adopt(args):
     pip_mode = getattr(args, "pip", False)
     force = getattr(args, "force", False)
     entries, notes = _collect_plan(source, kind, pip_mode)
+    _set_adopt_context(target, entries, args)
     dirty = set() if force else _dirty_paths()
     plan = []
     for entry in entries:
@@ -3312,6 +3471,7 @@ def _build_parser():
     ap.add_argument("--pip", action="store_true", help="adopt: pin slopthreshold in requirements-tools.txt instead of copying tools/")
     ap.add_argument("--plan", action="store_true", help="adopt: print the plan (new/merge/conflict) and write nothing")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written)")
+    ap.add_argument("--with-house-packages", action="store_true", help="adopt: include ZhEaIsNsAaBn.* pins and the house feed (house mode)")
     ap.add_argument("--migrate-cpm", action="store_true", help="adopt: move inline PackageReference versions into Directory.Packages.props")
     ap.add_argument("--base", help="base ref to diff against - review-pack: branch, tag or commit SHA (default HEAD; use the target branch for PR review); health: base for changed-pin grading (default merge-base origin/Dev, else HEAD)")
     ap.add_argument("--out", help="review-pack: pack output path (default .slopthreshold/review-pack.md)")

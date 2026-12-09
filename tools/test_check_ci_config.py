@@ -33,6 +33,47 @@ class TestCiConfig(unittest.TestCase):
             p.write_text(content, encoding="utf-8")
         return root
 
+    def _named_file(self, name, content):
+        d = tempfile.mkdtemp()
+        p = pathlib.Path(d) / name
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_azure_no_permissions_demand_but_persist_credentials_fails(self):
+        p = self._named_file("azure-pipelines.yml",
+                             "trigger:\n  - main\npool:\n  vmImage: ubuntu-latest\n"
+                             "steps:\n  - checkout: self\n    persistCredentials: true\n")
+        findings = check_file(p)
+        text = " ".join(m for _p, _l, m in findings)
+        self.assertIn("ST-CI-08", text)
+        self.assertNotIn("ST-CI-02", text)
+
+    def test_azure_inline_secret_fails(self):
+        p = self._named_file("azure-pipelines.yml",
+                             "trigger:\n  - main\nvariables:\n  - name: apiToken\n    value: abc123literal\n")
+        findings = check_file(p)
+        self.assertTrue(any("ST-SEC-15" in m for _p, _l, m in findings))
+
+    def test_compose_rules(self):
+        p = self._named_file("docker-compose.yml",
+                             "services:\n  api:\n    image: myapi:latest\n"
+                             "    privileged: true\n    environment:\n"
+                             "      - DB_PASSWORD=hunter2\n")
+        findings = check_file(p)
+        text = " ".join(m for _p, _l, m in findings)
+        for rule in ("ST-COMPOSE-01", "ST-COMPOSE-02", "ST-COMPOSE-03",
+                     "ST-COMPOSE-04", "ST-COMPOSE-05"):
+            self.assertIn(rule, text)
+
+    def test_compose_clean_passes(self):
+        p = self._named_file("docker-compose.yml",
+                             "services:\n  api:\n    image: myapi:1.2.3\n"
+                             "    restart: unless-stopped\n"
+                             "    healthcheck:\n      test: [\"CMD\", \"true\"]\n"
+                             "    environment:\n      - DB_PASSWORD=${DB_PASSWORD}\n")
+        findings = check_file(p)
+        self.assertEqual(findings, [])
+
     def test_vars_pass(self):
         p = self._file(
             "permissions: {}\nenv:\n"
@@ -163,7 +204,7 @@ class TestCiConfig(unittest.TestCase):
         self.assertEqual(main([str(root)]), 0)
 
     def test_missing_permissions_fails(self):
-        p = self._file("name: CI\n")
+        p = self._file("name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n")
         self.assertTrue(any("ST-CI-02" in m for _, _, m in check_file(p)))
 
     def test_curl_pipe_bash_fails(self):
