@@ -507,10 +507,10 @@ def _azure_secret_findings(path, lines):
         if finding:
             findings.append(finding)
             continue
-        secret = re.match(r"-?\s*([\w.-]+)\s*:\s*(.+)$", stripped)
-        if secret and SECRET_NAME_RE.search(secret.group(1)) \
+        secret = _yaml_pair(stripped)
+        if secret and SECRET_NAME_RE.search(secret[0]) \
                 and "isSecret" not in line \
-                and _inline_secret_value(secret.group(2)):
+                and _inline_secret_value(secret[1]):
             findings.append((str(path), lineno,
                              "ERROR ST-SEC-15: inline secret value in "
                              "pipeline YAML; use a secret variable "
@@ -518,15 +518,30 @@ def _azure_secret_findings(path, lines):
     return findings
 
 
+def _yaml_pair(stripped):
+    """(key, value) from a 'key: value' line, or None.
+
+    Plain string parsing: the regex form backtracks on long
+    lines (S8786), and YAML keys here are simple tokens."""
+    text = stripped[2:].lstrip() if stripped.startswith("- ") else stripped
+    key, sep, value = text.partition(":")
+    key = key.strip()
+    if not sep or not key or not value.strip():
+        return None
+    if not all(c.isalnum() or c in "_.-" for c in key):
+        return None
+    return key, value.strip()
+
+
 def _azure_value_finding(path, lineno, stripped, pending_secret):
     """Bind a name:/value: pair; only the immediate value: line binds."""
     if not pending_secret:
         return None, None
-    value_line = re.match(r"value\s*:\s*(.+)$", stripped)
-    if not value_line:
+    pair = _yaml_pair(stripped)
+    if not pair or pair[0] != "value":
         return None, None
     finding = None
-    if _inline_secret_value(value_line.group(1)):
+    if _inline_secret_value(pair[1]):
         finding = (str(path), lineno,
                    f"ERROR ST-SEC-15: inline secret value for "
                    f"{pending_secret} in pipeline YAML; use a "
@@ -567,15 +582,28 @@ def _compose_image_finding(path, name, start, block):
     return None
 
 
+def _env_pair(line):
+    """(key, value) from a 'KEY: value' or 'KEY=value' line."""
+    for sep in (":", "="):
+        head, found, rest = line.partition(sep)
+        if not found:
+            continue
+        tokens = head.split()
+        values = rest.split()
+        if tokens and values:
+            return tokens[-1], values[0]
+    return None
+
+
 def _compose_secret_findings(path, name, start, block):
     findings = []
     for offset, line in enumerate(block):
         if line.lstrip().startswith("#"):
             continue
-        pair = re.search(r"([^\s:=]+)\s*[:=]\s*(\S+)", line)
+        pair = _env_pair(line)
         if not pair:
             continue
-        key, value = pair.group(1), pair.group(2)
+        key, value = pair
         if SECRET_NAME_RE.search(key) \
                 and not key.upper().endswith("_FILE") \
                 and not value.startswith(("${", "$")):
@@ -670,12 +698,9 @@ def _compose_services(lines):
             continue
         if line and not line[0].isspace():
             break
-        match = re.match(r"^(\s+)([A-Za-z0-9_.-]+)\s*:\s*(.*)$", line)
-        if match and (service_indent is None
-                      or len(match.group(1)) == service_indent):
-            service_indent = len(match.group(1))
-            current = match.group(2)
-            rest = match.group(3).strip()
+        header = _service_header(line, service_indent)
+        if header:
+            service_indent, current, rest = header
             # Anchored/flow headers keep their inline content checkable.
             services[current] = (lineno, [line] if rest.startswith("{")
                                  else [])
@@ -683,6 +708,23 @@ def _compose_services(lines):
         if current:
             services[current][1].append(line)
     return services
+
+
+def _service_header(line, service_indent):
+    """(indent, name, rest) for a service header line, or None."""
+    stripped = line.lstrip()
+    indent = len(line) - len(stripped)
+    if not indent:
+        return None
+    name, sep, rest = stripped.partition(":")
+    name = name.strip()
+    if not sep or not name:
+        return None
+    if not all(c.isalnum() or c in "_.-" for c in name):
+        return None
+    if service_indent is not None and indent != service_indent:
+        return None
+    return indent, name, rest.strip()
 
 
 def check_file(path):
