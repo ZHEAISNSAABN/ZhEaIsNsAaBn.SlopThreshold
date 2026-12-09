@@ -31,6 +31,8 @@ import os
 import pathlib
 import re
 import sys
+import urllib.error
+import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from safe_paths import read_text_under, resolve_under, write_text_under  # noqa: E402
@@ -98,17 +100,52 @@ def fetch_github(owner, repo):
     return data
 
 
+class PackageNotFound(Exception):
+    """The package has no registration on nuget.org (HTTP 404)."""
+
+
+class LookupFailed(Exception):
+    """A registry lookup failed; the verdict is unknown, never FAIL."""
+
+
 def fetch_nuget(package_id):
     url = f"https://api.nuget.org/v3/registration5-gz-semver2/{package_id.lower()}/index.json"
-    index, _ = http_json(url)
+    try:
+        index, _ = http_json(url)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise PackageNotFound(package_id) from exc
+        raise LookupFailed(f"nuget.org HTTP {exc.code}") from exc
+    except (OSError, json.JSONDecodeError) as exc:
+        raise LookupFailed(f"nuget.org lookup failed: {exc}") from exc
+    # Only the index 404 means "package not found"; a failed page or
+    # a malformed payload is a lookup failure (unknown), never SKIP.
+    try:
+        if not isinstance(index, dict):
+            raise LookupFailed("nuget.org index is not an object")
+        entries = []
+        for page in index.get("items", []):
+            entries.extend(_nuget_page_entries(page))
+        return entries
+    except LookupFailed:
+        raise
+    except (OSError, KeyError, TypeError,
+            AttributeError, json.JSONDecodeError) as exc:
+        raise LookupFailed(f"nuget.org lookup failed: {exc}") from exc
+
+
+def _nuget_page_entries(page):
+    """Catalog entries from one registration page (inline or paged)."""
+    items = page.get("items")
+    if items is None:
+        page_data, _ = http_json(page["@id"])
+        items = page_data.get("items", [])
     entries = []
-    for page in index.get("items", []):
-        items = page.get("items")
-        if items is None:
-            page_data, _ = http_json(page["@id"])
-            items = page_data.get("items", [])
-        for item in items:
-            entries.append(item["catalogEntry"])
+    for item in items:
+        entry = item["catalogEntry"]
+        if not isinstance(entry, dict) or "version" not in entry:
+            raise LookupFailed("catalog entry without a version")
+        entries.append(entry)
     return entries
 
 
@@ -540,9 +577,94 @@ def fetch_nuspec_facts(package_id, version):
     return facts
 
 
+_NUGET_ORG_HOSTS = {"api.nuget.org", "www.nuget.org", "nuget.org"}
+
+
+def _nuget_config_sources(path):
+    """Enabled packageSource values from one nuget.config (XML).
+
+    Honors <clear/> (drops inherited sources) and
+    disabledPackageSources entries with value="true"."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(path.read_bytes())
+    except (OSError, ET.ParseError):
+        return None  # unreadable config: unknown, not "no sources"
+    disabled = set()
+    sources = []
+    cleared = False
+    for section in root.iter():
+        tag = section.tag.rsplit("}", 1)[-1]
+        if tag == "disabledPackageSources":
+            disabled = {child.get("key") for child in section
+                        if (child.get("value") or "").lower() == "true"}
+        elif tag == "packageSources":
+            for child in section:
+                child_tag = child.tag.rsplit("}", 1)[-1]
+                if child_tag == "clear":
+                    cleared = True
+                    sources = []
+                elif child_tag == "add":
+                    sources.append((child.get("key"), child.get("value")))
+    values = [value for key, value in sources
+              if value and key not in disabled]
+    return values, cleared
+
+
+def _is_private_source(value):
+    """A source is private unless its host is nuget.org."""
+    host = urllib.parse.urlparse(value).hostname
+    if host:
+        return host.lower() not in _NUGET_ORG_HOSTS
+    return True  # local folder / UNC path source
+
+
+def _has_private_nuget_source():
+    """True when any nuget.config from cwd up to the root declares
+    an enabled non-nuget.org package source (NuGet merges configs
+    up the hierarchy; a <clear/> stops the inheritance)."""
+    here = pathlib.Path.cwd()
+    for directory in (here, *here.parents):
+        for name in ("nuget.config", "NuGet.Config"):
+            candidate = directory / name
+            if not candidate.is_file():
+                continue
+            parsed = _nuget_config_sources(candidate)
+            if parsed is None:
+                continue
+            sources, cleared = parsed
+            if any(_is_private_source(value) for value in sources):
+                return True
+            if cleared:
+                return False
+    return False
+
+
 def check_nuget_package(package_id, version, today, exemptions):
-    entries = fetch_nuget(package_id)
-    latest = [e for e in entries if is_stable(e["version"])][-1]
+    try:
+        entries = fetch_nuget(package_id)
+    except PackageNotFound:
+        if _has_private_nuget_source():
+            return (package_id, version, "SKIP",
+                    ["not on nuget.org; repo declares private sources - "
+                     "private/unlisted pin, not checked"], {})
+        return (package_id, version, "WARN",
+                ["not found on nuget.org and the repo declares no "
+                 "private source - typo, deleted package, or "
+                 "undeclared private feed"], {})
+    except LookupFailed as exc:
+        return (package_id, version, "WARN",
+                [f"registry lookup failed ({exc}) - verdict unknown, "
+                 "not graded"], {})
+    if not entries:
+        return (package_id, version, "WARN",
+                ["registration returned no versions - verdict "
+                 "unknown, not graded"], {})
+    stable = [e for e in entries if is_stable(e["version"])]
+    if not stable:
+        return (package_id, version, "FAIL",
+                ["prerelease-only (ST-DEP-02)"], {})
+    latest = stable[-1]
     nuspec = fetch_nuspec_facts(package_id, latest["version"])
     if nuspec.get("licence") and not latest.get("licenseExpression"):
         latest["licenseExpression"] = "" if nuspec["licence"] == "file" else nuspec["licence"]
@@ -612,7 +734,20 @@ def _npm_vulns(name, pinned):
 
 
 def _check_npm_dependency(name, spec, today, exemptions):
-    registry, _ = http_json(f"https://registry.npmjs.org/{name.replace('/', '%2F')}")
+    try:
+        registry, _ = http_json(f"https://registry.npmjs.org/{name.replace('/', '%2F')}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return (name, _npm_pinned_version(spec), "WARN",
+                    ["not found on npm - typo, deleted package, or "
+                     "undeclared private registry"], {})
+        return (name, _npm_pinned_version(spec), "WARN",
+                [f"registry lookup failed (HTTP {exc.code}) - verdict "
+                 "unknown, not graded"], {})
+    except (OSError, json.JSONDecodeError) as exc:
+        return (name, _npm_pinned_version(spec), "WARN",
+                [f"registry lookup failed ({exc}) - verdict unknown, "
+                 "not graded"], {})
     repo = parse_github_repo((registry.get("repository") or {}).get("url", ""))
     github = fetch_github(*repo) if repo else None
     pinned = _npm_pinned_version(spec)

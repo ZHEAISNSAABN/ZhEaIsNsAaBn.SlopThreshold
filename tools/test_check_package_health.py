@@ -144,6 +144,216 @@ class CsprojScanTests(unittest.TestCase):
         self.assertEqual({"Serilog": {"4.0.0", "4.1.0"}}, pins)
 
 
+class Health404Tests(unittest.TestCase):
+    """GC gate 2026-12-08: a nuget.org 404 classifies, never crashes."""
+
+    def _check(self, exc, nuget_config=None):
+        import check_package_health as health
+        import os
+        import pathlib
+        import tempfile
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                if nuget_config:
+                    pathlib.Path("nuget.config").write_text(
+                        nuget_config, encoding="utf-8")
+                with mock.patch.object(health, "fetch_nuget",
+                                       side_effect=exc):
+                    return health.check_nuget_package(
+                        "ACIG.Infrastructure.Core", "1.0.0",
+                        datetime.date(2026, 12, 9), {})
+            finally:
+                os.chdir(old)
+
+    def test_404_with_private_source_skips(self):
+        import check_package_health as health
+        config = ('<configuration><packageSources>'
+                  '<add key="acig" value="https://pkgs.dev.azure.com/acig/feed" />'
+                  '</packageSources></configuration>')
+        _pid, _ver, verdict, reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("SKIP", verdict)
+        self.assertIn("private/unlisted", reasons[0])
+
+    def test_404_without_private_source_warns(self):
+        import check_package_health as health
+        _pid, _ver, verdict, reasons, _facts = self._check(
+            health.PackageNotFound("x"))
+        self.assertEqual("WARN", verdict)
+        self.assertIn("not found on nuget.org", reasons[0])
+
+    def test_repository_path_and_v2_source_are_not_private(self):
+        import check_package_health as health
+        config = ('<configuration><config>'
+                  '<add key="repositoryPath" value="..\\packages" />'
+                  '</config><packageSources>'
+                  '<add key="nuget.org" value="https://www.nuget.org/api/v2/" />'
+                  '</packageSources></configuration>')
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("WARN", verdict)
+
+    def test_disabled_private_source_does_not_count(self):
+        import check_package_health as health
+        config = ('<configuration><packageSources>'
+                  '<add key="acig" value="https://pkgs.dev.azure.com/acig/feed" />'
+                  '</packageSources><disabledPackageSources>'
+                  '<add key="acig" value="true" />'
+                  '</disabledPackageSources></configuration>')
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("WARN", verdict)
+
+    def test_prerelease_only_warns_not_crashes(self):
+        import check_package_health as health
+        entries = [{"version": "1.0.0-beta.1"}]
+        with mock.patch.object(health, "fetch_nuget", return_value=entries):
+            _pid, _ver, verdict, reasons, _facts = health.check_nuget_package(
+                "Beta.Only", "1.0.0-beta.1", datetime.date(2026, 12, 9), {})
+        self.assertEqual("FAIL", verdict)
+        self.assertIn("prerelease-only", reasons[0])
+
+    def test_empty_entries_warns_unknown(self):
+        import check_package_health as health
+        with mock.patch.object(health, "fetch_nuget", return_value=[]):
+            _pid, _ver, verdict, reasons, _facts = health.check_nuget_package(
+                "Empty.Package", "1.0.0", datetime.date(2026, 12, 9), {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("no versions", reasons[0])
+
+    def test_paged_404_is_lookup_failed_not_not_found(self):
+        import check_package_health as health
+        import urllib.error
+        index = {"items": [{"@id": "https://api.nuget.org/page2"}]}
+        err = urllib.error.HTTPError("u", 404, "nf", {}, None)
+        with (mock.patch.object(health, "http_json",
+                                side_effect=[(index, {}), err]),
+              self.assertRaises(health.LookupFailed)):
+            health.fetch_nuget("Paged.Package")
+
+    def test_uppercase_nuget_org_host_is_public(self):
+        import check_package_health as health
+        config = ('<configuration><packageSources>'
+                  '<add key="nuget.org" value="HTTPS://API.NUGET.ORG/v3/index.json" />'
+                  '</packageSources></configuration>')
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("WARN", verdict)
+
+    def test_fetch_nuget_maps_http_404(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 404, "nf", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err), self.assertRaises(health.PackageNotFound):
+            health.fetch_nuget("Nope.Package")
+
+    def test_fetch_nuget_paged_failure_is_lookup_failed(self):
+        import check_package_health as health
+        import urllib.error
+        index = {"items": [{"@id": "https://api.nuget.org/page2"}]}
+        err = urllib.error.HTTPError("u", 503, "down", {}, None)
+        with mock.patch.object(health, "http_json",
+                               side_effect=[(index, {}), err]), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Paged.Package")
+
+    def test_lookup_failure_is_unknown_warn(self):
+        import check_package_health as health
+        _pid, _ver, verdict, reasons, _facts = self._check(
+            health.LookupFailed("nuget.org HTTP 503"))
+        self.assertEqual("WARN", verdict)
+        self.assertIn("unknown", reasons[0])
+
+    def test_fetch_nuget_http_500_is_lookup_failed(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 500, "boom", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Down.Package")
+
+    def test_fetch_nuget_network_failure_is_lookup_failed(self):
+        import check_package_health as health
+        import urllib.error
+        with mock.patch.object(health, "http_json",
+                               side_effect=urllib.error.URLError("down")), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Down.Package")
+
+    def test_fetch_nuget_non_object_index_is_lookup_failed(self):
+        import check_package_health as health
+        with mock.patch.object(health, "http_json", return_value=(["nope"], {})), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Odd.Package")
+
+    def test_fetch_nuget_entry_without_version_is_lookup_failed(self):
+        import check_package_health as health
+        index = {"items": [{"items": [{"catalogEntry": {"published": "2026-01-01"}}]}]}
+        with mock.patch.object(health, "http_json", return_value=(index, {})), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Odd.Package")
+
+    def test_malformed_nuget_config_is_unknown_not_private(self):
+        import check_package_health as health
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), "<configuration><packageSources>")
+        self.assertEqual("WARN", verdict)
+
+    def test_clear_with_only_nuget_org_is_not_private(self):
+        import check_package_health as health
+        config = ('<configuration><packageSources><clear />'
+                  '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+                  '</packageSources></configuration>')
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("WARN", verdict)
+
+    def test_local_folder_source_is_private(self):
+        import check_package_health as health
+        config = ('<configuration><packageSources>'
+                  '<add key="local" value="../packages" />'
+                  '</packageSources></configuration>')
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("SKIP", verdict)
+
+    def test_npm_404_warns_not_found(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 404, "nf", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err):
+            _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
+                "nope-pkg", "^1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("not found on npm", reasons[0])
+
+    def test_npm_http_500_warns_unknown(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 500, "boom", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err):
+            _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
+                "down-pkg", "^1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("HTTP 500", reasons[0])
+
+    def test_npm_network_failure_warns_unknown(self):
+        import check_package_health as health
+        import urllib.error
+        with mock.patch.object(health, "http_json",
+                               side_effect=urllib.error.URLError("down")):
+            _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
+                "down-pkg", "^1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("unknown", reasons[0])
+
+    def test_fetch_nuget_paged_page_success(self):
+        import check_package_health as health
+        index = {"items": [{"@id": "https://api.nuget.org/page2"}]}
+        page = {"items": [{"catalogEntry": {"version": "1.0.0"}}]}
+        with mock.patch.object(health, "http_json",
+                               side_effect=[(index, {}), (page, {})]):
+            entries = health.fetch_nuget("Paged.Package")
+        self.assertEqual(["1.0.0"], [e["version"] for e in entries])
+
+
 class FreshReviewFixHealthTests(unittest.TestCase):
     """Regressions from the 2026-12-08 fresh-session review of PR #58."""
 
