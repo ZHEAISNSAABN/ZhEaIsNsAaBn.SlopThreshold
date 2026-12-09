@@ -170,6 +170,9 @@ def _zh_config_shape_error(config):
         value = config.get(key)
         if value is not None and not isinstance(value, bool):
             return f"zh.json {key} must be true or false"
+    hook_scope = config.get("hook_scope")
+    if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
+        return 'zh.json hook_scope must be "diff" or "whole-file"'
     return ""
 
 
@@ -382,32 +385,157 @@ def check_health(args):
     script = find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT)
     if not script:
         return result("health", "skip", "health checker not found")
-    staged = staged_files() if args.staged else []
     if args.staged:
-        try:
-            changed, total = _changed_pins(staged)
-        except RuntimeError as exc:
-            return result("health", "fail", str(exc))
-        targets = [["--package", f"{pid}@{version}"]
-                   for pid, version in sorted(set(changed))]
-        # npm pins grade whole-file (package.json is small); a
-        # staged package.json must never slip through as unchanged.
-        npm_staged = [name for name in staged
-                      if name.endswith(PACKAGE_JSON)]
-        targets += [["--npm", name] for name in npm_staged]
-        if not targets:
-            return result("health", "skip", "pins unchanged")
-        worst, details = _health_results(script, targets)
-        baseline = total - len(changed)
-        details.append(f"{len(set(changed))} changed NuGet pin(s) graded; "
-                       f"{baseline} unchanged pin(s) in staged pin "
-                       "files not graded")
-        return result("health", worst, "; ".join(details))
-    targets = _health_targets(args.staged, staged)
+        return _health_staged(script, staged_files())
+    if not getattr(args, "full", False):
+        outcome = _health_vs_base(script, args)
+        if outcome is not None:
+            return outcome
+    targets = _health_targets(args.staged, [])
     if not targets:
         return result("health", "skip", "no Directory.Packages.props, .csproj, or package.json found (root or nested app roots)")
     worst, details = _health_results(script, targets)
     return result("health", worst, "; ".join(details))
+
+
+def _package_targets(changed):
+    return [["--package", f"{pid}@{version}"]
+            for pid, version in sorted(set(changed))]
+
+
+def _health_staged(script, staged):
+    try:
+        changed, total = _changed_pins(staged)
+    except RuntimeError as exc:
+        return result("health", "fail", str(exc))
+    targets = _package_targets(changed)
+    # npm pins grade whole-file (package.json is small); a
+    # staged package.json must never slip through as unchanged.
+    targets += [["--npm", name] for name in staged
+                if name.endswith(PACKAGE_JSON)]
+    if not targets:
+        return result("health", "skip", "pins unchanged")
+    previous = os.environ.get("ZH_HEALTH_CACHE_ONLY")
+    os.environ["ZH_HEALTH_CACHE_ONLY"] = "1"  # hooks never wait on GitHub
+    try:
+        worst, details = _health_results(script, targets)
+    finally:
+        if previous is None:
+            os.environ.pop("ZH_HEALTH_CACHE_ONLY", None)
+        else:
+            os.environ["ZH_HEALTH_CACHE_ONLY"] = previous
+    baseline = total - len(changed)
+    details.append(f"{len(set(changed))} changed NuGet pin(s) graded; "
+                   f"{baseline} unchanged pin(s) in staged pin "
+                   "files not graded")
+    return result("health", worst, "; ".join(details))
+
+
+def _health_vs_base(script, args):
+    """Default health: grade only pins changed vs the base ref.
+
+    Returns None when no pin files exist (caller falls through to
+    whole-file targets)."""
+    changed, total, base, degraded, errors, drift = \
+        _changed_pins_vs_base(getattr(args, "base", None))
+    if errors:
+        return result("health", "fail",
+                      "unreadable pin file(s): " + ", ".join(errors))
+    if changed is None:
+        return None
+    note = (" (base degraded to HEAD: no remote default "
+            "branch found; only uncommitted changes graded)"
+            if degraded else "")
+    npm_changed = _npm_changed_vs_base(base)
+    if not changed and not npm_changed:
+        return result("health", "skip",
+                      f"pins unchanged vs {base}{note}; "
+                      f"{total} baseline pin(s) not graded "
+                      "(zh health --full grades all)")
+    targets = _package_targets(changed)
+    targets += [["--npm", name] for name in npm_changed]
+    worst, details = _health_results(script, targets)
+    if drift:
+        details.append("version drift: " + drift)
+        if worst == "pass":
+            worst = "fail"
+    details.append(f"{len(set(changed))} pin(s) changed vs "
+                   f"{base}{note} graded; "
+                   f"{total - len(set(changed))} unchanged "
+                   "baseline pin(s) not graded")
+    return result("health", worst, "; ".join(details))
+
+
+def _health_base_ref(base_arg):
+    """(base_ref, degraded) - degraded when no remote default
+    branch exists and only uncommitted changes can be graded."""
+    if base_arg:
+        return base_arg, False
+    _code, head = run(["git", "rev-parse", "HEAD"])
+    for candidate in ("origin/Dev", "origin/HEAD", "origin/main",
+                      "origin/master", "Dev", "main", "master"):
+        code, out = run(["git", "merge-base", candidate, "HEAD"])
+        if code == 0 and out.strip():
+            # On the default branch itself the merge-base is HEAD:
+            # committed pins are baseline, only uncommitted changes
+            # grade - say so instead of implying full coverage.
+            return out.strip()[:12], out.strip() == head.strip()
+    return "HEAD", True
+
+
+def _pin_drift(changed):
+    """Same package at multiple versions across changed pins."""
+    versions = {}
+    for pid, version in changed:
+        versions.setdefault(pid.lower(), set()).add(version)
+    drifted = [f"{pid} ({', '.join(sorted(vs))})"
+               for pid, vs in sorted(versions.items()) if len(vs) > 1]
+    return "; ".join(drifted)
+
+
+def _npm_changed_vs_base(base):
+    changed = []
+    for name in _discover_files(PACKAGE_JSON):
+        code, _out = run(["git", "diff", "--quiet", base, "--", name])
+        tracked, _o = run(["git", "ls-files", "--error-unmatch", name])
+        if code != 0 or tracked != 0:  # changed or untracked (new file)
+            changed.append(name)
+    return changed
+
+
+def _changed_pins_vs_base(base_arg):
+    """(changed pins, total pins, base, degraded, errors).
+
+    changed is None when no pin files exist at all. Unreadable pin
+    files are errors, never silently "unchanged"."""
+    base, degraded = _health_base_ref(base_arg)
+    pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
+    pin_files += [str(p) for p in pathlib.Path(".").rglob(CSPROJ_GLOB)
+                  if not any(part in _DISCOVERY_SKIP_DIRS
+                             for part in p.parts)]
+    if not pin_files:
+        return None, 0, base, degraded, [], ""
+    changed, errors = [], []
+    all_pins = set()
+    for name in pin_files:
+        try:
+            new_pins = _pins_in_text(
+                name, pathlib.Path(name).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"{name} ({exc})")
+            continue
+        code, old_text = run(["git", "show", f"{base}:{name}"])
+        try:
+            old_pins = _pins_in_text(name, old_text) if code == 0 else {}
+        except ValueError:
+            old_pins = {}
+        all_pins.update(new_pins.items())
+        indirect = any("$(" in v for v in new_pins.values())
+        for pid, version in sorted(new_pins.items()):
+            if indirect or old_pins.get(pid) != version:
+                changed.append((pid, version))
+    # Drift is a property of all current pins, not only changed ones.
+    return changed, len(all_pins), base, degraded, errors, _pin_drift(sorted(all_pins))
 
 
 def _zizmor_result():
@@ -504,6 +632,85 @@ def check_script(name, candidates, extra=None):
     return result(name, "pass" if code == 0 else "fail", out.splitlines()[-1] if out else "")
 
 
+def _unquote_git_path(raw):
+    """Decode a C-quoted git path (\"b/caf\\303\\251.cs\")."""
+    if raw.startswith('"') and raw.endswith('"'):
+        try:
+            return raw[1:-1].encode("utf-8").decode("unicode_escape") \
+                .encode("latin-1").decode("utf-8")
+        except (UnicodeDecodeError, UnicodeEncodeError):
+            return raw[1:-1]
+    return raw
+
+
+def _changed_lines(staged_mode):
+    """{path: {line numbers}} added/changed vs HEAD (staged) or
+    working tree vs HEAD (--diff). Untracked files count as fully
+    changed in working-tree mode."""
+    cmd = ["git", "-c", "core.quotepath=false", "diff", "-U0", "--no-color"]
+    cmd += ["--cached"] if staged_mode else ["HEAD"]
+    code, out = run(cmd)
+    if code != 0:
+        return {}
+    changed = _parse_diff_hunks(out)
+    if not staged_mode:
+        _add_untracked_files(changed)
+    return changed  # deletion-only files keep an empty set: all lines pre-existing
+
+
+def _parse_diff_hunks(out):
+    changed = {}
+    current = None
+    for line in out.splitlines():
+        if line.startswith("+++ "):
+            raw = _unquote_git_path(line[4:])
+            current = raw[2:] if raw.startswith("b/") else None
+            if current:
+                changed.setdefault(current, set())
+        elif line.startswith("@@") and current:
+            match = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            if match:
+                start = int(match.group(1))
+                count = int(match.group(2) or "1")
+                changed[current].update(range(start, start + count))
+    return changed
+
+
+def _add_untracked_files(changed):
+    _code, listing = run(["git", "ls-files", "--others",
+                          "--exclude-standard"])
+    for name in listing.splitlines():
+        path = pathlib.Path(name)
+        if path.is_file():
+            lines = len(path.read_text(
+                encoding="utf-8", errors="ignore").splitlines())
+            changed[name] = set(range(1, lines + 1))
+
+
+def _materialize_index(changed):
+    """Write staged (index) versions of changed files to a temp dir."""
+    import tempfile
+    root = tempfile.mkdtemp(prefix="zh-index-")
+    kept = {}
+    for name, lines in changed.items():
+        code, text = run(["git", "show", f":{name}"])
+        if code != 0:
+            continue
+        dest = pathlib.Path(root) / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+        kept[name] = lines
+    return root, kept
+
+
+def _diff_scope_active(args):
+    """Diff-scoped hooks: default in staged mode, --diff opts in
+    elsewhere; zh.json "hook_scope": "whole-file" restores strict."""
+    if ZH_CONFIG.get("hook_scope") == "whole-file":
+        return False
+    return bool(args.staged or getattr(args, "diff", False))
+
+
 def check_chars(args):
     """ST-FMT-13/14/15: human characters only (staged files in pre-commit)."""
     script = find_tool(CHECK_CHARACTERS_PY, HUMAN_CHARACTERS_SCRIPT)
@@ -512,8 +719,31 @@ def check_chars(args):
     targets = staged_files() if args.staged else ["."]
     if args.staged and not targets:
         return result("chars", "skip", "nothing staged")
-    code, out = run([sys.executable, str(script), *targets,
-                     *_chars_allow_args(), *_chars_language_args()])
+    cmd = [sys.executable, str(script), *targets,
+           *_chars_allow_args(), *_chars_language_args()]
+    tmp = None
+    index_dir = None
+    if _diff_scope_active(args):
+        changed = _changed_lines(args.staged)
+        if changed and args.staged:
+            # Analyze the index content, not the working tree: with
+            # partial staging the staged lines are what will commit.
+            index_dir, changed = _materialize_index(changed)
+            cmd = [sys.executable, str(script),
+                   *[str(pathlib.Path(index_dir) / p) for p in changed],
+                   *_chars_allow_args(), *_chars_language_args()]
+            changed = {str(pathlib.Path(index_dir) / p): ls
+                       for p, ls in changed.items()}
+        if changed:
+            tmp = _write_temp_json({p: sorted(ls) for p, ls in changed.items()})
+            cmd += ["--changed-lines-file", tmp]
+    try:
+        code, out = run(cmd)
+    finally:
+        if tmp:
+            pathlib.Path(tmp).unlink(missing_ok=True)
+        if index_dir:
+            shutil.rmtree(index_dir, ignore_errors=True)
     detail = _chars_detail(out)
     return result("chars", "pass" if code == 0 else "fail", detail)
 
@@ -554,12 +784,53 @@ def _dotnet_format_cmd(args):
     return cmd
 
 
+def _write_temp_json(payload):
+    import tempfile
+    with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False, encoding="utf-8") as handle:
+        json.dump(payload, handle)
+        return handle.name
+
+
+def _classify_format_diagnostics(out, changed):
+    """(blocking, pre_existing) counts for dotnet format output.
+
+    Diagnostics on changed lines block; unparsed error lines
+    (restore/build failures) always block."""
+    blocking = 0
+    pre_existing = 0
+    unparsed_errors = 0
+    for line in out.splitlines():
+        match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+        if not match:
+            if re.search(r"\berror\b", line, re.IGNORECASE):
+                unparsed_errors += 1
+            continue
+        path = pathlib.Path(match.group(1)).as_posix()
+        lineno = int(match.group(2))
+        matches = [p for p in changed
+                   if path == p or path.endswith("/" + p)]
+        rel = max(matches, key=len) if matches else None
+        if rel and lineno in changed[rel]:
+            blocking += 1
+        else:
+            pre_existing += 1
+    return blocking + unparsed_errors, pre_existing
+
+
 def _format_dotnet(args):
     if not shutil.which("dotnet"):
         return None
     if not _has_dotnet_project():
         return None
-    code, _ = run(_dotnet_format_cmd(args))
+    code, out = run(_dotnet_format_cmd(args))
+    if code != 0 and not args.fix and _diff_scope_active(args):
+        changed = _changed_lines(args.staged)
+        blocking, pre_existing = _classify_format_diagnostics(out, changed)
+        if blocking == 0 and (blocking + pre_existing) > 0:
+            print(f"format: {pre_existing} pre-existing diagnostic(s) "
+                  "on unchanged lines counted, not blocking")
+            return ("dotnet-format", 0)
     return ("dotnet-format", code)
 
 
@@ -3030,6 +3301,9 @@ def _build_parser():
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
     ap.add_argument("--staged", action="store_true", help="scope file checks to staged files")
+    ap.add_argument("--diff", action="store_true", help="diff-scope chars/format/health to changed lines/pins vs HEAD")
+    ap.add_argument("--full", action="store_true", help="health: grade every pin (default grades pins changed vs base)")
+
     ap.add_argument("--fix", action="store_true", help="format: apply fixes instead of verifying")
     ap.add_argument("--json", action="store_true", help="structured summary")
     ap.add_argument("--only", help="comma-separated subset for composites")
@@ -3039,7 +3313,7 @@ def _build_parser():
     ap.add_argument("--plan", action="store_true", help="adopt: print the plan (new/merge/conflict) and write nothing")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written)")
     ap.add_argument("--migrate-cpm", action="store_true", help="adopt: move inline PackageReference versions into Directory.Packages.props")
-    ap.add_argument("--base", help="review-pack: base ref to diff against - branch, tag or commit SHA (default HEAD; use the target branch for PR review)")
+    ap.add_argument("--base", help="base ref to diff against - review-pack: branch, tag or commit SHA (default HEAD; use the target branch for PR review); health: base for changed-pin grading (default merge-base origin/Dev, else HEAD)")
     ap.add_argument("--out", help="review-pack: pack output path (default .slopthreshold/review-pack.md)")
     ap.add_argument("--max-bytes", type=int, help="review-pack: diff byte cap (default 60000)")
     ap.add_argument("hook_files", nargs="*", help="hook: edited files (default: hook JSON on stdin)")

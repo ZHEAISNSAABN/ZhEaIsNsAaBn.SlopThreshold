@@ -64,6 +64,10 @@ class HttpJsonTests(unittest.TestCase):
 
 
 class FetchGithubTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        os.environ["ZH_HEALTH_NO_CACHE"] = "1"
+        self.addCleanup(os.environ.pop, "ZH_HEALTH_NO_CACHE", None)
     def test_full_enrichment(self):
         calls = []
 
