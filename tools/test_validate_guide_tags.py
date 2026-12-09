@@ -186,6 +186,12 @@ class TestAdoption(unittest.TestCase):
                      "- OVERRIDE ST-FMT-03: a \u2014 b\n")
         self.assertTrue(any("missing adoption line" in m for m in messages(f)))
 
+    def test_neutral_marker_in_blockquote_fence_does_not_count(self):
+        f = run_full("# P\n\n> ```markdown\n> <!-- adopted-style-guide -->\n> ```\n\n"
+                     "## Generalized guide overrides\n\n"
+                     "- OVERRIDE ST-FMT-03: a \u2014 b\n")
+        self.assertTrue(any("missing adoption line" in m for m in messages(f)))
+
     def test_adoption_in_fence_does_not_count(self):
         f = run_full("# P\n\n```markdown\nThis project adopts the "
                      "Generalized Style Guide v1.1.\n```\n\n"

@@ -2,7 +2,7 @@ import pathlib
 import tempfile
 import unittest
 
-from check_characters import check_file, iter_files, main
+from check_characters import _read_cli_json_file, check_file, iter_files, main
 
 
 class TestCharacters(unittest.TestCase):
@@ -114,6 +114,33 @@ class TestCharacters(unittest.TestCase):
         found = [str(f) for f in iter_files([str(root)])]
         self.assertIn(str(real), found)
         self.assertNotIn(str(venv_file), found)
+
+
+class ChangedLinesFileTests(unittest.TestCase):
+    def test_reads_json_in_temp_dir(self):
+        p = pathlib.Path(tempfile.mkdtemp()) / "changed.json"
+        p.write_text('{"a.cs": [1]}', encoding="utf-8")
+        self.assertEqual(_read_cli_json_file(str(p)), '{"a.cs": [1]}')
+
+    def test_refuses_non_json(self):
+        p = pathlib.Path(tempfile.mkdtemp()) / "changed.txt"
+        p.write_text("{}", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            _read_cli_json_file(str(p))
+
+    def test_refuses_missing_file(self):
+        missing = str(pathlib.Path(tempfile.mkdtemp()) / "nope.json")
+        with self.assertRaises(SystemExit):
+            _read_cli_json_file(missing)
+
+    def test_main_with_changed_lines_file(self):
+        d = tempfile.mkdtemp()
+        target = pathlib.Path(d) / "a.cs"
+        target.write_text('var s = \u201chello\u201d;\n', encoding="utf-8")
+        mapping = pathlib.Path(d) / "changed.json"
+        mapping.write_text('{"%s": []}' % target, encoding="utf-8")
+        self.assertEqual(main([str(target), "--changed-lines-file",
+                               str(mapping)]), 0)
 
 
 if __name__ == "__main__":

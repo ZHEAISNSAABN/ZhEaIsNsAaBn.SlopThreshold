@@ -1,7 +1,12 @@
 import datetime
+import os
+import pathlib
+import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
+import check_package_health as health
 from check_package_health import grade_npm, grade_nuget, parse_props
 
 TODAY = datetime.date(2026, 12, 2)
@@ -80,7 +85,7 @@ class TestNuGetGrading(unittest.TestCase):
                 mock.patch.object(health, "_fetch_github_live",
                                   return_value={"archived": False}) as live:
             data = health.fetch_github("o", "r")
-        self.assertEqual(data, {"archived": False})
+        self.assertEqual({"archived": False}, data)
         live.assert_called_once()
 
     def test_no_repo_tfm_framework_unknown_never_fails(self):
@@ -313,6 +318,94 @@ class Health404Tests(unittest.TestCase):
         self.assertEqual("WARN", verdict)
         self.assertIn("unknown", reasons[0])
 
+    def test_fetch_nuget_http_500_is_lookup_failed(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 500, "boom", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Down.Package")
+
+    def test_fetch_nuget_network_failure_is_lookup_failed(self):
+        import check_package_health as health
+        import urllib.error
+        with mock.patch.object(health, "http_json",
+                               side_effect=urllib.error.URLError("down")), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Down.Package")
+
+    def test_fetch_nuget_non_object_index_is_lookup_failed(self):
+        import check_package_health as health
+        with mock.patch.object(health, "http_json", return_value=(["nope"], {})), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Odd.Package")
+
+    def test_fetch_nuget_entry_without_version_is_lookup_failed(self):
+        import check_package_health as health
+        index = {"items": [{"items": [{"catalogEntry": {"published": "2026-01-01"}}]}]}
+        with mock.patch.object(health, "http_json", return_value=(index, {})), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Odd.Package")
+
+    def test_malformed_nuget_config_is_unknown_not_private(self):
+        import check_package_health as health
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), "<configuration><packageSources>")
+        self.assertEqual("WARN", verdict)
+
+    def test_clear_with_only_nuget_org_is_not_private(self):
+        import check_package_health as health
+        config = ('<configuration><packageSources><clear />'
+                  '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+                  '</packageSources></configuration>')
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("WARN", verdict)
+
+    def test_local_folder_source_is_private(self):
+        import check_package_health as health
+        config = ('<configuration><packageSources>'
+                  '<add key="local" value="../packages" />'
+                  '</packageSources></configuration>')
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("SKIP", verdict)
+
+    def test_npm_404_warns_not_found(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 404, "nf", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err):
+            _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
+                "nope-pkg", "^1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("not found on npm", reasons[0])
+
+    def test_npm_http_500_warns_unknown(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 500, "boom", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err):
+            _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
+                "down-pkg", "^1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("HTTP 500", reasons[0])
+
+    def test_npm_network_failure_warns_unknown(self):
+        import check_package_health as health
+        import urllib.error
+        with mock.patch.object(health, "http_json",
+                               side_effect=urllib.error.URLError("down")):
+            _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
+                "down-pkg", "^1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("unknown", reasons[0])
+
+    def test_fetch_nuget_paged_page_success(self):
+        import check_package_health as health
+        index = {"items": [{"@id": "https://api.nuget.org/page2"}]}
+        page = {"items": [{"catalogEntry": {"version": "1.0.0"}}]}
+        with mock.patch.object(health, "http_json",
+                               side_effect=[(index, {}), (page, {})]):
+            entries = health.fetch_nuget("Paged.Package")
+        self.assertEqual(["1.0.0"], [e["version"] for e in entries])
+
 
 class FreshReviewFixHealthTests(unittest.TestCase):
     """Regressions from the 2026-12-08 fresh-session review of PR #58."""
@@ -395,3 +488,98 @@ class FreshReviewFixHealthTests(unittest.TestCase):
             warns = [r for r in results if r[2] == "WARN"]
             self.assertEqual(1, len(warns))
             self.assertIn("version drift", warns[0][3][0])
+
+
+class CacheAndTfmTests(unittest.TestCase):
+    def setUp(self):
+        self._cwd = os.getcwd()
+        self.tmp = tempfile.mkdtemp()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, self._cwd)
+
+    def test_cache_store_roundtrip(self):
+        health._github_cache_store("o/r", {"archived": False})
+        cache = health._github_cache()
+        self.assertEqual({"archived": False}, cache["o/r"]["data"])
+        self.assertTrue(
+            (pathlib.Path(self.tmp) / ".slopthreshold"
+             / "health-cache.json").is_file())
+
+    def test_cache_path_escape_refused(self):
+        with mock.patch.object(health, "CACHE_PATH",
+                               pathlib.Path("../evil.json")), \
+                self.assertRaises(OSError):
+            health._cache_path()
+
+    def test_fetch_github_cache_only_unknown(self):
+        with mock.patch.dict(os.environ, {"ZH_HEALTH_CACHE_ONLY": "1"}):
+            data = health.fetch_github("o", "r")
+        self.assertIn("cache-only", data["error"])
+        self.assertIsNone(data["archived"])
+
+    def test_http_error_stages(self):
+        exc = urllib.error.HTTPError("u", 404, "nf", None, None)
+        data = {}
+        health._github_http_error(data, exc, "lookup")
+        self.assertEqual("github repo lookup failed: HTTP 404",
+                         data["error"])
+        data = {}
+        health._github_http_error(data, exc, "enrichment")
+        self.assertIn("enrichment incomplete", data["error"])
+        limited = urllib.error.HTTPError("u", 429, "rl", None, None)
+        data = {}
+        health._github_http_error(data, limited, "lookup")
+        self.assertTrue(data["rate_limited"])
+
+    def test_tfm_version_families(self):
+        self.assertEqual(("modern", (8, 0)), health._tfm_version("net8.0"))
+        self.assertEqual(("core", (3, 1)),
+                         health._tfm_version("netcoreapp3.1"))
+        self.assertEqual(("framework", (4, 8)),
+                         health._tfm_version("net48"))
+        self.assertEqual(("standard", (2, 0)),
+                         health._tfm_version("netstandard2.0"))
+        self.assertIsNone(health._tfm_version("monoandroid"))
+
+    def test_tfm_satisfies_platform_and_family(self):
+        self.assertTrue(health._tfm_satisfies("net8.0", "net10.0"))
+        self.assertFalse(health._tfm_satisfies("net10.0", "net8.0"))
+        self.assertFalse(
+            health._tfm_satisfies("net8.0-windows", "net8.0"))
+        self.assertFalse(health._tfm_satisfies("net48", "net8.0"))
+        self.assertFalse(health._tfm_satisfies("unknown", "net8.0"))
+
+    def test_grade_partial_repo_coverage_warns(self):
+        v, r, _ = grade_nuget(
+            "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z",
+                            tfms=("net8.0",))],
+            GH_OK, TODAY, vulns=[], repo_tfms={"net8.0", "net48"})
+        self.assertEqual("WARN", v)
+        self.assertTrue(any("not on all repo" in x for x in r))
+
+    def test_grade_no_repo_coverage_fails(self):
+        v, r, _ = grade_nuget(
+            "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z",
+                            tfms=("net10.0",))],
+            GH_OK, TODAY, vulns=[], repo_tfms={"net8.0"})
+        self.assertEqual("FAIL", v)
+        self.assertTrue(any("does not run" in x for x in r))
+
+    def test_grade_compat_only_with_repo_warns(self):
+        v, r, _ = grade_nuget(
+            "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z",
+                            tfms=("netstandard2.0",))],
+            GH_OK, TODAY, vulns=[], repo_tfms={"net48"})
+        self.assertEqual("WARN", v)
+        self.assertTrue(any("compatibility-only" in x for x in r))
+
+    def test_repo_tfms_scan(self):
+        proj = pathlib.Path(self.tmp) / "app.csproj"
+        proj.write_text(
+            "<Project><PropertyGroup>"
+            "<TargetFrameworks>net8.0;net10.0</TargetFrameworks>"
+            "</PropertyGroup></Project>", encoding="utf-8")
+        broken = pathlib.Path(self.tmp) / "broken.csproj"
+        broken.write_text("<Project><bad", encoding="utf-8")
+        self.assertEqual({"net8.0", "net10.0"},
+                         health.discover_repo_tfms(self.tmp))
