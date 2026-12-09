@@ -351,7 +351,7 @@ class Health404Tests(unittest.TestCase):
         with mock.patch.object(health, "http_json",
                                side_effect=[(index, {}), (page, {})]):
             entries = health.fetch_nuget("Paged.Package")
-        self.assertEqual([e["version"] for e in entries], ["1.0.0"])
+        self.assertEqual(["1.0.0"], [e["version"] for e in entries])
 
 
 class FreshReviewFixHealthTests(unittest.TestCase):
