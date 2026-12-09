@@ -72,7 +72,7 @@ class TestCiConfig(unittest.TestCase):
                              "    healthcheck:\n      test: [\"CMD\", \"true\"]\n"
                              "    environment:\n      - DB_PASSWORD=${DB_PASSWORD}\n")
         findings = check_file(p)
-        self.assertEqual([], findings)
+        self.assertEqual(findings, [])
 
     def test_vars_pass(self):
         p = self._file(

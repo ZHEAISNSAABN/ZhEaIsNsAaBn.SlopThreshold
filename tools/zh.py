@@ -52,6 +52,7 @@ BYPASS_TAG_VALIDATOR_SCRIPT = "bypass-tag-validator/validate_guide_tags.py"
 CHECK_PACKAGE_HEALTH_PY = "check_package_health.py"
 HEALTH_GATE_CHECKER_SCRIPT = "health-gate-checker/check_package_health.py"
 DIRECTORY_PACKAGES_PROPS = "Directory.Packages.props"
+NUGET_CONFIG_NAME = "nuget.config"
 DIRECTORY_BUILD_PROPS = "Directory.Build.props"
 PACKAGE_JSON = "package.json"
 CHECK_CHARACTERS_PY = "check_characters.py"
@@ -1682,7 +1683,7 @@ def _merger_for(dst_rel):
         return _merge_requirements
     if name == DIRECTORY_PACKAGES_PROPS:
         return _merge_packages_props
-    if name.lower() == "nuget.config":
+    if name.lower() == NUGET_CONFIG_NAME:
         return _merge_nuget_config
     if name in (DIRECTORY_BUILD_PROPS, "Directory.Build.targets"):
         return _merge_build_props
@@ -2072,7 +2073,7 @@ def _apply_entry(entry, action, merged, target, force):
         if dst.is_file():
             _backup(target, entry["dst"])
         data = _entry_bytes(entry)
-        if pathlib.Path(entry["dst"]).name.lower() == "nuget.config":
+        if pathlib.Path(entry["dst"]).name.lower() == NUGET_CONFIG_NAME:
             data = _filter_brand_sources(data)
         _write_file(dst, data, executable=executable)
     elif action == "merge":
@@ -2114,8 +2115,8 @@ def _adopt_cpm_step(target, args):
     return _cpm_brief_lines(versions, [], {})
 
 
-def _set_adopt_context(target, entries, args):
-    """House-mode + referenced-package context for pin/feed filtering."""
+def _referenced_packages(target):
+    """Package ids the repo references, versioned or versionless."""
     versions, _files = _inline_package_versions(target)
     referenced = {pid.lower() for pid in versions}
     # Versionless CPM references count too: their pin may not exist yet.
@@ -2136,6 +2137,10 @@ def _set_adopt_context(target, entries, args):
         except ValueError:
             print("note: Directory.Packages.props could not be parsed; "
                   "the referenced-package set may be incomplete")
+    return referenced
+
+
+def _pack_referenced_packages(entries):
     pack_refs = set()
     for entry in entries:
         if pathlib.Path(entry["dst"]).name in ("Directory.Build.props",
@@ -2143,6 +2148,13 @@ def _set_adopt_context(target, entries, args):
             text = _entry_bytes(entry).decode("utf-8", "replace")
             pack_refs |= {m.group(1).lower()
                           for m in _PACKAGE_REFERENCE_RE.finditer(text)}
+    return pack_refs
+
+
+def _set_adopt_context(target, entries, args):
+    """House-mode + referenced-package context for pin/feed filtering."""
+    referenced = _referenced_packages(target)
+    pack_refs = _pack_referenced_packages(entries)
     neutral = ZH_CONFIG.get("neutral_guide") is True
     house = (any(pid.startswith(HOUSE_PACKAGE_PREFIX) for pid in referenced)
              or getattr(args, "with_house_packages", False)

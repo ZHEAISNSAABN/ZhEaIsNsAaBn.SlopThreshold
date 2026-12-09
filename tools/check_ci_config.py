@@ -436,6 +436,18 @@ def _concurrency_finding(path, lines, text):
             "same PR/branch are not cancelled")
 
 
+def _has_top_key(lines, *keys):
+    """True when a line starts (column 0) with one of the keys."""
+    return any(re.match(rf"({'|'.join(keys)})\s*:", line)
+               for line in lines)
+
+
+def _has_item_key(lines, *keys):
+    """True when a stripped line is a list item or mapping with key."""
+    pattern = rf"-?\s*({'|'.join(keys)})\s*:"
+    return any(re.match(pattern, line.lstrip()) for line in lines)
+
+
 def classify_file(path, text):
     """github | azure | compose | other - rules follow the kind.
 
@@ -445,28 +457,37 @@ def classify_file(path, text):
     parts = {p.lower() for p in path.parts}
     if ".github" in parts:
         return "github"
-    if re.search(r"^services\s*:", text, re.MULTILINE) and \
-            not re.search(r"^on\s*:", text, re.MULTILINE):
+    lines = text.splitlines()
+    has_on = _has_top_key(lines, "on")
+    if _has_top_key(lines, "services") and not has_on:
         return "compose"
-    if "gitlab" in name or (
-            re.search(r"^stages\s*:", text, re.MULTILINE)
-            and re.search(r"^\s*script\s*:", text, re.MULTILINE)):
+    if "gitlab" in name or (_has_top_key(lines, "stages")
+                             and _has_item_key(lines, "script")):
         return "other"
     if name.startswith("azure-pipelines") or (
-            re.search(r"^(trigger|pool)\s*:", text, re.MULTILINE)
-            and not re.search(r"^on\s*:", text, re.MULTILINE)) or \
-            re.search(r"^\s*-\s*task\s*:", text, re.MULTILINE):
+            _has_top_key(lines, "trigger", "pool") and not has_on) or \
+            _has_item_key(lines, "task"):
         return "azure"
-    if re.search(r"^on\s*:", text, re.MULTILINE) or \
-            re.search(r"^\s*-?\s*uses\s*:", text, re.MULTILINE) or \
-            re.search(r"^\s*runs-on\s*:", text, re.MULTILINE) or \
-            re.search(r"^permissions\s*:", text, re.MULTILINE):
+    if has_on or _has_item_key(lines, "uses", "runs-on") or \
+            _has_top_key(lines, "permissions"):
         return "github"
     return "other"
 
 
-def _azure_findings(path, lines, text):
-    """Azure Pipelines checks: no GitHub permissions-key demand."""
+SECRET_NAME_RE = re.compile(r"password|secret|token|api[_-]?key",
+                            re.IGNORECASE)
+
+
+def _inline_secret_value(raw):
+    """The literal secret in a YAML value, or None for references."""
+    value = raw.strip().strip("'\"")
+    if not value or value.startswith(("$(", "$[")) \
+            or value.lower() in ("true", "false"):
+        return None
+    return value
+
+
+def _azure_secret_findings(path, lines):
     findings = []
     pending_secret = None
     for lineno, line in enumerate(lines, 1):
@@ -475,38 +496,47 @@ def _azure_findings(path, lines, text):
                              "ERROR ST-CI-08: checkout persists credentials "
                              "(persistCredentials: true); the token would "
                              "leak into artifacts"))
-        named = re.search(r"^\s*-?\s*name\s*:\s*(\S+)", line)
+        stripped = line.lstrip()
+        named = re.match(r"-?\s*name\s*:\s*(\S+)", stripped)
         if named:
-            pending_secret = named.group(1) if re.search(
-                r"password|secret|token|api[_-]?key", named.group(1),
-                re.IGNORECASE) else None
+            pending_secret = named.group(1) if SECRET_NAME_RE.search(
+                named.group(1)) else None
             continue
-        if pending_secret and not re.match(r"^\s*value\s*:", line):
-            pending_secret = None  # only the immediate value: line binds
-        value_line = re.search(r"^\s*value\s*:\s*(\S.*)$", line)
-        if value_line and pending_secret:
-            value = value_line.group(1).strip().strip("'\"")
-            if value and not value.startswith(("$(", "$[")) \
-                    and value.lower() not in ("true", "false"):
-                findings.append((str(path), lineno,
-                                 f"ERROR ST-SEC-15: inline secret value for "
-                                 f"{pending_secret} in pipeline YAML; use a "
-                                 "secret variable group or key vault "
-                                 "reference"))
-            pending_secret = None
+        pending_secret, finding = _azure_value_finding(
+            path, lineno, stripped, pending_secret)
+        if finding:
+            findings.append(finding)
             continue
-        secret = re.search(
-            r"^\s*-?\s*([A-Za-z0-9_.-]*(?:password|secret|token|api[_-]?key)[A-Za-z0-9_.-]*)\s*:\s*(\S.*)$",
-            line, re.IGNORECASE)
-        if secret:
-            value = secret.group(2).strip().strip("'\"")
-            if value and not value.startswith(("$(", "$[")) \
-                    and value.lower() not in ("true", "false") \
-                    and "isSecret" not in line:
-                findings.append((str(path), lineno,
-                                 "ERROR ST-SEC-15: inline secret value in "
-                                 "pipeline YAML; use a secret variable "
-                                 "group or key vault reference"))
+        secret = re.match(r"-?\s*([\w.-]+)\s*:\s*(.+)$", stripped)
+        if secret and SECRET_NAME_RE.search(secret.group(1)) \
+                and "isSecret" not in line \
+                and _inline_secret_value(secret.group(2)):
+            findings.append((str(path), lineno,
+                             "ERROR ST-SEC-15: inline secret value in "
+                             "pipeline YAML; use a secret variable "
+                             "group or key vault reference"))
+    return findings
+
+
+def _azure_value_finding(path, lineno, stripped, pending_secret):
+    """Bind a name:/value: pair; only the immediate value: line binds."""
+    if not pending_secret:
+        return None, None
+    value_line = re.match(r"value\s*:\s*(.+)$", stripped)
+    if not value_line:
+        return None, None
+    finding = None
+    if _inline_secret_value(value_line.group(1)):
+        finding = (str(path), lineno,
+                   f"ERROR ST-SEC-15: inline secret value for "
+                   f"{pending_secret} in pipeline YAML; use a "
+                   "secret variable group or key vault reference")
+    return None, finding
+
+
+def _azure_findings(path, lines, text):
+    """Azure Pipelines checks: no GitHub permissions-key demand."""
+    findings = _azure_secret_findings(path, lines)
     jobs = len(re.findall(r"^\s*-\s*job\s*:", text, re.MULTILINE))
     timeouts = len(re.findall(r"timeoutInMinutes\s*:", text))
     if jobs and timeouts < jobs:
@@ -521,31 +551,59 @@ def _azure_findings(path, lines, text):
     return findings
 
 
-def _compose_findings(path, lines, text):
+def _compose_image_finding(path, name, start, block):
+    for offset, line in enumerate(block):
+        image = re.match(r"\s*image\s*:\s*(\S+)", line)
+        if not image:
+            continue
+        ref = image.group(1).strip("'\"")
+        if ref.endswith(":latest") or (
+                ":" not in ref.rsplit("/", 1)[-1]
+                and "@sha256:" not in ref):
+            return (str(path), start + 1 + offset,
+                    f"WARN ST-COMPOSE-01: service {name} image "
+                    f"{ref} is not pinned to a version")
+        return None
+    return None
+
+
+def _compose_secret_findings(path, name, start, block):
+    findings = []
+    for offset, line in enumerate(block):
+        if line.lstrip().startswith("#"):
+            continue
+        pair = re.search(r"([^\s:=]+)\s*[:=]\s*(\S+)", line)
+        if not pair:
+            continue
+        key, value = pair.group(1), pair.group(2)
+        if SECRET_NAME_RE.search(key) \
+                and not key.upper().endswith("_FILE") \
+                and not value.startswith(("${", "$")):
+            findings.append((str(path), start + 1 + offset,
+                             f"ERROR ST-COMPOSE-05: service {name} sets "
+                             f"{key} to a plaintext value; "
+                             "use an env file or secret reference "
+                             "(ST-SEC-01)"))
+    return findings
+
+
+def _compose_findings(path, lines):
     """ST-COMPOSE-01..05 deterministic checks (DEFAULT rules warn;
     plaintext secrets also violate REQUIRED ST-SEC-01)."""
-    findings = []
     services = _compose_services(lines)
     if not services:
         return [(str(path), 1,
                  "ERROR compose: file declares services: but no "
                  "service could be parsed; refusing to pass unread "
                  "content")]
+    findings = []
     for name, (start, block) in services.items():
         block_text = "\n".join(block)
         justified = any(re.search(r"#.*zh-compose-ok\s+\S", ln)
                         for ln in block)
-        image = re.search(r"^\s*image\s*:\s*(\S+)", block_text, re.MULTILINE)
-        if image:
-            ref = image.group(1).strip("'\"")
-            if ref.endswith(":latest") or (":" not in ref.rsplit("/", 1)[-1]
-                                           and "@sha256:" not in ref):
-                image_line = start + 1 + next(
-                    i for i, ln in enumerate(block)
-                    if re.match(r"\s*image\s*:", ln))
-                findings.append((str(path), image_line,
-                                 f"WARN ST-COMPOSE-01: service {name} image "
-                                 f"{ref} is not pinned to a version"))
+        image_finding = _compose_image_finding(path, name, start, block)
+        if image_finding:
+            findings.append(image_finding)
         risky = _compose_risky_keys(block_text)
         if risky and not justified:
             findings.append((str(path), start,
@@ -565,20 +623,18 @@ def _compose_findings(path, lines, text):
             findings.append((str(path), start,
                              f"WARN ST-COMPOSE-04: service {name} has no "
                              "restart policy"))
-        for offset, line in enumerate(block):
-            if line.lstrip().startswith("#"):
-                continue
-            secret = re.search(
-                r"([A-Za-z0-9_]*(?:PASSWORD|SECRET|TOKEN|API[_-]?KEY)[A-Za-z0-9_]*)\s*[:=]\s*(\S+)",
-                line, re.IGNORECASE)
-            if secret and not secret.group(1).upper().endswith("_FILE") \
-                    and not secret.group(2).startswith(("${", "$")):
-                findings.append((str(path), start + 1 + offset,
-                                 f"ERROR ST-COMPOSE-05: service {name} sets "
-                                 f"{secret.group(1)} to a plaintext value; "
-                                 "use an env file or secret reference "
-                                 "(ST-SEC-01)"))
+        findings.extend(_compose_secret_findings(path, name, start, block))
     return findings
+
+
+def _cap_add_nonempty(block_text, cap):
+    """cap_add grants something: flow list, or block list items."""
+    inline = cap.group(1).strip()
+    if inline:
+        return bool(inline.strip("[] "))
+    rest = block_text[cap.end():]
+    return any(line.lstrip().startswith("- ")
+               for line in rest.splitlines()[:5])
 
 
 def _compose_risky_keys(block_text):
@@ -588,8 +644,8 @@ def _compose_risky_keys(block_text):
     for key in ("network_mode", "pid", "ipc"):
         if re.search(key + r"\s*:\s*\"?host\"?", block_text):
             risky.append(f"{key}: host")
-    cap = re.search(r"cap_add\s*:\s*(\[[^\]]*\])?", block_text)
-    if cap and (cap.group(1) is None or cap.group(1).strip("[] ")):
+    cap = re.search(r"cap_add\s*:(.*)", block_text)
+    if cap and _cap_add_nonempty(block_text, cap):
         risky.append("cap_add")
     if re.search(r"security_opt\s*:.*(seccomp=unconfined|"
                  r"apparmor=unconfined|label:disable)", block_text):
@@ -639,7 +695,7 @@ def check_file(path):
     findings = []
     findings.extend(_duplicate_key_findings(path, lines))
     if kind == "compose":
-        findings.extend(_compose_findings(path, lines, text))
+        findings.extend(_compose_findings(path, lines))
         return findings
     if kind == "azure":
         findings.extend(_azure_findings(path, lines, text))
