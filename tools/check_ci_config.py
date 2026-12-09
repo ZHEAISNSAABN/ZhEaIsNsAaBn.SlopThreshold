@@ -542,10 +542,13 @@ def _azure_value_finding(path, lineno, stripped, pending_secret):
         return None, None
     finding = None
     if _inline_secret_value(pair[1]):
+        # The variable name stays out of the message: findings are
+        # printed, and secret-adjacent text does not belong in logs
+        # (the file:line identifies the variable).
         finding = (str(path), lineno,
-                   f"ERROR ST-SEC-15: inline secret value for "
-                   f"{pending_secret} in pipeline YAML; use a "
-                   "secret variable group or key vault reference")
+                   "ERROR ST-SEC-15: inline secret value in "
+                   "pipeline YAML; use a secret variable "
+                   "group or key vault reference")
     return None, finding
 
 
@@ -607,9 +610,11 @@ def _compose_secret_findings(path, name, start, block):
         if SECRET_NAME_RE.search(key) \
                 and not key.upper().endswith("_FILE") \
                 and not value.startswith(("${", "$")):
+            # Key name stays out of the printed message (see the
+            # Azure ST-SEC-15 note); file:line identifies it.
             findings.append((str(path), start + 1 + offset,
                              f"ERROR ST-COMPOSE-05: service {name} sets "
-                             f"{key} to a plaintext value; "
+                             "a secret to a plaintext value; "
                              "use an env file or secret reference "
                              "(ST-SEC-01)"))
     return findings
