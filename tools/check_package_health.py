@@ -77,9 +77,23 @@ CACHE_TTL_DAYS = 7
 RATE_LIMITED = {"count": 0}
 
 
+def _cache_path():
+    """The cache file, pinned under the working directory.
+
+    The path is a fixed repo-relative location; resolving it and
+    checking the parent keeps every read/write inside the repo's
+    .slopthreshold directory (no traversal via symlinks or cwd
+    tricks)."""
+    root = pathlib.Path.cwd().resolve()
+    path = (root / CACHE_PATH).resolve()
+    if path.parent != root / ".slopthreshold":
+        raise OSError("health cache path escapes the repository")
+    return path
+
+
 def _github_cache():
     try:
-        cache = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+        cache = json.loads(_cache_path().read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
     return cache if isinstance(cache, dict) else {}
@@ -89,10 +103,11 @@ def _github_cache_store(key, data):
     cache = _github_cache()
     cache[key] = {"date": datetime.date.today().isoformat(), "data": data}
     with contextlib.suppress(OSError):
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = CACHE_PATH.with_suffix(".tmp")
+        path = _cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(cache, indent=1), encoding="utf-8")
-        tmp.replace(CACHE_PATH)  # atomic: no truncated cache on interrupt
+        tmp.replace(path)  # atomic: no truncated cache on interrupt
 
 
 def fetch_github(owner, repo):
@@ -124,19 +139,28 @@ def fetch_github(owner, repo):
     return data
 
 
+def _github_http_error(data, exc, stage):
+    """Record an HTTP failure on the record; rate limits stay unknown."""
+    if exc.code in (403, 429):
+        RATE_LIMITED["count"] += 1
+        data["rate_limited"] = True
+        data["error"] = (f"github {stage} rate-limited (HTTP {exc.code}); "
+                         "commit activity unknown (ST-DEP-03)")
+    elif stage == "lookup":
+        data["error"] = f"github repo lookup failed: HTTP {exc.code}"
+    else:
+        data["error"] = (f"github enrichment incomplete (HTTP "
+                         f"{exc.code}); commit activity unknown "
+                         "(ST-DEP-03)")
+
+
 def _fetch_github_live(owner, repo):
     data = {"archived": None, "last_commit": None, "open_prs": None, "unanswered_recent": None}
     try:
         info, _ = http_json(f"https://api.github.com/repos/{owner}/{repo}", gh_headers())
         data["archived"] = bool(info.get("archived"))
     except urllib.error.HTTPError as exc:
-        if exc.code in (403, 429):
-            RATE_LIMITED["count"] += 1
-            data["rate_limited"] = True
-            data["error"] = (f"github lookup rate-limited (HTTP {exc.code}); "
-                             "commit activity unknown (ST-DEP-03)")
-            return data
-        data["error"] = f"github repo lookup failed: HTTP {exc.code}"
+        _github_http_error(data, exc, "lookup")
         return data
     except Exception as e:
         data["error"] = f"github repo lookup failed: {e}"
@@ -147,12 +171,7 @@ def _fetch_github_live(owner, repo):
         try:
             fn()
         except urllib.error.HTTPError as exc:
-            if exc.code in (403, 429):
-                RATE_LIMITED["count"] += 1
-                data["rate_limited"] = True
-            data["error"] = (f"github enrichment incomplete (HTTP "
-                             f"{exc.code}); commit activity unknown "
-                             "(ST-DEP-03)")
+            _github_http_error(data, exc, "enrichment")
         except Exception:
             data["error"] = ("github enrichment incomplete; commit "
                              "activity unknown (ST-DEP-03)")
@@ -395,6 +414,34 @@ def _tfm_version(tfm):
     return None
 
 
+def _tfm_platform(tfm):
+    if "-" not in tfm:
+        return ""
+    return re.match(r"[a-z]+", tfm.split("-", 1)[1]).group(0)
+
+
+def _tfm_satisfies(pkg_tfm, repo_tfm):
+    pkg, repo = _tfm_version(pkg_tfm), _tfm_version(repo_tfm)
+    if pkg is None or repo is None:
+        return False
+    if _tfm_platform(pkg_tfm) and \
+            _tfm_platform(pkg_tfm) != _tfm_platform(repo_tfm):
+        return False
+    if pkg[0] != repo[0]:
+        return False
+    return pkg[1] <= repo[1]
+
+
+def _grade_tfms_without_repo(tfms, warns):
+    if any(MODERN_TFM_RE.match(t) for t in tfms):
+        return
+    if any(t in COMPAT_TFMS for t in tfms):
+        warns.append(f"compatibility-only target frameworks {tfms} (ST-DEP-03)")
+        return
+    warns.append(f"repo target frameworks not found; package targets "
+                 f"{tfms} - framework support unchecked (ST-DEP-03)")
+
+
 def _grade_nuget_tfms(latest, build_only, fails, warns, repo_tfms=None):
     """Framework support is judged against the repo's own TFMs.
 
@@ -405,36 +452,15 @@ def _grade_nuget_tfms(latest, build_only, fails, warns, repo_tfms=None):
     if not tfms:
         return
     if not repo_tfms:
-        if any(MODERN_TFM_RE.match(t) for t in tfms):
-            return
-        if any(t in COMPAT_TFMS for t in tfms):
-            warns.append(f"compatibility-only target frameworks {tfms} (ST-DEP-03)")
-            return
-        warns.append(f"repo target frameworks not found; package targets "
-                     f"{tfms} - framework support unchecked (ST-DEP-03)")
+        _grade_tfms_without_repo(tfms, warns)
         return
-    def _platform(tfm):
-        if "-" not in tfm:
-            return ""
-        return re.match(r"[a-z]+", tfm.split("-", 1)[1]).group(0)
-
-    def _satisfies(pkg_tfm, repo_tfm):
-        pkg, repo = _tfm_version(pkg_tfm), _tfm_version(repo_tfm)
-        if pkg is None or repo is None:
-            return False
-        if _platform(pkg_tfm) and _platform(pkg_tfm) != _platform(repo_tfm):
-            return False
-        if pkg[0] != repo[0]:
-            return False
-        return pkg[1] <= repo[1]
-
     known_repo = [t for t in repo_tfms if _tfm_version(t) is not None]
     if not known_repo:
         warns.append(f"repo target frameworks {sorted(repo_tfms)} not "
                      "recognized; framework support unchecked (ST-DEP-03)")
         return
     satisfied = [repo_tfm for repo_tfm in known_repo
-                 if any(_satisfies(t, repo_tfm) for t in tfms)]
+                 if any(_tfm_satisfies(t, repo_tfm) for t in tfms)]
     if len(satisfied) == len(known_repo):
         return
     if satisfied:

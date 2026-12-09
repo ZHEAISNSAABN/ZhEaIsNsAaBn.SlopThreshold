@@ -1,7 +1,12 @@
 import datetime
+import os
+import pathlib
+import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
+import check_package_health as health
 from check_package_health import grade_npm, grade_nuget, parse_props
 
 TODAY = datetime.date(2026, 12, 2)
@@ -80,7 +85,7 @@ class TestNuGetGrading(unittest.TestCase):
                 mock.patch.object(health, "_fetch_github_live",
                                   return_value={"archived": False}) as live:
             data = health.fetch_github("o", "r")
-        self.assertEqual(data, {"archived": False})
+        self.assertEqual({"archived": False}, data)
         live.assert_called_once()
 
     def test_no_repo_tfm_framework_unknown_never_fails(self):
@@ -483,3 +488,98 @@ class FreshReviewFixHealthTests(unittest.TestCase):
             warns = [r for r in results if r[2] == "WARN"]
             self.assertEqual(1, len(warns))
             self.assertIn("version drift", warns[0][3][0])
+
+
+class CacheAndTfmTests(unittest.TestCase):
+    def setUp(self):
+        self._cwd = os.getcwd()
+        self.tmp = tempfile.mkdtemp()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, self._cwd)
+
+    def test_cache_store_roundtrip(self):
+        health._github_cache_store("o/r", {"archived": False})
+        cache = health._github_cache()
+        self.assertEqual({"archived": False}, cache["o/r"]["data"])
+        self.assertTrue(
+            (pathlib.Path(self.tmp) / ".slopthreshold"
+             / "health-cache.json").is_file())
+
+    def test_cache_path_escape_refused(self):
+        with mock.patch.object(health, "CACHE_PATH",
+                               pathlib.Path("../evil.json")), \
+                self.assertRaises(OSError):
+            health._cache_path()
+
+    def test_fetch_github_cache_only_unknown(self):
+        with mock.patch.dict(os.environ, {"ZH_HEALTH_CACHE_ONLY": "1"}):
+            data = health.fetch_github("o", "r")
+        self.assertIn("cache-only", data["error"])
+        self.assertIsNone(data["archived"])
+
+    def test_http_error_stages(self):
+        exc = urllib.error.HTTPError("u", 404, "nf", None, None)
+        data = {}
+        health._github_http_error(data, exc, "lookup")
+        self.assertEqual("github repo lookup failed: HTTP 404",
+                         data["error"])
+        data = {}
+        health._github_http_error(data, exc, "enrichment")
+        self.assertIn("enrichment incomplete", data["error"])
+        limited = urllib.error.HTTPError("u", 429, "rl", None, None)
+        data = {}
+        health._github_http_error(data, limited, "lookup")
+        self.assertTrue(data["rate_limited"])
+
+    def test_tfm_version_families(self):
+        self.assertEqual(("modern", (8, 0)), health._tfm_version("net8.0"))
+        self.assertEqual(("core", (3, 1)),
+                         health._tfm_version("netcoreapp3.1"))
+        self.assertEqual(("framework", (4, 8)),
+                         health._tfm_version("net48"))
+        self.assertEqual(("standard", (2, 0)),
+                         health._tfm_version("netstandard2.0"))
+        self.assertIsNone(health._tfm_version("monoandroid"))
+
+    def test_tfm_satisfies_platform_and_family(self):
+        self.assertTrue(health._tfm_satisfies("net8.0", "net10.0"))
+        self.assertFalse(health._tfm_satisfies("net10.0", "net8.0"))
+        self.assertFalse(
+            health._tfm_satisfies("net8.0-windows", "net8.0"))
+        self.assertFalse(health._tfm_satisfies("net48", "net8.0"))
+        self.assertFalse(health._tfm_satisfies("unknown", "net8.0"))
+
+    def test_grade_partial_repo_coverage_warns(self):
+        v, r, _ = grade_nuget(
+            "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z",
+                            tfms=("net8.0",))],
+            GH_OK, TODAY, vulns=[], repo_tfms={"net8.0", "net48"})
+        self.assertEqual("WARN", v)
+        self.assertTrue(any("not on all repo" in x for x in r))
+
+    def test_grade_no_repo_coverage_fails(self):
+        v, r, _ = grade_nuget(
+            "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z",
+                            tfms=("net10.0",))],
+            GH_OK, TODAY, vulns=[], repo_tfms={"net8.0"})
+        self.assertEqual("FAIL", v)
+        self.assertTrue(any("does not run" in x for x in r))
+
+    def test_grade_compat_only_with_repo_warns(self):
+        v, r, _ = grade_nuget(
+            "1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z",
+                            tfms=("netstandard2.0",))],
+            GH_OK, TODAY, vulns=[], repo_tfms={"net48"})
+        self.assertEqual("WARN", v)
+        self.assertTrue(any("compatibility-only" in x for x in r))
+
+    def test_repo_tfms_scan(self):
+        proj = pathlib.Path(self.tmp) / "app.csproj"
+        proj.write_text(
+            "<Project><PropertyGroup>"
+            "<TargetFrameworks>net8.0;net10.0</TargetFrameworks>"
+            "</PropertyGroup></Project>", encoding="utf-8")
+        broken = pathlib.Path(self.tmp) / "broken.csproj"
+        broken.write_text("<Project><bad", encoding="utf-8")
+        self.assertEqual({"net8.0", "net10.0"},
+                         health.discover_repo_tfms(self.tmp))

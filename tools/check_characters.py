@@ -376,6 +376,24 @@ def _warn_lines(per_file, totals, language_scripts):
     return lines
 
 
+def _read_cli_json_file(raw_path):
+    """Read a JSON file named on the command line, safely.
+
+    The changed-lines map is written by zh to a temp file; accept
+    only an existing .json file inside the working tree or the
+    system temp directory, never an arbitrary path."""
+    import tempfile
+    path = pathlib.Path(raw_path).resolve()
+    allowed_roots = (pathlib.Path.cwd().resolve(),
+                     pathlib.Path(tempfile.gettempdir()).resolve())
+    if path.suffix != ".json" or not path.is_file() or \
+            not any(path.is_relative_to(root) for root in allowed_roots):
+        raise SystemExit(
+            f"refusing to read changed-lines file outside the "
+            f"working tree or temp directory: {raw_path}")
+    return path.read_text(encoding="utf-8")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="ST-FMT-13/14/15 character check")
     ap.add_argument("paths", nargs="*", default=["."])
@@ -392,8 +410,7 @@ def main(argv=None):
     changed = {}
     if args.changed_lines_file:
         import json as _json
-        raw = _json.loads(pathlib.Path(args.changed_lines_file)
-                          .read_text(encoding="utf-8"))
+        raw = _json.loads(_read_cli_json_file(args.changed_lines_file))
         changed = {path: set(lines) for path, lines in raw.items()}
     per_file = []
     checked = 0

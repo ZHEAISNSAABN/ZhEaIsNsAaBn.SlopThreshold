@@ -385,68 +385,84 @@ def check_health(args):
     script = find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT)
     if not script:
         return result("health", "skip", "health checker not found")
-    staged = staged_files() if args.staged else []
     if args.staged:
-        try:
-            changed, total = _changed_pins(staged)
-        except RuntimeError as exc:
-            return result("health", "fail", str(exc))
-        targets = [["--package", f"{pid}@{version}"]
-                   for pid, version in sorted(set(changed))]
-        # npm pins grade whole-file (package.json is small); a
-        # staged package.json must never slip through as unchanged.
-        npm_staged = [name for name in staged
-                      if name.endswith(PACKAGE_JSON)]
-        targets += [["--npm", name] for name in npm_staged]
-        if not targets:
-            return result("health", "skip", "pins unchanged")
-        previous = os.environ.get("ZH_HEALTH_CACHE_ONLY")
-        os.environ["ZH_HEALTH_CACHE_ONLY"] = "1"  # hooks never wait on GitHub
-        try:
-            worst, details = _health_results(script, targets)
-        finally:
-            if previous is None:
-                os.environ.pop("ZH_HEALTH_CACHE_ONLY", None)
-            else:
-                os.environ["ZH_HEALTH_CACHE_ONLY"] = previous
-        baseline = total - len(changed)
-        details.append(f"{len(set(changed))} changed NuGet pin(s) graded; "
-                       f"{baseline} unchanged pin(s) in staged pin "
-                       "files not graded")
-        return result("health", worst, "; ".join(details))
+        return _health_staged(script, staged_files())
     if not getattr(args, "full", False):
-        changed, total, base, degraded, errors, drift = \
-            _changed_pins_vs_base(getattr(args, "base", None))
-        if errors:
-            return result("health", "fail",
-                          "unreadable pin file(s): " + ", ".join(errors))
-        if changed is not None:
-            note = (" (base degraded to HEAD: no remote default "
-                    "branch found; only uncommitted changes graded)"
-                    if degraded else "")
-            npm_changed = _npm_changed_vs_base(base)
-            if not changed and not npm_changed:
-                return result("health", "skip",
-                              f"pins unchanged vs {base}{note}; "
-                              f"{total} baseline pin(s) not graded "
-                              "(zh health --full grades all)")
-            targets = [["--package", f"{pid}@{version}"]
-                       for pid, version in sorted(set(changed))]
-            targets += [["--npm", name] for name in npm_changed]
-            worst, details = _health_results(script, targets)
-            if drift:
-                details.append("version drift: " + drift)
-                if worst == "pass":
-                    worst = "fail"
-            details.append(f"{len(set(changed))} pin(s) changed vs "
-                           f"{base}{note} graded; "
-                           f"{total - len(set(changed))} unchanged "
-                           "baseline pin(s) not graded")
-            return result("health", worst, "; ".join(details))
-    targets = _health_targets(args.staged, staged)
+        outcome = _health_vs_base(script, args)
+        if outcome is not None:
+            return outcome
+    targets = _health_targets(args.staged, [])
     if not targets:
         return result("health", "skip", "no Directory.Packages.props, .csproj, or package.json found (root or nested app roots)")
     worst, details = _health_results(script, targets)
+    return result("health", worst, "; ".join(details))
+
+
+def _package_targets(changed):
+    return [["--package", f"{pid}@{version}"]
+            for pid, version in sorted(set(changed))]
+
+
+def _health_staged(script, staged):
+    try:
+        changed, total = _changed_pins(staged)
+    except RuntimeError as exc:
+        return result("health", "fail", str(exc))
+    targets = _package_targets(changed)
+    # npm pins grade whole-file (package.json is small); a
+    # staged package.json must never slip through as unchanged.
+    targets += [["--npm", name] for name in staged
+                if name.endswith(PACKAGE_JSON)]
+    if not targets:
+        return result("health", "skip", "pins unchanged")
+    previous = os.environ.get("ZH_HEALTH_CACHE_ONLY")
+    os.environ["ZH_HEALTH_CACHE_ONLY"] = "1"  # hooks never wait on GitHub
+    try:
+        worst, details = _health_results(script, targets)
+    finally:
+        if previous is None:
+            os.environ.pop("ZH_HEALTH_CACHE_ONLY", None)
+        else:
+            os.environ["ZH_HEALTH_CACHE_ONLY"] = previous
+    baseline = total - len(changed)
+    details.append(f"{len(set(changed))} changed NuGet pin(s) graded; "
+                   f"{baseline} unchanged pin(s) in staged pin "
+                   "files not graded")
+    return result("health", worst, "; ".join(details))
+
+
+def _health_vs_base(script, args):
+    """Default health: grade only pins changed vs the base ref.
+
+    Returns None when no pin files exist (caller falls through to
+    whole-file targets)."""
+    changed, total, base, degraded, errors, drift = \
+        _changed_pins_vs_base(getattr(args, "base", None))
+    if errors:
+        return result("health", "fail",
+                      "unreadable pin file(s): " + ", ".join(errors))
+    if changed is None:
+        return None
+    note = (" (base degraded to HEAD: no remote default "
+            "branch found; only uncommitted changes graded)"
+            if degraded else "")
+    npm_changed = _npm_changed_vs_base(base)
+    if not changed and not npm_changed:
+        return result("health", "skip",
+                      f"pins unchanged vs {base}{note}; "
+                      f"{total} baseline pin(s) not graded "
+                      "(zh health --full grades all)")
+    targets = _package_targets(changed)
+    targets += [["--npm", name] for name in npm_changed]
+    worst, details = _health_results(script, targets)
+    if drift:
+        details.append("version drift: " + drift)
+        if worst == "pass":
+            worst = "fail"
+    details.append(f"{len(set(changed))} pin(s) changed vs "
+                   f"{base}{note} graded; "
+                   f"{total - len(set(changed))} unchanged "
+                   "baseline pin(s) not graded")
     return result("health", worst, "; ".join(details))
 
 
@@ -636,6 +652,13 @@ def _changed_lines(staged_mode):
     code, out = run(cmd)
     if code != 0:
         return {}
+    changed = _parse_diff_hunks(out)
+    if not staged_mode:
+        _add_untracked_files(changed)
+    return changed  # deletion-only files keep an empty set: all lines pre-existing
+
+
+def _parse_diff_hunks(out):
     changed = {}
     current = None
     for line in out.splitlines():
@@ -650,16 +673,18 @@ def _changed_lines(staged_mode):
                 start = int(match.group(1))
                 count = int(match.group(2) or "1")
                 changed[current].update(range(start, start + count))
-    if not staged_mode:
-        _code, listing = run(["git", "ls-files", "--others",
-                              "--exclude-standard"])
-        for name in listing.splitlines():
-            path = pathlib.Path(name)
-            if path.is_file():
-                lines = len(path.read_text(
-                    encoding="utf-8", errors="ignore").splitlines())
-                changed[name] = set(range(1, lines + 1))
-    return changed  # deletion-only files keep an empty set: all lines pre-existing
+    return changed
+
+
+def _add_untracked_files(changed):
+    _code, listing = run(["git", "ls-files", "--others",
+                          "--exclude-standard"])
+    for name in listing.splitlines():
+        path = pathlib.Path(name)
+        if path.is_file():
+            lines = len(path.read_text(
+                encoding="utf-8", errors="ignore").splitlines())
+            changed[name] = set(range(1, lines + 1))
 
 
 def _materialize_index(changed):
@@ -767,6 +792,32 @@ def _write_temp_json(payload):
         return handle.name
 
 
+def _classify_format_diagnostics(out, changed):
+    """(blocking, pre_existing) counts for dotnet format output.
+
+    Diagnostics on changed lines block; unparsed error lines
+    (restore/build failures) always block."""
+    blocking = 0
+    pre_existing = 0
+    unparsed_errors = 0
+    for line in out.splitlines():
+        match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+        if not match:
+            if re.search(r"\berror\b", line, re.IGNORECASE):
+                unparsed_errors += 1
+            continue
+        path = pathlib.Path(match.group(1)).as_posix()
+        lineno = int(match.group(2))
+        matches = [p for p in changed
+                   if path == p or path.endswith("/" + p)]
+        rel = max(matches, key=len) if matches else None
+        if rel and lineno in changed[rel]:
+            blocking += 1
+        else:
+            pre_existing += 1
+    return blocking + unparsed_errors, pre_existing
+
+
 def _format_dotnet(args):
     if not shutil.which("dotnet"):
         return None
@@ -775,25 +826,7 @@ def _format_dotnet(args):
     code, out = run(_dotnet_format_cmd(args))
     if code != 0 and not args.fix and _diff_scope_active(args):
         changed = _changed_lines(args.staged)
-        blocking = 0
-        pre_existing = 0
-        unparsed_errors = 0
-        for line in out.splitlines():
-            match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
-            if not match:
-                if re.search(r"\berror\b", line, re.IGNORECASE):
-                    unparsed_errors += 1
-                continue
-            path = pathlib.Path(match.group(1)).as_posix()
-            lineno = int(match.group(2))
-            matches = [p for p in changed
-                       if path == p or path.endswith("/" + p)]
-            rel = max(matches, key=len) if matches else None
-            if rel and lineno in changed[rel]:
-                blocking += 1
-            else:
-                pre_existing += 1
-        blocking += unparsed_errors  # restore/build errors never downgrade
+        blocking, pre_existing = _classify_format_diagnostics(out, changed)
         if blocking == 0 and (blocking + pre_existing) > 0:
             print(f"format: {pre_existing} pre-existing diagnostic(s) "
                   "on unchanged lines counted, not blocking")
