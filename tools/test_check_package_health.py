@@ -258,24 +258,91 @@ class Health404Tests(unittest.TestCase):
                                side_effect=[(index, {}), err]), self.assertRaises(health.LookupFailed):
             health.fetch_nuget("Paged.Package")
 
-    def test_fetch_nuget_non404_http_is_lookup_failed(self):
+    def test_lookup_failure_is_unknown_warn(self):
+        import check_package_health as health
+        _pid, _ver, verdict, reasons, _facts = self._check(
+            health.LookupFailed("nuget.org HTTP 503"))
+        self.assertEqual("WARN", verdict)
+        self.assertIn("unknown", reasons[0])
+
+    def test_fetch_nuget_http_500_is_lookup_failed(self):
         import check_package_health as health
         import urllib.error
-        err = urllib.error.HTTPError("u", 503, "down", {}, None)
+        err = urllib.error.HTTPError("u", 500, "boom", {}, None)
         with mock.patch.object(health, "http_json", side_effect=err), self.assertRaises(health.LookupFailed):
             health.fetch_nuget("Down.Package")
 
-    def test_fetch_nuget_network_error_is_lookup_failed(self):
+    def test_fetch_nuget_network_failure_is_lookup_failed(self):
         import check_package_health as health
+        import urllib.error
         with mock.patch.object(health, "http_json",
-                               side_effect=OSError("dns")), self.assertRaises(health.LookupFailed):
-            health.fetch_nuget("Dns.Package")
+                               side_effect=urllib.error.URLError("down")), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Down.Package")
 
-    def test_fetch_nuget_non_dict_index_is_lookup_failed(self):
+    def test_fetch_nuget_non_object_index_is_lookup_failed(self):
         import check_package_health as health
-        with mock.patch.object(health, "http_json",
-                               return_value=(["not", "a", "dict"], {})), self.assertRaises(health.LookupFailed):
+        with mock.patch.object(health, "http_json", return_value=(["nope"], {})), self.assertRaises(health.LookupFailed):
             health.fetch_nuget("Odd.Package")
+
+    def test_fetch_nuget_entry_without_version_is_lookup_failed(self):
+        import check_package_health as health
+        index = {"items": [{"items": [{"catalogEntry": {"published": "2026-01-01"}}]}]}
+        with mock.patch.object(health, "http_json", return_value=(index, {})), self.assertRaises(health.LookupFailed):
+            health.fetch_nuget("Odd.Package")
+
+    def test_malformed_nuget_config_is_unknown_not_private(self):
+        import check_package_health as health
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), "<configuration><packageSources>")
+        self.assertEqual("WARN", verdict)
+
+    def test_clear_with_only_nuget_org_is_not_private(self):
+        import check_package_health as health
+        config = ('<configuration><packageSources><clear />'
+                  '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+                  '</packageSources></configuration>')
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("WARN", verdict)
+
+    def test_local_folder_source_is_private(self):
+        import check_package_health as health
+        config = ('<configuration><packageSources>'
+                  '<add key="local" value="../packages" />'
+                  '</packageSources></configuration>')
+        _pid, _ver, verdict, _reasons, _facts = self._check(
+            health.PackageNotFound("x"), config)
+        self.assertEqual("SKIP", verdict)
+
+    def test_npm_404_warns_not_found(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 404, "nf", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err):
+            _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
+                "nope-pkg", "^1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("not found on npm", reasons[0])
+
+    def test_npm_http_500_warns_unknown(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 500, "boom", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err):
+            _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
+                "down-pkg", "^1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("HTTP 500", reasons[0])
+
+    def test_npm_network_failure_warns_unknown(self):
+        import check_package_health as health
+        import urllib.error
+        with mock.patch.object(health, "http_json",
+                               side_effect=urllib.error.URLError("down")):
+            _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
+                "down-pkg", "^1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("unknown", reasons[0])
 
     def test_fetch_nuget_paged_page_success(self):
         import check_package_health as health
@@ -285,23 +352,6 @@ class Health404Tests(unittest.TestCase):
                                side_effect=[(index, {}), (page, {})]):
             entries = health.fetch_nuget("Paged.Package")
         self.assertEqual([e["version"] for e in entries], ["1.0.0"])
-
-    def test_npm_lookup_failure_is_unknown_warn(self):
-        import check_package_health as health
-        with mock.patch.object(health, "http_json",
-                               side_effect=OSError("dns")):
-            _name, _ver, verdict, reasons, _facts = \
-                health._check_npm_dependency("left-pad", "^1.0.0",
-                                             TODAY, {})
-        self.assertEqual("WARN", verdict)
-        self.assertIn("unknown", reasons[0])
-
-    def test_lookup_failure_is_unknown_warn(self):
-        import check_package_health as health
-        _pid, _ver, verdict, reasons, _facts = self._check(
-            health.LookupFailed("nuget.org HTTP 503"))
-        self.assertEqual("WARN", verdict)
-        self.assertIn("unknown", reasons[0])
 
 
 class FreshReviewFixHealthTests(unittest.TestCase):
