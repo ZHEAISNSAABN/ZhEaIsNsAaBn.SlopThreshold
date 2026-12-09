@@ -388,9 +388,15 @@ jobs:
         with:
           name: sonar-inputs
           path: artifacts
-      - name: Cache Sonar scanner plugins
+      # Restore and save are split so the save is a bounded step of its
+      # own: the combined action saves in a post-job step with no step
+      # timeout, and a stalled 442 MB upload on the home runner held the
+      # job until its 20-minute timeout cancelled a passed scan
+      # (2026-12-09, PR #65 run 48395296673).
+      - name: Restore Sonar scanner plugins cache
+        id: sonar-cache
         if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.sonar/cache
           key: sonar-cache-${{ runner.os }}-${{ vars.SONAR_PROJECT_KEY }}
@@ -414,6 +420,14 @@ jobs:
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
             -Dsonar.qualitygate.wait=true
             -Dsonar.scanner.skipJreProvisioning=true
+      - name: Save Sonar scanner plugins cache
+        if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != '' && steps.sonar-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.sonar/cache
+          key: sonar-cache-${{ runner.os }}-${{ vars.SONAR_PROJECT_KEY }}
 
   codeql:
     name: CodeQL security scan (ST-SEC-16)
