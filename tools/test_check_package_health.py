@@ -53,6 +53,54 @@ class TestNuGetGrading(unittest.TestCase):
         self.assertTrue(any("archived" in x for x in r))
         self.assertTrue(any("open PRs" in x for x in r))
 
+    def test_repo_tfm_net8_package_on_net10_repo_passes(self):
+        v, _r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("net8.0",))],
+                               GH_OK, TODAY, vulns=[], repo_tfms={"net10.0"})
+        self.assertEqual("PASS", v)
+
+    def test_repo_tfm_net11_package_on_net10_repo_fails(self):
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("net11.0",))],
+                              GH_OK, TODAY, vulns=[], repo_tfms={"net10.0"})
+        self.assertEqual("FAIL", v)
+        self.assertTrue(any("repo target frameworks" in x for x in r))
+
+    def test_multi_tfm_repo_needs_every_target_satisfied(self):
+        v, _r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("net9.0",))],
+                               GH_OK, TODAY, vulns=[], repo_tfms={"net8.0", "net10.0"})
+        self.assertEqual("WARN", v)  # fits net10.0 project; per-project restore decides
+        v2, _r2, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("net8.0",))],
+                                 GH_OK, TODAY, vulns=[], repo_tfms={"net8.0", "net10.0"})
+        self.assertEqual("PASS", v2)
+
+    def test_corrupt_github_cache_is_a_miss_not_a_crash(self):
+        import check_package_health as health
+        with mock.patch.object(health, "_github_cache",
+                               return_value={"o/r": {"date": "not-a-date",
+                                                     "data": {}}}), \
+                mock.patch.object(health, "_fetch_github_live",
+                                  return_value={"archived": False}) as live:
+            data = health.fetch_github("o", "r")
+        self.assertEqual(data, {"archived": False})
+        live.assert_called_once()
+
+    def test_no_repo_tfm_framework_unknown_never_fails(self):
+        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("net48",))],
+                              GH_OK, TODAY, vulns=[], repo_tfms=set())
+        self.assertEqual("WARN", v)
+        self.assertTrue(any("unchecked" in x for x in r))
+
+    def test_github_403_is_unknown_not_fail(self):
+        import check_package_health as health
+        import urllib.error
+        err = urllib.error.HTTPError("u", 403, "rate", {}, None)
+        with mock.patch.object(health, "http_json", side_effect=err), \
+                mock.patch.object(health, "_github_cache", return_value={}):
+            data = health.fetch_github("o", "r")
+        self.assertTrue(data.get("rate_limited"))
+        v, _r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")],
+                               data, TODAY, vulns=[])
+        self.assertNotEqual("FAIL", v)
+
     def test_compat_only_tfm_warns(self):
         v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("netstandard2.0",))], GH_OK, TODAY)
         self.assertEqual("WARN", v)
@@ -341,7 +389,7 @@ class FreshReviewFixHealthTests(unittest.TestCase):
             results = []
             with mock.patch.object(
                     health, "check_nuget_package",
-                    side_effect=lambda pid, ver, today, ex: (pid, ver, "PASS", [], {})):
+                    side_effect=lambda pid, ver, today, ex, *a: (pid, ver, "PASS", [], {})):
                 health._collect_csproj_results(
                     args, datetime.date(2026, 12, 8), {}, results)
             warns = [r for r in results if r[2] == "WARN"]

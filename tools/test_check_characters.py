@@ -12,6 +12,15 @@ class TestCharacters(unittest.TestCase):
         p.write_text(content, encoding="utf-8")
         return p
 
+    def test_diff_scope_counts_preexisting_not_blocking(self):
+        from check_characters import analyze_file
+        p = self._file("a.cs", 'var a = \u201cold\u201d;\nvar b = "new";\n')
+        scoped = analyze_file(p, "code", only_lines={2})
+        self.assertEqual(sum(scoped["buckets"].values()), 0)
+        self.assertGreater(scoped["skipped"], 0)
+        unscoped = analyze_file(p, "code")
+        self.assertGreater(sum(unscoped["buckets"].values()), 0)
+
     def test_clean_ascii_passes(self):
         p = self._file("a.cs", "public class A { /* plain */ }\n")
         self.assertEqual(check_file(p, True), [])

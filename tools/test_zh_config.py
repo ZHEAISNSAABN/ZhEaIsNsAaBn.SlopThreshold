@@ -1051,6 +1051,54 @@ class FreshReviewFixTests(unittest.TestCase):
         changed, total = zh._changed_pins(["Directory.Packages.props"])
         self.assertEqual((changed, total), ([], 0))
 
+    def test_changed_lines_parses_hunks(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "base"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "a.txt").write_text("one\nTWO\nthree\nfour\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        changed = zh._changed_lines(True)
+        self.assertEqual(changed.get("a.txt"), {2, 4})
+
+    def test_changed_lines_deletion_only_file_kept(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "base"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "a.txt").write_text("one\nthree\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        changed = zh._changed_lines(True)
+        self.assertIn("a.txt", changed)
+
+    def test_changed_pins_vs_base(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="3.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "pins"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="4.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        changed, total, base, _degraded, errors, _drift = zh._changed_pins_vs_base("HEAD")
+        self.assertEqual(errors, [])
+        self.assertEqual(changed, [("Serilog", "4.0.0")])
+        self.assertEqual(total, 1)
+
     def test_props_pins_all_xml_forms(self):
         pins = zh._props_pins(
             '<Project><ItemGroup>'
