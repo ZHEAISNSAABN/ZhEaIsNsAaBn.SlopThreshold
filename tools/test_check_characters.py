@@ -129,9 +129,9 @@ class ChangedLinesFileTests(unittest.TestCase):
             _read_cli_json_file(str(p))
 
     def test_refuses_missing_file(self):
+        missing = str(pathlib.Path(tempfile.mkdtemp()) / "nope.json")
         with self.assertRaises(SystemExit):
-            _read_cli_json_file(
-                str(pathlib.Path(tempfile.mkdtemp()) / "nope.json"))
+            _read_cli_json_file(missing)
 
     def test_main_with_changed_lines_file(self):
         d = tempfile.mkdtemp()
