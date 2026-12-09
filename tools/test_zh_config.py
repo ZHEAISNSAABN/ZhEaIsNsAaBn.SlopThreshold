@@ -1099,6 +1099,166 @@ class FreshReviewFixTests(unittest.TestCase):
         self.assertEqual(changed, [("Serilog", "4.0.0")])
         self.assertEqual(total, 1)
 
+    def test_neutral_guide_wrong_shape_is_error(self):
+        self.assertIn("must be true or false",
+                      zh._zh_config_shape_error({"neutral_guide": "yes"}))
+        self.assertEqual(zh._zh_config_shape_error({"neutral_guide": True}), "")
+
+    def test_check_tags_passes_neutral_flag_from_config(self):
+        captured = {}
+
+        def fake_run(cmd, cwd=None):
+            captured["cmd"] = cmd
+            return 0, "tags ok"
+
+        with (mock.patch.object(zh, "ZH_CONFIG", {"neutral_guide": True}),
+              mock.patch.object(zh, "find_tool", return_value="validator.py"),
+              mock.patch.object(zh, "find_guide", return_value="docs/STYLE_GUIDE.md"),
+              mock.patch.object(zh, "run", fake_run)):
+            outcome = zh.check_tags(types.SimpleNamespace(guide=None))
+        self.assertEqual(outcome["status"], "pass")
+        self.assertIn("--neutral", captured["cmd"])
+
+    def test_pins_in_text_csproj_inline_refs(self):
+        pins = zh._pins_in_text(
+            "App.csproj",
+            '<PackageReference Include="Serilog" Version="4.0.0" />')
+        self.assertEqual(pins, {"Serilog": "4.0.0"})
+
+    def test_changed_pins_ignores_non_pin_files(self):
+        self.assertEqual(zh._changed_pins(["README.md"]), ([], 0))
+
+    def test_changed_pins_new_staged_props_grades_every_pin(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="4.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        changed, total = zh._changed_pins(["Directory.Packages.props"])
+        self.assertEqual(changed, [("Serilog", "4.0.0")])
+        self.assertEqual(total, 1)
+
+    def test_changed_pins_unparsable_baseline_grades_every_pin(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Packages.props").write_text(
+            "<Project><PackageVersion Include=\"X\"\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "broken pins"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="4.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        changed, _total = zh._changed_pins(["Directory.Packages.props"])
+        self.assertEqual(changed, [("Serilog", "4.0.0")])
+
+    def test_changed_pins_malformed_staged_props_raises(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Packages.props").write_text(
+            "<Project><PackageVersion Include=\"X\"\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        with self.assertRaises(RuntimeError):
+            zh._changed_pins(["Directory.Packages.props"])
+
+    def test_changed_pins_git_show_index_failure_raises(self):
+        def fake_run(cmd, cwd=None):
+            if cmd[:2] == ["git", "show"]:
+                return 1, "fatal"
+            return 0, ""
+
+        with mock.patch.object(zh, "run", fake_run), self.assertRaises(RuntimeError):
+            zh._changed_pins(["Directory.Packages.props"])
+
+    def test_changed_pins_git_show_head_failure_raises(self):
+        props = ('<Project><ItemGroup>'
+                 '<PackageVersion Include="Serilog" Version="4.0.0" />'
+                 '</ItemGroup></Project>')
+
+        def fake_run(cmd, cwd=None):
+            if cmd[:2] == ["git", "show"] and cmd[2].startswith(":"):
+                return 0, props
+            if cmd[:2] == ["git", "show"]:
+                return 1, "fatal"
+            return 0, ""
+
+        with mock.patch.object(zh, "run", fake_run), self.assertRaises(RuntimeError):
+            zh._changed_pins(["Directory.Packages.props"])
+
+    def test_check_health_staged_malformed_props_fails(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Packages.props").write_text(
+            "<Project><PackageVersion Include=\"X\"\n", encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        with (mock.patch.object(zh, "find_tool", return_value="health.py"),
+              mock.patch.object(zh, "staged_files",
+                                return_value=["Directory.Packages.props"])):
+            outcome = zh.check_health(types.SimpleNamespace(staged=True))
+        self.assertEqual(outcome["status"], "fail")
+
+    def test_check_health_staged_grades_changed_pins(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="3.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "pins"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="4.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        with (mock.patch.object(zh, "find_tool", return_value="health.py"),
+              mock.patch.object(zh, "staged_files",
+                                return_value=["Directory.Packages.props"]),
+              mock.patch.object(zh, "_health_results",
+                                return_value=("pass", ["graded"]))):
+            outcome = zh.check_health(types.SimpleNamespace(staged=True))
+        self.assertEqual(outcome["status"], "pass")
+        self.assertIn("1 changed NuGet pin(s) graded", outcome["detail"])
+
+    def test_staged_text_raises_when_show_fails_but_path_exists(self):
+        def fake_run(cmd):
+            if cmd[1] == "show":
+                return 1, ""
+            return 0, ""
+
+        with (mock.patch.object(zh, "run", side_effect=fake_run),
+              self.assertRaises(RuntimeError)):
+            zh._staged_text("Directory.Packages.props", "HEAD")
+
+    def test_staged_health_npm_and_unchanged_paths(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "package.json").write_text(
+            '{"dependencies": {"left-pad": "^1.0.0"}}\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        args = types.SimpleNamespace(staged=True)
+        with mock.patch.object(zh, "find_tool", return_value="health.py"), \
+                mock.patch.object(zh, "_health_results",
+                                  return_value=("pass", ["ok"])) as results:
+            outcome = zh.check_health(args)
+        self.assertEqual(outcome["status"], "pass")
+        targets = results.call_args[0][1]
+        self.assertIn(["--npm", "package.json"], targets)
+
+
     def test_props_pins_all_xml_forms(self):
         pins = zh._props_pins(
             '<Project><ItemGroup>'
