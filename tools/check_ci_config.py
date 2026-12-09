@@ -478,7 +478,7 @@ SECRET_NAME_RE = re.compile(r"password|secret|token|api[_-]?key",
                             re.IGNORECASE)
 
 
-def _inline_secret_value(raw):
+def _inline_literal_value(raw):
     """The literal secret in a YAML value, or None for references."""
     value = raw.strip().strip("'\"")
     if not value or value.startswith(("$(", "$[")) \
@@ -487,9 +487,9 @@ def _inline_secret_value(raw):
     return value
 
 
-def _azure_secret_findings(path, lines):
+def _azure_inline_findings(path, lines):
     findings = []
-    pending_secret = None
+    pending_name = None
     for lineno, line in enumerate(lines, 1):
         if re.search(r"persistCredentials\s*:\s*true", line, re.IGNORECASE):
             findings.append((str(path), lineno,
@@ -499,18 +499,18 @@ def _azure_secret_findings(path, lines):
         stripped = line.lstrip()
         named = re.match(r"-?\s*name\s*:\s*(\S+)", stripped)
         if named:
-            pending_secret = named.group(1) if SECRET_NAME_RE.search(
+            pending_name = named.group(1) if SECRET_NAME_RE.search(
                 named.group(1)) else None
             continue
-        pending_secret, finding = _azure_value_finding(
-            path, lineno, stripped, pending_secret)
+        pending_name, finding = _azure_value_finding(
+            path, lineno, stripped, pending_name)
         if finding:
             findings.append(finding)
             continue
-        secret = _yaml_pair(stripped)
-        if secret and SECRET_NAME_RE.search(secret[0]) \
+        pair = _yaml_pair(stripped)
+        if pair and SECRET_NAME_RE.search(pair[0]) \
                 and "isSecret" not in line \
-                and _inline_secret_value(secret[1]):
+                and _inline_literal_value(pair[1]):
             findings.append((str(path), lineno,
                              "ERROR ST-SEC-15: inline secret value in "
                              "pipeline YAML; use a secret variable "
@@ -533,15 +533,15 @@ def _yaml_pair(stripped):
     return key, value.strip()
 
 
-def _azure_value_finding(path, lineno, stripped, pending_secret):
+def _azure_value_finding(path, lineno, stripped, pending_name):
     """Bind a name:/value: pair; only the immediate value: line binds."""
-    if not pending_secret:
+    if not pending_name:
         return None, None
     pair = _yaml_pair(stripped)
     if not pair or pair[0] != "value":
         return None, None
     finding = None
-    if _inline_secret_value(pair[1]):
+    if _inline_literal_value(pair[1]):
         # The variable name stays out of the message: findings are
         # printed, and secret-adjacent text does not belong in logs
         # (the file:line identifies the variable).
@@ -554,7 +554,7 @@ def _azure_value_finding(path, lineno, stripped, pending_secret):
 
 def _azure_findings(path, lines, text):
     """Azure Pipelines checks: no GitHub permissions-key demand."""
-    findings = _azure_secret_findings(path, lines)
+    findings = _azure_inline_findings(path, lines)
     jobs = len(re.findall(r"^\s*-\s*job\s*:", text, re.MULTILINE))
     timeouts = len(re.findall(r"timeoutInMinutes\s*:", text))
     if jobs and timeouts < jobs:
@@ -598,7 +598,7 @@ def _env_pair(line):
     return None
 
 
-def _compose_secret_findings(path, name, start, block):
+def _compose_inline_findings(path, name, start, block):
     findings = []
     for offset, line in enumerate(block):
         if line.lstrip().startswith("#"):
@@ -656,7 +656,7 @@ def _compose_findings(path, lines):
             findings.append((str(path), start,
                              f"WARN ST-COMPOSE-04: service {name} has no "
                              "restart policy"))
-        findings.extend(_compose_secret_findings(path, name, start, block))
+        findings.extend(_compose_inline_findings(path, name, start, block))
     return findings
 
 
