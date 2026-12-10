@@ -11,12 +11,12 @@ name: pack-self-test
 on:
   workflow_dispatch:
   pull_request:
-    branches: [ Dev ]
+    branches: [ Dev, UAT, Prod ]
     paths:
       - 'packs/**'
       - 'tools/**'
   push:
-    branches: [ Dev ]
+    branches: [ Dev, UAT, Prod ]
     paths:
       - 'packs/**'
       - 'tools/**'
