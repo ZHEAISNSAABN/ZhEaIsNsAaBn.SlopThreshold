@@ -1,4 +1,4 @@
-"""Coverage for skill/stack_code_review/build_variants.py and the PyPI
+"""Coverage for skill/slopthreshold_review/build_variants.py and the PyPI
 package assemblers, using fake source trees in temp dirs. Unittest style."""
 
 import contextlib
@@ -23,7 +23,7 @@ def load_module(name, path):
     return module
 
 
-bv = load_module("build_variants", ROOT / "skill" / "stack_code_review" / "build_variants.py")
+bv = load_module("build_variants", ROOT / "skill" / "slopthreshold_review" / "build_variants.py")
 
 GUIDE = """# Guide
 
@@ -74,26 +74,40 @@ class BuildVariantsTests(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             self.assertEqual(bv.build(), 0)
         dist = self.here / "dist"
-        v1 = dist / "v1-public" / "stack_code_review"
-        self.assertTrue((v1 / "skill.yaml").is_file())
-        self.assertFalse((v1 / "modules").exists())
-        guide = (v1 / "references" / "style-guide.md").read_text(encoding="utf-8")
+        core = dist / "core" / "slopthreshold_review"
+        self.assertTrue((core / "skill.yaml").is_file())
+        self.assertFalse((core / "modules").exists())
+        guide = (core / "references" / "style-guide.md").read_text(encoding="utf-8")
         self.assertNotIn("ZhEaIsNsAaBn", guide)
         self.assertIn("ST-LIB-01", guide)
-        skill = (v1 / "SKILL.md").read_text(encoding="utf-8")
+        skill = (core / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Muse only line.", skill)
         self.assertNotIn("Standard only line.", skill)
         self.assertNotIn("SonarQube mode", skill)
         self.assertIn("connector", skill)
         self.assertNotIn("/home/user", skill)
-        v3 = dist / "v3-full" / "stack_code_review_full"
-        self.assertTrue((v3 / "modules" / "house-libraries.md").is_file())
-        std = dist / "standard" / "stack-code-review"
+        zh = dist / "zheaisnsaabn" / "slopthreshold_review_zheaisnsaabn"
+        self.assertTrue((zh / "modules" / "house-libraries.md").is_file())
+        std = dist / "standard" / "slopthreshold-review"
         body = (std / "SKILL.md").read_text(encoding="utf-8")
-        self.assertTrue(body.startswith("---\nname: stack-code-review"))
+        self.assertTrue(body.startswith("---\nname: slopthreshold-review"))
         self.assertIn("Standard only line.", body)
         self.assertNotIn("Muse only line.", body)
         self.assertIn("All variants built", buf.getvalue())
+
+    def test_muse_editions_name_their_own_folder(self):
+        (self.here / "SKILL.source.md").write_text(
+            SKILL + "\n<!-- muse-only -->\nRefs: `~/workspace/custom-skills/slopthreshold_review/references/`\n<!-- /muse-only -->\n",
+            encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(bv.build(), 0)
+        dist = self.here / "dist"
+        core = (dist / "core" / "slopthreshold_review" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("custom-skills/slopthreshold_review/references/", core)
+        zh = (dist / "zheaisnsaabn" / "slopthreshold_review_zheaisnsaabn" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("custom-skills/slopthreshold_review_zheaisnsaabn/references/", zh)
+        self.assertNotIn("custom-skills/slopthreshold_review/references/", zh)
 
     def test_house_token_leak_fails(self):
         (self.here / "references" / "dotnet.md").write_text("uses ZhEaIsNsAaBn.Sql\n", encoding="utf-8")
@@ -140,9 +154,9 @@ class BuildVariantsTests(unittest.TestCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self.assertEqual(bv.build(), 0)
-        body = (self.here / "dist" / "standard" / "stack-code-review-full" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("description: >-\n  Full house edition", body)
-        self.assertIn("SlopThreshold: .NET", body)
+        body = (self.here / "dist" / "standard" / "slopthreshold-review-zheaisnsaabn" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("description: >-\n  SlopThreshold Review (ZhEaIsNsAaBn Libraries):", body)
+        self.assertIn("against the ZhEaIsNsAaBn Generalized Style Guide", body)
 
     def test_validate_standard_identity(self):
         failures = []

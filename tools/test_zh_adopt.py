@@ -43,6 +43,55 @@ def _fake_pack_source(root):
     return root
 
 
+class PinFeedFilteringTests(unittest.TestCase):
+    def _context(self, referenced=(), pack_refs=(), house=False):
+        zh._ADOPT_CONTEXT.update({
+            "referenced": {r.lower() for r in referenced},
+            "pack_refs": {r.lower() for r in pack_refs},
+            "house_mode": house, "neutral": False, "set": True})
+        self.addCleanup(zh._ADOPT_CONTEXT.update,
+                        {"referenced": set(), "pack_refs": set(),
+                         "house_mode": False, "neutral": False, "set": False})
+
+    def test_house_pin_skipped_outside_house_mode(self):
+        self._context(referenced={"Serilog"})
+        existing = b"<Project>\n</Project>\n"
+        incoming = (b"<Project><ItemGroup>"
+                    b'<PackageVersion Include="ZhEaIsNsAaBn.LayerResponse" Version="0.9.0" />'
+                    b'<PackageVersion Include="Serilog" Version="4.0.0" />'
+                    b'<PackageVersion Include="Unreferenced" Version="1.0.0" />'
+                    b"</ItemGroup></Project>")
+        merged, notes = zh._merge_packages_props(existing, incoming)
+        text = merged.decode()
+        self.assertIn("Serilog", text)
+        self.assertNotIn("LayerResponse", text)
+        self.assertNotIn("Unreferenced", text)
+        self.assertTrue(any("house package skipped" in n for n in notes))
+
+    def test_house_pin_added_in_house_mode(self):
+        self._context(house=True)
+        merged, _notes = zh._merge_packages_props(
+            b"<Project>\n</Project>\n",
+            b'<Project><PackageVersion Include="ZhEaIsNsAaBn.LayerResponse" Version="0.9.0" /></Project>')
+        self.assertIn("LayerResponse", merged.decode())
+
+    def test_nuget_merge_preserves_sources_and_skips_brand_feed(self):
+        self._context()
+        existing = (b'<configuration><packageSources>'
+                    b'<add key="acig" value="https://pkgs.dev.azure.com/acig/feed" />'
+                    b'</packageSources></configuration>')
+        incoming = (b'<configuration><packageSources>'
+                    b'<add key="github" value="https://nuget.pkg.github.com/ZHEAISNSAABN/index.json" />'
+                    b'<add key="nuget.org" value="https://api.nuget.org/v3/index.json" />'
+                    b'</packageSources></configuration>')
+        merged, notes = zh._merge_nuget_config(existing, incoming)
+        text = merged.decode()
+        self.assertIn("pkgs.dev.azure.com", text)
+        self.assertIn("api.nuget.org", text)
+        self.assertNotIn("nuget.pkg.github.com", text)
+        self.assertTrue(any("brand feed skipped" in n for n in notes))
+
+
 class AdoptTests(unittest.TestCase):
     def _adopt(self, pip):
         tmp = tempfile.mkdtemp()

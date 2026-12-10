@@ -101,13 +101,13 @@ class TagsHealthCharsTests(ZhTestCase):
         with mock.patch.object(zh, "run", side_effect=[(0, "ok"), (1, "FAIL bad")]):
             worst, details = zh._health_results(pathlib.Path("h.py"), [["--props", "a"], ["--npm", "b"]])
         self.assertEqual(worst, "fail")
-        self.assertEqual(details, ["ok", "FAIL bad"])
+        self.assertEqual(details, ["a: ok", "b: FAIL bad"])
 
     def test_check_health_paths(self):
         with mock.patch.object(zh, "find_tool", return_value=None):
             self.assertEqual(zh.check_health(args())["status"], "skip")
         with mock.patch.object(zh, "find_tool", return_value=pathlib.Path("h.py")):
-            self.assertEqual(zh.check_health(args())["detail"], "no Directory.Packages.props or package.json")
+            self.assertEqual(zh.check_health(args())["detail"], "no Directory.Packages.props, .csproj, or package.json found (root or nested app roots)")
             with mock.patch.object(zh, "staged_files", return_value=[]):
                 self.assertEqual(zh.check_health(args(staged=True))["detail"], "pins unchanged")
         self.write("package.json")
@@ -151,7 +151,7 @@ class FormatLintSecretsTests(ZhTestCase):
     def test_format_dotnet_and_prettier(self):
         with mock.patch.object(zh.shutil, "which", return_value=None):
             self.assertIsNone(zh._format_dotnet(args()))
-            self.assertIsNone(zh._format_prettier(args()))
+            self.assertEqual(zh._format_prettier(args()), [])
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/dotnet"):
             self.assertIsNone(zh._format_dotnet(args()))  # no project
         self.write("App.csproj")
@@ -159,17 +159,18 @@ class FormatLintSecretsTests(ZhTestCase):
              mock.patch.object(zh, "run", return_value=(0, "")):
             self.assertEqual(zh._format_dotnet(args()), ("dotnet-format", 0))
         self.write(".prettierrc.json")
+        self.write("package.json")
         pathlib.Path("node_modules").mkdir()
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/npx"), \
              mock.patch.object(zh, "run", return_value=(1, "")):
-            self.assertEqual(zh._format_prettier(args()), ("prettier", 1))
+            self.assertEqual(zh._format_prettier(args()), [("prettier", 1)])
 
     def test_check_format_skip_and_run(self):
         with mock.patch.object(zh, "_format_dotnet", return_value=None), \
-             mock.patch.object(zh, "_format_prettier", return_value=None):
+             mock.patch.object(zh, "_format_prettier", return_value=[]):
             self.assertEqual(zh.check_format(args())["status"], "skip")
         with mock.patch.object(zh, "_format_dotnet", return_value=("dotnet-format", 1)), \
-             mock.patch.object(zh, "_format_prettier", return_value=None):
+             mock.patch.object(zh, "_format_prettier", return_value=[]):
             self.assertEqual(zh.check_format(args())["status"], "fail")
 
     def test_node_linter_ready(self):
@@ -186,17 +187,18 @@ class FormatLintSecretsTests(ZhTestCase):
         self.assertEqual(zh._lint_files(args(), [], (".ts",), ["src"]), ["src"])
 
     def test_lint_eslint_stylelint(self):
+        self.write("package.json")
         with mock.patch.object(zh, "_node_linter_ready", return_value=False):
-            self.assertIsNone(zh._lint_eslint(args(), []))
-            self.assertIsNone(zh._lint_stylelint(args(), []))
+            self.assertEqual(zh._lint_eslint(args(), []), [])
+            self.assertEqual(zh._lint_stylelint(args(), []), [])
         with mock.patch.object(zh, "_node_linter_ready", return_value=True), \
              mock.patch.object(zh, "_lint_files", return_value=[]):
-            self.assertIsNone(zh._lint_eslint(args(), []))
+            self.assertEqual(zh._lint_eslint(args(), []), [])
         with mock.patch.object(zh, "_node_linter_ready", return_value=True), \
              mock.patch.object(zh, "_lint_files", return_value=["a.ts"]), \
              mock.patch.object(zh, "run", return_value=(0, "")):
-            self.assertEqual(zh._lint_eslint(args(), []), ("eslint", 0))
-            self.assertEqual(zh._lint_stylelint(args(), []), ("stylelint", 0))
+            self.assertEqual(zh._lint_eslint(args(), []), [("eslint", 0)])
+            self.assertEqual(zh._lint_stylelint(args(), []), [("stylelint", 0)])
 
     def test_lint_actionlint_hadolint(self):
         with mock.patch.object(zh.shutil, "which", return_value=None):
@@ -219,14 +221,14 @@ class FormatLintSecretsTests(ZhTestCase):
         self.assertIn("npm ci", zh._lint_skip_hint())
         pathlib.Path("node_modules").mkdir()
         self.assertEqual(zh._lint_skip_hint(), "no linters apply")
-        with mock.patch.object(zh, "_lint_eslint", return_value=None), \
-             mock.patch.object(zh, "_lint_stylelint", return_value=None), \
+        with mock.patch.object(zh, "_lint_eslint", return_value=[]), \
+             mock.patch.object(zh, "_lint_stylelint", return_value=[]), \
              mock.patch.object(zh, "_lint_actionlint", return_value=None), \
              mock.patch.object(zh, "_lint_hadolint", return_value=None), \
              mock.patch.object(zh, "_lint_ruff", return_value=None):
             self.assertEqual(zh.check_lint(args())["status"], "skip")
-        with mock.patch.object(zh, "_lint_eslint", return_value=("eslint", 0)), \
-             mock.patch.object(zh, "_lint_stylelint", return_value=None), \
+        with mock.patch.object(zh, "_lint_eslint", return_value=[("eslint", 0)]), \
+             mock.patch.object(zh, "_lint_stylelint", return_value=[]), \
              mock.patch.object(zh, "_lint_actionlint", return_value=None), \
              mock.patch.object(zh, "_lint_hadolint", return_value=None), \
              mock.patch.object(zh, "_lint_ruff", return_value=("ruff", 0)):
@@ -462,6 +464,7 @@ class AdoptTests(ZhTestCase):
         root = self._pack()
         target = pathlib.Path(self.tmp) / "target"
         target.mkdir()
+        (target / "package.json").write_text("{}\n", encoding="utf-8")
         os.chdir(target)
         buf = io.StringIO()
         with mock.patch.object(zh, "pack_source", return_value=root), \
@@ -612,6 +615,187 @@ class DispatchTests(ZhTestCase):
         self.write("a.py")
         with mock.patch.object(zh, "_collect_hook_findings", return_value=[]):
             self.assertEqual(zh.main(["hook", "a.py"]), 0)
+
+
+class DiffScopeTests(ZhTestCase):
+    def test_unquote_git_path_plain(self):
+        self.assertEqual(zh._unquote_git_path("b/a.cs"), "b/a.cs")
+
+    def test_unquote_git_path_cquoted(self):
+        self.assertEqual(
+            zh._unquote_git_path('"b/caf\\303\\251.cs"'), "b/café.cs")
+
+    def test_parse_diff_hunks(self):
+        out = ("diff --git a/a.cs b/a.cs\n+++ b/a.cs\n"
+               "@@ -1,2 +1,3 @@\n+line\n+++ b/deleted.cs\n"
+               "@@ -1,2 +0,0 @@\n")
+        changed = zh._parse_diff_hunks(out)
+        self.assertEqual(changed["a.cs"], {1, 2, 3})
+        self.assertEqual(changed["deleted.cs"], set())
+
+    def test_changed_lines_git_failure(self):
+        with mock.patch.object(zh, "run", return_value=(1, "fatal")):
+            self.assertEqual(zh._changed_lines(True), {})
+
+    def test_changed_lines_worktree_adds_untracked(self):
+        self.write("new.cs", "a\nb\n")
+
+        def fake_run(cmd, **kw):
+            if "diff" in cmd:
+                return 0, "+++ b/tracked.cs\n@@ -0,0 +5 @@\n"
+            return 0, "new.cs\n"
+
+        with mock.patch.object(zh, "run", side_effect=fake_run):
+            changed = zh._changed_lines(False)
+        self.assertEqual(changed["tracked.cs"], {5})
+        self.assertEqual(changed["new.cs"], {1, 2})
+
+    def test_materialize_index_skips_unreadable(self):
+        def fake_run(cmd, **kw):
+            if cmd[-1] == ":good.cs":
+                return 0, "content\n"
+            return 1, ""
+
+        with mock.patch.object(zh, "run", side_effect=fake_run):
+            root, kept = zh._materialize_index(
+                {"good.cs": {1}, "gone.cs": {2}})
+        self.assertEqual(kept, {"good.cs": {1}})
+        self.assertEqual(
+            (pathlib.Path(root) / "good.cs").read_text(
+                encoding="utf-8"), "content\n")
+
+    def test_write_temp_json_roundtrip(self):
+        name = zh._write_temp_json({"a.cs": [1, 2]})
+        self.addCleanup(pathlib.Path(name).unlink, missing_ok=True)
+        self.assertEqual(json.loads(pathlib.Path(name).read_text(
+            encoding="utf-8")), {"a.cs": [1, 2]})
+
+    def test_diff_scope_whole_file_config(self):
+        with mock.patch.dict(zh.ZH_CONFIG, {"hook_scope": "whole-file"}):
+            self.assertFalse(zh._diff_scope_active(args(staged=True)))
+        with mock.patch.dict(zh.ZH_CONFIG, {}, clear=True):
+            self.assertTrue(zh._diff_scope_active(args(staged=True)))
+            self.assertFalse(zh._diff_scope_active(args()))
+
+    def test_classify_format_diagnostics(self):
+        out = ("C:/repo/src/A.cs(3,1): error WHITESPACE: fix\n"
+               "C:/repo/src/A.cs(9,1): error WHITESPACE: fix\n"
+               "error MSB1003: specify a project\n")
+        blocking, pre = zh._classify_format_diagnostics(
+            out, {"src/A.cs": {3}})
+        self.assertEqual(blocking, 2)  # changed-line + unparsed error
+        self.assertEqual(pre, 1)
+
+    def test_format_dotnet_diff_scope_downgrades(self):
+        out = "C:/repo/A.cs(9,1): error WHITESPACE: fix\n"
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/dotnet"), \
+                mock.patch.object(zh, "_has_dotnet_project", return_value=True), \
+                mock.patch.object(zh, "run", return_value=(1, out)), \
+                mock.patch.object(zh, "_diff_scope_active", return_value=True), \
+                mock.patch.object(zh, "_changed_lines",
+                                  return_value={"A.cs": {3}}):
+            self.assertEqual(zh._format_dotnet(args()), ("dotnet-format", 0))
+
+    def test_format_dotnet_blocking_stays(self):
+        out = "C:/repo/A.cs(3,1): error WHITESPACE: fix\n"
+        with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/dotnet"), \
+                mock.patch.object(zh, "_has_dotnet_project", return_value=True), \
+                mock.patch.object(zh, "run", return_value=(1, out)), \
+                mock.patch.object(zh, "_diff_scope_active", return_value=True), \
+                mock.patch.object(zh, "_changed_lines",
+                                  return_value={"A.cs": {3}}):
+            self.assertEqual(zh._format_dotnet(args()), ("dotnet-format", 1))
+
+    def test_check_chars_diff_scope_staged(self):
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            return 0, "chars: ok"
+
+        with mock.patch.object(zh, "staged_files", return_value=["a.cs"]), \
+                mock.patch.object(zh, "_diff_scope_active", return_value=True), \
+                mock.patch.object(zh, "_changed_lines",
+                                  return_value={"a.cs": {2}}), \
+                mock.patch.object(zh, "_materialize_index",
+                                  return_value=(self.tmp, {"a.cs": {2}})), \
+                mock.patch.object(zh, "run", side_effect=fake_run):
+            outcome = zh.check_chars(args(staged=True))
+        self.assertEqual(outcome["status"], "pass")
+        self.assertIn("--changed-lines-file", seen["cmd"])
+
+
+class HealthVsBaseTests(ZhTestCase):
+    def _script(self):
+        return pathlib.Path(self.tmp) / "health.py"
+
+    def test_vs_base_errors_fail(self):
+        with mock.patch.object(zh, "_changed_pins_vs_base",
+                               return_value=(None, 0, "HEAD", True,
+                                             ["props (bad)"], "")):
+            outcome = zh._health_vs_base(self._script(), args())
+        self.assertEqual(outcome["status"], "fail")
+
+    def test_vs_base_no_pin_files_falls_through(self):
+        with mock.patch.object(zh, "_changed_pins_vs_base",
+                               return_value=(None, 0, "HEAD", True, [], "")):
+            self.assertIsNone(zh._health_vs_base(self._script(), args()))
+
+    def test_vs_base_unchanged_skips(self):
+        with mock.patch.object(zh, "_changed_pins_vs_base",
+                               return_value=([], 3, "abc123", False, [], "")), \
+                mock.patch.object(zh, "_npm_changed_vs_base",
+                                  return_value=[]):
+            outcome = zh._health_vs_base(self._script(), args())
+        self.assertEqual(outcome["status"], "skip")
+        self.assertIn("3 baseline pin(s)", outcome["detail"])
+
+    def test_vs_base_drift_fails_pass(self):
+        with mock.patch.object(zh, "_changed_pins_vs_base",
+                               return_value=([("A", "1.0"), ("A", "2.0")],
+                                             2, "abc123", False, [],
+                                             "a (1.0, 2.0)")), \
+                mock.patch.object(zh, "_npm_changed_vs_base",
+                                  return_value=["package.json"]), \
+                mock.patch.object(zh, "_health_results",
+                                  return_value=("pass", ["ok"])):
+            outcome = zh._health_vs_base(self._script(), args())
+        self.assertEqual(outcome["status"], "fail")
+        self.assertIn("version drift", outcome["detail"])
+
+    def test_staged_env_restored(self):
+        os.environ["ZH_HEALTH_CACHE_ONLY"] = "0"
+        self.addCleanup(os.environ.pop, "ZH_HEALTH_CACHE_ONLY", None)
+        with mock.patch.object(zh, "_changed_pins",
+                               return_value=([("A", "1.0")], 1)), \
+                mock.patch.object(zh, "_health_results",
+                                  return_value=("pass", ["ok"])):
+            outcome = zh._health_staged(self._script(),
+                                        ["Directory.Packages.props"])
+        self.assertEqual(outcome["status"], "pass")
+        self.assertEqual(os.environ.get("ZH_HEALTH_CACHE_ONLY"), "0")
+
+    def test_npm_changed_vs_base(self):
+        self.write("package.json", "{}")
+
+        def fake_run(cmd, **kw):
+            if "diff" in cmd:
+                return 1, ""
+            return 0, ""
+
+        with mock.patch.object(zh, "run", side_effect=fake_run):
+            self.assertEqual(zh._npm_changed_vs_base("HEAD"),
+                             ["package.json"])
+
+    def test_changed_pins_vs_base_unreadable(self):
+        self.write("Directory.Packages.props", "<Project><bad")
+        with mock.patch.object(zh, "_health_base_ref",
+                               return_value=("HEAD", True)), \
+                mock.patch.object(zh, "run", return_value=(0, "")):
+            changed, _t, _b, _d, errors, _drift = \
+                zh._changed_pins_vs_base(None)
+        self.assertTrue(errors)
+        self.assertEqual(changed, [])
 
 
 if __name__ == "__main__":

@@ -31,6 +31,8 @@ import os
 import pathlib
 import re
 import sys
+import urllib.error
+import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from safe_paths import read_text_under, resolve_under, write_text_under  # noqa: E402
@@ -70,24 +72,123 @@ def parse_github_repo(url):
     return m.group(1), m.group(2).removesuffix(".git")
 
 
+CACHE_PATH = pathlib.Path(".slopthreshold/health-cache.json")
+CACHE_TTL_DAYS = 7
+RATE_LIMITED = {"count": 0}
+
+
+def _cache_path():
+    """The cache file, pinned under the working directory.
+
+    The path is a fixed repo-relative location; resolving it and
+    checking the parent keeps every read/write inside the repo's
+    .slopthreshold directory (no traversal via symlinks or cwd
+    tricks)."""
+    root = pathlib.Path.cwd().resolve()
+    path = (root / CACHE_PATH).resolve()
+    if path.parent != root / ".slopthreshold":
+        raise OSError("health cache path escapes the repository")
+    return path
+
+
+def _github_cache():
+    try:
+        cache = json.loads(_cache_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return cache if isinstance(cache, dict) else {}
+
+
+def _github_cache_store(key, data):
+    cache = _github_cache()
+    cache[key] = {"date": datetime.date.today().isoformat(), "data": data}
+    with contextlib.suppress(OSError):
+        path = _cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+        tmp.replace(path)  # atomic: no truncated cache on interrupt
+
+
 def fetch_github(owner, repo):
+    """GitHub facts with a 7-day cache. HTTP 403/429 is 'unknown'
+    (rate-limited), never FAIL evidence. ZH_HEALTH_CACHE_ONLY=1
+    (hooks) never touches the network."""
+    key = f"{owner}/{repo}"
+    if os.environ.get("ZH_HEALTH_NO_CACHE") == "1" \
+            and os.environ.get("ZH_HEALTH_CACHE_ONLY") != "1":
+        return _fetch_github_live(owner, repo)
+    cached = _github_cache().get(key)
+    if isinstance(cached, dict) and isinstance(cached.get("data"), dict):
+        try:
+            age = (datetime.date.today()
+                   - datetime.date.fromisoformat(cached["date"])).days
+        except (KeyError, TypeError, ValueError):
+            age = None
+        if age is not None and 0 <= age <= CACHE_TTL_DAYS:
+            return cached["data"]
+    if os.environ.get("ZH_HEALTH_CACHE_ONLY") == "1":
+        RATE_LIMITED["count"] += 1
+        return {"archived": None, "last_commit": None, "open_prs": None,
+                "unanswered_recent": None,
+                "error": "github lookup skipped (cache-only hook run); "
+                         "commit activity unchecked (ST-DEP-03)"}
+    data = _fetch_github_live(owner, repo)
+    if not data.get("rate_limited") and not data.get("error"):
+        _github_cache_store(key, data)  # never cache transient failures
+    return data
+
+
+def _github_http_error(data, exc, stage):
+    """Record an HTTP failure on the record; rate limits stay unknown."""
+    if exc.code in (403, 429):
+        RATE_LIMITED["count"] += 1
+        data["rate_limited"] = True
+        data["error"] = (f"github {stage} rate-limited (HTTP {exc.code}); "
+                         "commit activity unknown (ST-DEP-03)")
+    elif stage == "lookup":
+        data["error"] = f"github repo lookup failed: HTTP {exc.code}"
+    else:
+        data["error"] = (f"github enrichment incomplete (HTTP "
+                         f"{exc.code}); commit activity unknown "
+                         "(ST-DEP-03)")
+
+
+def _fetch_github_live(owner, repo):
     data = {"archived": None, "last_commit": None, "open_prs": None, "unanswered_recent": None}
     try:
         info, _ = http_json(f"https://api.github.com/repos/{owner}/{repo}", gh_headers())
         data["archived"] = bool(info.get("archived"))
+    except urllib.error.HTTPError as exc:
+        _github_http_error(data, exc, "lookup")
+        return data
     except Exception as e:
         data["error"] = f"github repo lookup failed: {e}"
         return data
-    # Best-effort enrichment: a failed lookup leaves the field as None.
-    with contextlib.suppress(Exception):
+    # Enrichment failures mark the record partial (error set), so a
+    # rate-limited enrichment is never frozen into the 7-day cache.
+    def _enrich(fn):
+        try:
+            fn()
+        except urllib.error.HTTPError as exc:
+            _github_http_error(data, exc, "enrichment")
+        except Exception:
+            data["error"] = ("github enrichment incomplete; commit "
+                             "activity unknown (ST-DEP-03)")
+
+    def _commits():
         commits, _ = http_json(f"https://api.github.com/repos/{owner}/{repo}/commits?per_page=1", gh_headers())
         if commits:
             data["last_commit"] = commits[0]["commit"]["committer"]["date"][:10]
-    with contextlib.suppress(Exception):
+
+    def _pulls():
         _, headers = http_json(f"https://api.github.com/repos/{owner}/{repo}/pulls?state=open&per_page=1", gh_headers())
         link = headers.get("Link", "")
         m = re.search(r'[?&]page=(\d+)>; rel="last"', link)
         data["open_prs"] = int(m.group(1)) if m else None
+
+    _enrich(_commits)
+    _enrich(_pulls)
     with contextlib.suppress(Exception):
         issues, _ = http_json(
             f"https://api.github.com/repos/{owner}/{repo}/issues?state=open&sort=created&direction=desc&per_page=10",
@@ -98,17 +199,52 @@ def fetch_github(owner, repo):
     return data
 
 
+class PackageNotFound(Exception):
+    """The package has no registration on nuget.org (HTTP 404)."""
+
+
+class LookupFailed(Exception):
+    """A registry lookup failed; the verdict is unknown, never FAIL."""
+
+
 def fetch_nuget(package_id):
     url = f"https://api.nuget.org/v3/registration5-gz-semver2/{package_id.lower()}/index.json"
-    index, _ = http_json(url)
+    try:
+        index, _ = http_json(url)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise PackageNotFound(package_id) from exc
+        raise LookupFailed(f"nuget.org HTTP {exc.code}") from exc
+    except (OSError, json.JSONDecodeError) as exc:
+        raise LookupFailed(f"nuget.org lookup failed: {exc}") from exc
+    # Only the index 404 means "package not found"; a failed page or
+    # a malformed payload is a lookup failure (unknown), never SKIP.
+    try:
+        if not isinstance(index, dict):
+            raise LookupFailed("nuget.org index is not an object")
+        entries = []
+        for page in index.get("items", []):
+            entries.extend(_nuget_page_entries(page))
+        return entries
+    except LookupFailed:
+        raise
+    except (OSError, KeyError, TypeError,
+            AttributeError, json.JSONDecodeError) as exc:
+        raise LookupFailed(f"nuget.org lookup failed: {exc}") from exc
+
+
+def _nuget_page_entries(page):
+    """Catalog entries from one registration page (inline or paged)."""
+    items = page.get("items")
+    if items is None:
+        page_data, _ = http_json(page["@id"])
+        items = page_data.get("items", [])
     entries = []
-    for page in index.get("items", []):
-        items = page.get("items")
-        if items is None:
-            page_data, _ = http_json(page["@id"])
-            items = page_data.get("items", [])
-        for item in items:
-            entries.append(item["catalogEntry"])
+    for item in items:
+        entry = item["catalogEntry"]
+        if not isinstance(entry, dict) or "version" not in entry:
+            raise LookupFailed("catalog entry without a version")
+        entries.append(entry)
     return entries
 
 
@@ -257,16 +393,89 @@ def _nuget_tfms(latest, build_only):
     return tfms
 
 
-def _grade_nuget_tfms(latest, build_only, fails, warns):
-    tfms = _nuget_tfms(latest, build_only)
-    if not tfms:
-        return
+def _tfm_version(tfm):
+    """(family, (major, minor)) for a TFM, or None when unknown.
+
+    Families: modern (net5.0+), core (netcoreappX.Y), framework
+    (net48-style), standard (netstandardX.Y)."""
+    modern = re.match(r"^net(\d+)\.(\d+)", tfm)
+    if modern:
+        return "modern", (int(modern.group(1)), int(modern.group(2)))
+    core = re.match(r"^netcoreapp(\d+)\.(\d+)", tfm)
+    if core:
+        return "core", (int(core.group(1)), int(core.group(2)))
+    framework = re.match(r"^net(\d)(\d)(\d)?$", tfm)
+    if framework:
+        minor = int(framework.group(2))
+        return "framework", (int(framework.group(1)), minor)
+    standard = re.match(r"^netstandard(\d+)\.(\d+)", tfm)
+    if standard:
+        return "standard", (int(standard.group(1)), int(standard.group(2)))
+    return None
+
+
+def _tfm_platform(tfm):
+    if "-" not in tfm:
+        return ""
+    return re.match(r"[a-z]+", tfm.split("-", 1)[1]).group(0)
+
+
+def _tfm_satisfies(pkg_tfm, repo_tfm):
+    pkg, repo = _tfm_version(pkg_tfm), _tfm_version(repo_tfm)
+    if pkg is None or repo is None:
+        return False
+    if _tfm_platform(pkg_tfm) and \
+            _tfm_platform(pkg_tfm) != _tfm_platform(repo_tfm):
+        return False
+    if pkg[0] != repo[0]:
+        return False
+    return pkg[1] <= repo[1]
+
+
+def _grade_tfms_without_repo(tfms, warns):
     if any(MODERN_TFM_RE.match(t) for t in tfms):
         return
     if any(t in COMPAT_TFMS for t in tfms):
         warns.append(f"compatibility-only target frameworks {tfms} (ST-DEP-03)")
         return
-    fails.append(f"does not run on target frameworks {tfms} (ST-DEP-02)")
+    warns.append(f"repo target frameworks not found; package targets "
+                 f"{tfms} - framework support unchecked (ST-DEP-03)")
+
+
+def _grade_nuget_tfms(latest, build_only, fails, warns, repo_tfms=None):
+    """Framework support is judged against the repo's own TFMs.
+
+    No repo TFM found -> the criterion is unknown (WARN), never a
+    FAIL. A package TFM runs on a repo TFM when it is netstandard
+    (compat) or netX.Y with X.Y <= the repo's."""
+    tfms = _nuget_tfms(latest, build_only)
+    if not tfms:
+        return
+    if not repo_tfms:
+        _grade_tfms_without_repo(tfms, warns)
+        return
+    known_repo = [t for t in repo_tfms if _tfm_version(t) is not None]
+    if not known_repo:
+        warns.append(f"repo target frameworks {sorted(repo_tfms)} not "
+                     "recognized; framework support unchecked (ST-DEP-03)")
+        return
+    satisfied = [repo_tfm for repo_tfm in known_repo
+                 if any(_tfm_satisfies(t, repo_tfm) for t in tfms)]
+    if len(satisfied) == len(known_repo):
+        return
+    if satisfied:
+        # NuGet compatibility is per referencing project; a package
+        # fitting some repo targets may restore fine where used.
+        warns.append(f"runs on {sorted(satisfied)} but not on all repo "
+                     f"target frameworks {sorted(known_repo)} "
+                     f"(package targets {tfms}) (ST-DEP-03)")
+        return
+    if any(t in COMPAT_TFMS for t in tfms):
+        warns.append(f"compatibility-only target frameworks {tfms} "
+                     f"for repo TFMs {sorted(repo_tfms)} (ST-DEP-03)")
+        return
+    fails.append(f"does not run on repo target frameworks "
+                 f"{sorted(repo_tfms)} (package targets {tfms}) (ST-DEP-02)")
 
 
 def _verdict(fails, warns):
@@ -277,7 +486,7 @@ def _verdict(fails, warns):
     return "PASS"
 
 
-def grade_nuget(pinned_version, entries, github, today, build_only=False, vulns=None):
+def grade_nuget(pinned_version, entries, github, today, build_only=False, vulns=None, repo_tfms=None):
     fails, warns = [], []
     stable = [e for e in entries if is_stable(e["version"])]
     if not stable:
@@ -290,7 +499,7 @@ def grade_nuget(pinned_version, entries, github, today, build_only=False, vulns=
     pinned = _resolve_pinned(entries, pinned_version, latest, warns)
     _grade_nuget_vulns(vulns, pinned, fails, warns)
     licence = _grade_nuget_licence(latest, build_only, fails, warns)
-    _grade_nuget_tfms(latest, build_only, fails, warns)
+    _grade_nuget_tfms(latest, build_only, fails, warns, repo_tfms)
     facts = {"last_release": published.isoformat(), "latest": latest["version"], "licence": licence or "unknown",
              "vulns": len(vulns) if vulns is not None else "unchecked"}
     grade_github(github, today, fails, warns, facts)
@@ -364,10 +573,100 @@ def grade_npm(registry, github, today, pinned_version=None, vulns=None):
     return _verdict(fails, warns), fails + warns, facts
 
 
+def _localname(tag):
+    return tag.rsplit("}", 1)[-1]
+
+
+def _parse_xml_root(text):
+    """Root element for csproj/props text, or None when malformed.
+
+    Bare element fragments (no single root) retry wrapped in a
+    Project element; text that still does not parse yields None so
+    callers report no refs rather than wrong ones."""
+    import xml.etree.ElementTree as ET
+    data = text.encode("utf-8")
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError:
+        try:
+            return ET.fromstring(b"<Project>" + data + b"</Project>")
+        except ET.ParseError:
+            return None
+
+
+def _element_version(el, version_names):
+    """First non-empty version for an element: attribute form wins
+    per name, then the element form (<Version>..</Version>)."""
+    for version_name in version_names:
+        version = el.get(version_name)
+        if version:
+            return version
+        for child in el:
+            if _localname(child.tag) == version_name and child.text:
+                version = child.text.strip()
+                break
+        if version:
+            return version
+    return None
+
+
+def _xml_refs(text, element, version_names):
+    """(package, version) pairs from XML elements, parsed properly.
+
+    Regex parsing missed valid forms: attribute order, single
+    quotes, element-form versions, Update= references. ElementTree
+    handles all of them; malformed XML yields no refs rather than
+    wrong ones."""
+    root_el = _parse_xml_root(text)
+    if root_el is None:
+        return []
+    refs = []
+    for el in root_el.iter():
+        if _localname(el.tag) != element:
+            continue
+        name = el.get("Include") or el.get("Update")
+        if not name:
+            continue
+        version = _element_version(el, version_names)
+        if version:
+            refs.append((name, version))
+    return refs
+
+
 def parse_props(text):
-    pins = []
-    for m in re.finditer(r'<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"', text):
-        pins.append((m.group(1), m.group(2)))
+    return _xml_refs(text, "PackageVersion", ("Version",))
+
+
+CSPROJ_SKIP_DIRS = {"bin", "obj", ".git", ".venv-tools", "node_modules"}
+
+
+def parse_csproj_refs(text):
+    """(package, version) pairs from inline PackageReference versions.
+
+    Repos without central package management carry versions in the
+    project files; a props-only scan is blind to them. The graded
+    version is the effective one: VersionOverride wins over Version,
+    because that is what restore resolves."""
+    return _xml_refs(text, "PackageReference", ("VersionOverride", "Version"))
+
+
+def collect_csproj_pins(root):
+    """{package: {versions}} across every .csproj under root.
+    Skip dirs match on parts relative to root; NuGet IDs group
+    case-insensitively under the first-seen casing."""
+    pins, display = {}, {}
+    root_path = pathlib.Path(root)
+    for csproj in sorted(root_path.rglob("*.csproj")):
+        try:
+            parts = csproj.relative_to(root_path).parts
+        except ValueError:
+            parts = csproj.parts
+        if any(part in CSPROJ_SKIP_DIRS for part in parts):
+            continue
+        for package_id, version in parse_csproj_refs(
+                csproj.read_text(encoding="utf-8-sig", errors="ignore")):
+            name = display.setdefault(package_id.lower(), package_id)
+            pins.setdefault(name, set()).add(version)
     return pins
 
 
@@ -396,9 +695,20 @@ def load_exemptions(props_path):
     return {}
 
 
+def _exemption_for(exemptions, package_id):
+    """Case-insensitive exemption lookup (NuGet IDs ignore case)."""
+    if package_id in exemptions:
+        return exemptions[package_id]
+    lowered = package_id.lower()
+    for key, value in exemptions.items():
+        if key.lower() == lowered:
+            return value
+    return {}
+
+
 def apply_bypass(package_id, verdict, reasons, exemptions, today):
     """A recorded ST-DEP-02 bypass (approver + unexpired review date) downgrades FAIL to WARN."""
-    entry = exemptions.get(package_id, {})
+    entry = _exemption_for(exemptions, package_id)
     bypass = entry.get("bypass")
     if verdict != "FAIL" or not bypass:
         return verdict, reasons
@@ -439,17 +749,128 @@ def fetch_nuspec_facts(package_id, version):
     return facts
 
 
-def check_nuget_package(package_id, version, today, exemptions):
-    entries = fetch_nuget(package_id)
-    latest = [e for e in entries if is_stable(e["version"])][-1]
+_NUGET_ORG_HOSTS = {"api.nuget.org", "www.nuget.org", "nuget.org"}
+
+
+def _nuget_config_sources(path):
+    """Enabled packageSource values from one nuget.config (XML).
+
+    Honors <clear/> (drops inherited sources) and
+    disabledPackageSources entries with value="true"."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(path.read_bytes())
+    except (OSError, ET.ParseError):
+        return None  # unreadable config: unknown, not "no sources"
+    disabled = set()
+    sources = []
+    cleared = False
+    for section in root.iter():
+        tag = section.tag.rsplit("}", 1)[-1]
+        if tag == "disabledPackageSources":
+            disabled = {child.get("key") for child in section
+                        if (child.get("value") or "").lower() == "true"}
+        elif tag == "packageSources":
+            for child in section:
+                child_tag = child.tag.rsplit("}", 1)[-1]
+                if child_tag == "clear":
+                    cleared = True
+                    sources = []
+                elif child_tag == "add":
+                    sources.append((child.get("key"), child.get("value")))
+    values = [value for key, value in sources
+              if value and key not in disabled]
+    return values, cleared
+
+
+def _is_private_source(value):
+    """A source is private unless its host is nuget.org."""
+    host = urllib.parse.urlparse(value).hostname
+    if host:
+        return host.lower() not in _NUGET_ORG_HOSTS
+    return True  # local folder / UNC path source
+
+
+def _has_private_nuget_source():
+    """True when any nuget.config from cwd up to the root declares
+    an enabled non-nuget.org package source (NuGet merges configs
+    up the hierarchy; a <clear/> stops the inheritance)."""
+    here = pathlib.Path.cwd()
+    for directory in (here, *here.parents):
+        for name in ("nuget.config", "NuGet.Config"):
+            candidate = directory / name
+            if not candidate.is_file():
+                continue
+            parsed = _nuget_config_sources(candidate)
+            if parsed is None:
+                continue
+            sources, cleared = parsed
+            if any(_is_private_source(value) for value in sources):
+                return True
+            if cleared:
+                return False
+    return False
+
+
+
+def discover_repo_tfms(root="."):
+    """Repo target frameworks from Directory.Build.props (every
+    level) + csproj files, XML-parsed so comments never count."""
+    import xml.etree.ElementTree as ET
+    tfms = set()
+    candidates = [p for p in pathlib.Path(root).rglob("Directory.Build.props")
+                  if not any(part in CSPROJ_SKIP_DIRS for part in p.parts)]
+    candidates += [p for p in pathlib.Path(root).rglob("*.csproj")
+                   if not any(part in CSPROJ_SKIP_DIRS for part in p.parts)]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            tree = ET.fromstring(path.read_bytes())
+        except (OSError, ET.ParseError):
+            continue
+        for elem in tree.iter():
+            if elem.tag.rsplit("}", 1)[-1] in ("TargetFramework",
+                                               "TargetFrameworks") \
+                    and elem.text and "$(" not in elem.text:
+                tfms.update(t.strip().lower()
+                            for t in elem.text.split(";") if t.strip())
+    return tfms
+
+
+def check_nuget_package(package_id, version, today, exemptions, repo_tfms=None):
+    try:
+        entries = fetch_nuget(package_id)
+    except PackageNotFound:
+        if _has_private_nuget_source():
+            return (package_id, version, "SKIP",
+                    ["not on nuget.org; repo declares private sources - "
+                     "private/unlisted pin, not checked"], {})
+        return (package_id, version, "WARN",
+                ["not found on nuget.org and the repo declares no "
+                 "private source - typo, deleted package, or "
+                 "undeclared private feed"], {})
+    except LookupFailed as exc:
+        return (package_id, version, "WARN",
+                [f"registry lookup failed ({exc}) - verdict unknown, "
+                 "not graded"], {})
+    if not entries:
+        return (package_id, version, "WARN",
+                ["registration returned no versions - verdict "
+                 "unknown, not graded"], {})
+    stable = [e for e in entries if is_stable(e["version"])]
+    if not stable:
+        return (package_id, version, "FAIL",
+                ["prerelease-only (ST-DEP-02)"], {})
+    latest = stable[-1]
     nuspec = fetch_nuspec_facts(package_id, latest["version"])
     if nuspec.get("licence") and not latest.get("licenseExpression"):
         latest["licenseExpression"] = "" if nuspec["licence"] == "file" else nuspec["licence"]
     repo = parse_github_repo(nuspec.get("repository") or (latest.get("repository") or {}).get("url") or latest.get("projectUrl"))
     github = fetch_github(*repo) if repo else None
-    build_only = bool(exemptions.get(package_id, {}).get("buildOnly"))
+    build_only = bool(_exemption_for(exemptions, package_id).get("buildOnly"))
     vulns = fetch_osv("NuGet", package_id, version or latest["version"])
-    verdict, reasons, facts = grade_nuget(version, entries, github, today, build_only, vulns=vulns)
+    verdict, reasons, facts = grade_nuget(version, entries, github, today, build_only, vulns=vulns, repo_tfms=repo_tfms)
     verdict, reasons = apply_bypass(package_id, verdict, reasons, exemptions, today)
     return package_id, version or facts.get("latest"), verdict, reasons, facts
 
@@ -457,6 +878,7 @@ def check_nuget_package(package_id, version, today, exemptions):
 def _parse_args(argv):
     ap = argparse.ArgumentParser(description="Grade packages against the style-guide health gate.")
     ap.add_argument("--props", help="Directory.Packages.props to check")
+    ap.add_argument("--scan-csproj", help="directory to scan for inline PackageReference versions")
     ap.add_argument("--package", action="append", default=[], help="NuGet package, optionally Name@Version")
     ap.add_argument("--npm", help="package.json to check")
     ap.add_argument("--write-evidence", action="store_true", help="write checked-date evidence comments into the props file")
@@ -464,21 +886,39 @@ def _parse_args(argv):
     return ap.parse_args(argv)
 
 
-def _collect_props_results(args, today, exemptions, results):
+def _collect_props_results(args, today, exemptions, results, repo_tfms=None):
     if not args.props:
         return
     text = pathlib.Path(args.props).expanduser().read_text(encoding="utf-8")
     for package_id, version in parse_props(text):
-        if package_id.startswith("ZhEaIsNsAaBn."):
+        if package_id.lower().startswith("zheaisnsaabn."):
             print(f"SKIP {package_id} (house package)")
             continue
-        results.append(check_nuget_package(package_id, version, today, exemptions))
+        results.append(check_nuget_package(package_id, version, today, exemptions, repo_tfms))
 
 
-def _collect_package_results(args, today, exemptions, results):
+def _collect_csproj_results(args, today, exemptions, results, repo_tfms=None):
+    if not args.scan_csproj:
+        return
+    covered = {(package_id.lower(), version)
+               for package_id, version, *_ in results}
+    for package_id, versions in sorted(collect_csproj_pins(args.scan_csproj).items()):
+        if package_id.lower().startswith("zheaisnsaabn."):
+            continue
+        if len(versions) > 1:
+            results.append((package_id, "drift", "WARN",
+                            [f"{len(versions)} inline versions "
+                             f"({', '.join(sorted(versions))}) - version drift; "
+                             "centralize with zh adopt --migrate-cpm"], {}))
+        for version in sorted(versions):
+            if (package_id.lower(), version) not in covered:
+                results.append(check_nuget_package(package_id, version, today, exemptions, repo_tfms))
+
+
+def _collect_package_results(args, today, exemptions, results, repo_tfms=None):
     for spec in args.package:
         package_id, _, version = spec.partition("@")
-        results.append(check_nuget_package(package_id, version or None, today, exemptions))
+        results.append(check_nuget_package(package_id, version or None, today, exemptions, repo_tfms))
 
 
 def _npm_pinned_version(spec):
@@ -492,7 +932,20 @@ def _npm_vulns(name, pinned):
 
 
 def _check_npm_dependency(name, spec, today, exemptions):
-    registry, _ = http_json(f"https://registry.npmjs.org/{name.replace('/', '%2F')}")
+    try:
+        registry, _ = http_json(f"https://registry.npmjs.org/{name.replace('/', '%2F')}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return (name, _npm_pinned_version(spec), "WARN",
+                    ["not found on npm - typo, deleted package, or "
+                     "undeclared private registry"], {})
+        return (name, _npm_pinned_version(spec), "WARN",
+                [f"registry lookup failed (HTTP {exc.code}) - verdict "
+                 "unknown, not graded"], {})
+    except (OSError, json.JSONDecodeError) as exc:
+        return (name, _npm_pinned_version(spec), "WARN",
+                [f"registry lookup failed ({exc}) - verdict unknown, "
+                 "not graded"], {})
     repo = parse_github_repo((registry.get("repository") or {}).get("url", ""))
     github = fetch_github(*repo) if repo else None
     pinned = _npm_pinned_version(spec)
@@ -542,10 +995,15 @@ def main(argv=None):
     today = datetime.date.fromisoformat(args.today) if args.today else datetime.date.today()
     exemptions = load_exemptions(args.props or args.npm)
     results = []
-    _collect_props_results(args, today, exemptions, results)
-    _collect_package_results(args, today, exemptions, results)
+    repo_tfms = discover_repo_tfms()
+    _collect_props_results(args, today, exemptions, results, repo_tfms)
+    _collect_csproj_results(args, today, exemptions, results, repo_tfms)
+    _collect_package_results(args, today, exemptions, results, repo_tfms)
     _collect_npm_results(args, today, exemptions, results)
     any_fail, evidence = _report_results(results)
+    if RATE_LIMITED["count"]:
+        print(f"INFO {RATE_LIMITED['count']} github lookup(s) rate-limited "
+              "or cache-only; those verdicts are unknown, never FAIL")
     _write_evidence_if_requested(args, evidence, today)
     return 1 if any_fail else 0
 

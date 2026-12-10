@@ -134,13 +134,13 @@ class TestSkillspectorReport(unittest.TestCase):
 
     def test_clean_editions_pass_with_safe_badge(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self._write(tmp, "stack-code-review", _scan_json())
-            self._write(tmp, "stack-code-review-full", _scan_json())
+            self._write(tmp, "slopthreshold-review", _scan_json())
+            self._write(tmp, "slopthreshold-review-zheaisnsaabn", _scan_json())
             (pathlib.Path(tmp) / "broken.json").write_text("nope", encoding="utf-8")
             report = _skillspector_report(pathlib.Path(tmp))
         self.assertEqual(report["status"], "pass")
         self.assertEqual(report["summary"], "SAFE 0 (2 editions)")
-        self.assertIn("| stack-code-review | 0 | LOW | SAFE | 0 | yes |", report["md"])
+        self.assertIn("| slopthreshold-review | 0 | LOW | SAFE | 0 | yes |", report["md"])
         m = build_manifest([report], version="1.0.0", branch="Dev",
                            commit="abc", rules_count=1, coverage_known=True)
         badge = {b["slug"]: b for b in m["badges"]}["skillspector"]
@@ -152,8 +152,8 @@ class TestSkillspectorReport(unittest.TestCase):
 
     def test_findings_fail_with_red_badge(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self._write(tmp, "stack-code-review", _scan_json())
-            self._write(tmp, "stack-code-review-sonar",
+            self._write(tmp, "slopthreshold-review", _scan_json())
+            self._write(tmp, "slopthreshold-review-sonar",
                         _scan_json(score=56, recommendation="DO_NOT_INSTALL", issues=2))
             report = _skillspector_report(pathlib.Path(tmp))
         self.assertEqual(report["status"], "fail")
@@ -167,7 +167,7 @@ class TestSkillspectorReport(unittest.TestCase):
 
     def test_incomplete_analysis_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self._write(tmp, "stack-code-review", _scan_json(complete=False))
+            self._write(tmp, "slopthreshold-review", _scan_json(complete=False))
             report = _skillspector_report(pathlib.Path(tmp))
         self.assertEqual(report["status"], "fail")
 

@@ -33,6 +33,47 @@ class TestCiConfig(unittest.TestCase):
             p.write_text(content, encoding="utf-8")
         return root
 
+    def _named_file(self, name, content):
+        d = tempfile.mkdtemp()
+        p = pathlib.Path(d) / name
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_azure_no_permissions_demand_but_persist_credentials_fails(self):
+        p = self._named_file("azure-pipelines.yml",
+                             "trigger:\n  - main\npool:\n  vmImage: ubuntu-latest\n"
+                             "steps:\n  - checkout: self\n    persistCredentials: true\n")
+        findings = check_file(p)
+        text = " ".join(m for _p, _l, m in findings)
+        self.assertIn("ST-CI-08", text)
+        self.assertNotIn("ST-CI-02", text)
+
+    def test_azure_inline_secret_fails(self):
+        p = self._named_file("azure-pipelines.yml",
+                             "trigger:\n  - main\nvariables:\n  - name: apiToken\n    value: abc123literal\n")
+        findings = check_file(p)
+        self.assertTrue(any("ST-SEC-15" in m for _p, _l, m in findings))
+
+    def test_compose_rules(self):
+        p = self._named_file("docker-compose.yml",
+                             "services:\n  api:\n    image: myapi:latest\n"
+                             "    privileged: true\n    environment:\n"
+                             "      - DB_PASSWORD=hunter2\n")
+        findings = check_file(p)
+        text = " ".join(m for _p, _l, m in findings)
+        for rule in ("ST-COMPOSE-01", "ST-COMPOSE-02", "ST-COMPOSE-03",
+                     "ST-COMPOSE-04", "ST-COMPOSE-05"):
+            self.assertIn(rule, text)
+
+    def test_compose_clean_passes(self):
+        p = self._named_file("docker-compose.yml",
+                             "services:\n  api:\n    image: myapi:1.2.3\n"
+                             "    restart: unless-stopped\n"
+                             "    healthcheck:\n      test: [\"CMD\", \"true\"]\n"
+                             "    environment:\n      - DB_PASSWORD=${DB_PASSWORD}\n")
+        findings = check_file(p)
+        self.assertEqual(findings, [])
+
     def test_vars_pass(self):
         p = self._file(
             "permissions: {}\nenv:\n"
@@ -62,8 +103,17 @@ class TestCiConfig(unittest.TestCase):
         self.assertTrue(any("ST-CI-01" in m for _, _, m in check_file(p)))
 
     def test_pinned_action_passes(self):
-        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n")
+        p = self._file("permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n")
         self.assertEqual(check_file(p), [])
+
+    def test_missing_concurrency_warns(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n")
+        self.assertTrue(any("ST-CI-05" in m and "concurrency" in m
+                            for _, _, m in check_file(p)))
+
+    def test_job_level_concurrency_passes(self):
+        p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    concurrency:\n      group: build-${{ github.ref }}\n      cancel-in-progress: true\n    steps:\n      - run: echo ok\n")
+        self.assertFalse(any("concurrency" in m for _, _, m in check_file(p)))
 
     def test_checkout_without_persist_credentials_fails(self):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n")
@@ -90,6 +140,20 @@ class TestCiConfig(unittest.TestCase):
     def test_safe_context_in_run_passes(self):
         p = self._file("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n      - run: echo ${{ github.sha }} ${{ vars.CHANNEL }}\n")
         self.assertFalse(any("ST-CI-09" in m for _, _, m in check_file(p)))
+
+    def test_pack_workflows_are_scanned(self):
+        clean = ("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+                 f"      - uses: actions/checkout@{SHA} # v7.0.1\n        with:\n          persist-credentials: false\n")
+        violating = ("permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+                     f"      - uses: actions/checkout@{SHA} # v7.0.1\n")
+        root = self._repo({
+            ".github/workflows/ci.yml": clean,
+            "packs/demo/.github/workflows/demo.yml": violating,
+        })
+        scanned = {str(p) for p in iter_workflows([root])}
+        self.assertTrue(any(s.endswith("packs/demo/.github/workflows/demo.yml") for s in scanned), scanned)
+        findings = [f for p in iter_workflows([root]) for f in check_file(p)]
+        self.assertTrue(any("ST-CI-08" in m and "demo.yml" in str(path) for path, _, m in findings), findings)
 
     def test_venv_tools_props_are_not_scanned(self):
         # The pip model's venv bundles the house packs (with their own
@@ -140,7 +204,7 @@ class TestCiConfig(unittest.TestCase):
         self.assertEqual(main([str(root)]), 0)
 
     def test_missing_permissions_fails(self):
-        p = self._file("name: CI\n")
+        p = self._file("name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n")
         self.assertTrue(any("ST-CI-02" in m for _, _, m in check_file(p)))
 
     def test_curl_pipe_bash_fails(self):
@@ -159,7 +223,7 @@ class TestCiConfig(unittest.TestCase):
         # Block scalar content is literal shell text: repeated -d: flags
         # are not YAML keys, and $VAR token references are not literals.
         p = self._file(
-            "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+            "permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
             "      - name: Sonar begin\n"
             "        env:\n"
             "          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}\n"
@@ -188,13 +252,13 @@ class TestCiConfig(unittest.TestCase):
         self.assertTrue(PINNED.match(SUBPATH_REF))
         self.assertTrue(PINNED.match(REUSABLE_REF))
         p = self._file(
-            "permissions: {}\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
+            "permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  build:\n    timeout-minutes: 10\n    steps:\n"
             f"      - uses: {SUBPATH_REF} # v1\n")
         self.assertEqual(check_file(p), [])
 
     def test_reusable_workflow_pin_passes(self):
         p = self._file(
-            "permissions: {}\njobs:\n  reports:\n    timeout-minutes: 10\n"
+            "permissions: {}\nconcurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\njobs:\n  reports:\n    timeout-minutes: 10\n"
             f"    uses: {REUSABLE_REF}\n")
         self.assertEqual(check_file(p), [])
 

@@ -161,7 +161,7 @@ DEFAULT_GENERALIZED_CANDIDATES = [
     "GENERALIZED_STYLE_GUIDE.md",
     "tools/STYLE_GUIDE.generalized.md",
     "docs/style-guide.md",
-    "~/workspace/stack-code-review-install/generalized-style-guide/STYLE_GUIDE.md",
+    "~/workspace/slopthreshold-review-install/generalized-style-guide/STYLE_GUIDE.md",
 ]
 
 # Sentinel for validate(): callers that predate v2 and pass no
@@ -522,8 +522,47 @@ def collect_repo_files(repo_root):
     return sorted(files)
 
 
-def _check_adoption(lines, generalized_version, findings):
-    """(a) Adoption-line check over stripped project-guide lines."""
+NEUTRAL_MARKER_RE = re.compile(r"<!--\s*adopted-style-guide\s*-->")
+
+
+def _neutral_marker_present(raw_text):
+    """Marker counts only outside fenced code blocks and inline
+    code spans (a guide that documents the marker in an example
+    has not adopted)."""
+    fence = None  # (char, length) of the open fence
+    for line in raw_text.splitlines():
+        stripped = line.lstrip()
+        while stripped.startswith(">"):
+            stripped = stripped[1:].lstrip()
+        opening = re.match(r"(`{3,}|~{3,})", stripped)
+        if fence is None and opening:
+            fence = (opening.group(1)[0], len(opening.group(1)))
+            continue
+        if fence is not None:
+            closing = re.match(r"(`{3,}|~{3,})\s*$", stripped)
+            if closing and closing.group(1)[0] == fence[0] \
+                    and len(closing.group(1)) >= fence[1]:
+                fence = None
+            continue
+        prose = re.sub(r"`[^`]*`", "", line)
+        if NEUTRAL_MARKER_RE.search(prose):
+            return True
+    return False
+
+
+def _check_adoption(lines, generalized_version, findings, *,
+                    raw_text="", neutral=False):
+    """(a) Adoption-line check over stripped project-guide lines.
+
+    Neutral adoption (marker comment in the guide, or --neutral from
+    zh.json) satisfies the adoption requirement without naming the
+    tool; tag validation is unaffected."""
+    if neutral or _neutral_marker_present(raw_text):
+        findings.append((
+            "INFO", 1,
+            "neutral adoption declared; adoption version comparison "
+            "skipped"))
+        return
     joined = " ".join(lines)
     match = ADOPTION_RE.search(joined)
     adoption_line = 1
@@ -787,8 +826,9 @@ def _process_line(line, idx, in_overrides, ctx):
     return in_overrides
 
 
-def validate(project_text, rules, packages, today, *,
-             generalized_version=_UNSET, package_statuses=None, repo_root=None):
+def validate(project_text, rules, packages, today, *,  # noqa: PLR0913 - public validator API; keyword-only options
+             generalized_version=_UNSET, package_statuses=None, repo_root=None,
+             neutral=False):
     """Return findings as (level, line_no, message) tuples.
 
     generalized_version: pass the generalized guide's version string
@@ -804,7 +844,8 @@ def validate(project_text, rules, packages, today, *,
     statuses = package_statuses or {}
     repo_files = _resolve_repo_files(repo_root, findings)
     if generalized_version is not _UNSET:
-        _check_adoption(lines, generalized_version, findings)
+        _check_adoption(lines, generalized_version, findings,
+                        raw_text=project_text, neutral=neutral)
     in_overrides = False
     ctx = _ValidationContext(
         rules=rules, packages=packages, statuses=statuses, today=today,
@@ -842,6 +883,9 @@ def _build_arg_parser():
                          "match at least one real file under it")
     ap.add_argument("--today", help="override today's date (YYYY-MM-DD), for tests")
     ap.add_argument("--strict", action="store_true", help="warnings also fail")
+    ap.add_argument("--neutral", action="store_true",
+                    help="neutral adoption: skip the adoption-line "
+                         "requirement (tag validation unchanged)")
     ap.add_argument("--json", action="store_true", help="emit JSON findings")
     return ap
 
@@ -931,7 +975,7 @@ def main(argv=None):
         project_text, rules, packages, today,
         generalized_version=generalized_version,
         package_statuses=package_statuses,
-        repo_root=repo_root)
+        repo_root=repo_root, neutral=args.neutral)
 
     _emit_findings(findings, rules, packages, args.json)
     return _exit_code(findings, args.strict)

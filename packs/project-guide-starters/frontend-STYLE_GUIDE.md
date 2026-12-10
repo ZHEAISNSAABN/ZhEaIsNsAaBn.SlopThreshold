@@ -1,6 +1,6 @@
 # <Project> Frontend — Style Guide
 
-This project adopts the Generalized Style Guide v2.2 (Part 2, plus the
+This project adopts the Generalized Style Guide v2.3.2 (Part 2, plus the
 Angular addendum where Angular is used). Project rules below add to it.
 Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
@@ -19,6 +19,17 @@ Overrides and bypasses of generalized rules are listed under
 - **Forms (ST-FE-NG-12):** <Signal Forms for new forms; reactive exceptions>
 - **Performance budgets (ST-FE-PERF-01):** <per-route budgets and CI check>
 - **Libraries consumed:** <page-model / page-builder / UiKit versions>
+
+## Working in adopted code
+
+- Touchpoints on grandfathered code are additive-only. Reuse by
+  duplication first; extracting shared code from grandfathered
+  files needs explicit approval recorded here.
+- Mirrored copies (for example a copied test project beside the
+  original) carry a byte-parity assertion test, or they drift.
+- Package versions live in `Directory.Packages.props` (central
+  management). Inline `PackageReference` versions are migration
+  debt: `zh adopt --migrate-cpm` centralizes them.
 
 ## Generalized guide overrides
 

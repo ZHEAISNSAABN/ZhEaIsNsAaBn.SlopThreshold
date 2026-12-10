@@ -20,7 +20,7 @@ around it), so local and CI verdicts cannot drift apart.
 | `dotnet-nu1004` | Locked restore passes, then fails with NU1004 after a package is added without regenerating the lock file | ST-DEP-07 lock files + `--locked-mode` |
 | `python-validator-tests` | Bypass-tag validator unit tests pass (42 tests) | `bypass-tag-validator` |
 | `python-health-tests` | Health-gate checker unit tests pass (14 tests) | `health-gate-checker` grading (ST-DEP-01..05) |
-| `python-validator-starters` | All three project guide starters validate `--strict` clean against the real guide (258 rules) | `project-guide-starters` + generalized guide |
+| `python-validator-starters` | All three project guide starters validate `--strict` clean against the real guide (282 rules) | `project-guide-starters` + generalized guide |
 | `frontend-eslint-bad` | ESLint fails with `@typescript-eslint/no-explicit-any`, `no-restricted-syntax` (enum, *Dto, web storage, `@Input`, default export), `@angular-eslint/template/prefer-control-flow` | `frontend-lint-pack` ESLint flat config (ST-FE-TS-02/04/06/08, ST-FE-API-05, ST-FE-NG-04/05) |
 | `frontend-eslint-clean` | ESLint passes with `--max-warnings=0` | Same config against guide-clean TS + built-in control-flow template |
 | `frontend-stylelint-bad` | Stylelint fails with `property-disallowed-list`, `declaration-no-important`, `color-no-hex` | `.stylelintrc.json` (ST-FE-I18N-02, ST-FE-STYLE-01/03) |
@@ -71,7 +71,7 @@ printed — inspect the scratch project there before touching a pack.
 
 Copy `.github/workflows/pack-self-test.yml` to the repository root
 `.github/workflows/`. The workflow assumes the packs live under
-`stack-code-review-install/`; adjust the path prefix (and the
+`slopthreshold-install/`; adjust the path prefix (and the
 `global-json-file` path) if your layout differs. Actions are pinned by
 commit SHA (checkout v7.0.1, setup-dotnet v6.1.0, setup-node v7.1.0),
 permissions are least-privilege (`contents: read` on the single job), and
