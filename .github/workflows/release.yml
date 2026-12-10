@@ -35,6 +35,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,7 +86,7 @@ jobs:
           set -euo pipefail
           previous=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
           {
-            echo "Install: \`pip install slopthreshold\` · Skill: \`npx skills add ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold\`"
+            echo "Install: \`pip install slopthreshold\` | Skill: \`npx skills add ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold\`"
             echo
             if [ -n "$previous" ]; then
               gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
