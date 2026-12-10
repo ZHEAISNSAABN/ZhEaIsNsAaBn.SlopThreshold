@@ -11,15 +11,22 @@ name: pack-self-test
 on:
   workflow_dispatch:
   pull_request:
-    branches: [ Dev ]
+    branches: [ Dev, UAT, Prod ]
     paths:
       - 'packs/**'
       - 'tools/**'
+      # The workflow file itself: pack-self-test is a required status
+      # check, and a paths-filtered workflow that never starts reports
+      # nothing, so a workflow-only PR (like the one adding UAT/Prod
+      # above) would block forever. Listing this file makes workflow
+      # changes self-test and the required check always report.
+      - '.github/workflows/pack-self-test.yml'
   push:
-    branches: [ Dev ]
+    branches: [ Dev, UAT, Prod ]
     paths:
       - 'packs/**'
       - 'tools/**'
+      - '.github/workflows/pack-self-test.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
