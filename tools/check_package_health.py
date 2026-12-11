@@ -106,7 +106,7 @@ def _github_cache_store(key, data):
         path = _cache_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+        tmp.write_text(json.dumps(cache, indent=1) + "\n", encoding="utf-8")
         tmp.replace(path)  # atomic: no truncated cache on interrupt
 
 

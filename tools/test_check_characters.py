@@ -2,7 +2,13 @@ import pathlib
 import tempfile
 import unittest
 
-from check_characters import _read_cli_json_file, check_file, iter_files, main
+from check_characters import (
+    _read_cli_json_file,
+    analyze_file,
+    check_file,
+    iter_files,
+    main,
+)
 
 
 class TestCharacters(unittest.TestCase):
@@ -141,6 +147,135 @@ class ChangedLinesFileTests(unittest.TestCase):
         mapping.write_text('{"%s": []}' % target, encoding="utf-8")
         self.assertEqual(main([str(target), "--changed-lines-file",
                                str(mapping)]), 0)
+
+
+class FinalNewlineTests(unittest.TestCase):
+    def _analyze(self, name, content, only_lines=None):
+        p = pathlib.Path(tempfile.mkdtemp()) / name
+        p.write_bytes(content)
+        return analyze_file(p, "code", only_lines=only_lines)
+
+    def test_missing_final_newline_is_an_error(self):
+        result = self._analyze("a.json", b'{"a": 1}')
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertIn("ST-FMT-16", result["errors"][0][3])
+
+    def test_final_newline_passes(self):
+        result = self._analyze("a.json", b'{"a": 1}\n')
+        self.assertEqual(result["errors"], [])
+
+    def test_empty_file_passes(self):
+        result = self._analyze("a.json", b"")
+        self.assertEqual(result["errors"], [])
+
+    def test_generated_lock_file_is_exempt(self):
+        result = self._analyze("packages.lock.json", b'{"a": 1}')
+        self.assertEqual(result["errors"], [])
+
+    def test_diff_scope_skips_unchanged_last_line(self):
+        result = self._analyze("a.cs", b"var a = 1;\nvar b = 2;",
+                               only_lines={1})
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["skipped"], 1)
+
+    def test_diff_scope_flags_changed_last_line(self):
+        result = self._analyze("a.cs", b"var a = 1;\nvar b = 2;",
+                               only_lines={2})
+        self.assertEqual(len(result["errors"]), 1)
+
+    def test_bucket_counts_for_summary(self):
+        result = self._analyze("a.json", b'{"a": 1}')
+        self.assertEqual(result["buckets"]["final_newline"], 1)
+
+    def test_extensionless_text_file_checked(self):
+        from check_characters import final_newline_analysis, looks_like_text
+        p = pathlib.Path(tempfile.mkdtemp()) / "Dockerfile"
+        p.write_bytes(b"FROM scratch")
+        self.assertTrue(looks_like_text(p))
+        result = final_newline_analysis(p)
+        self.assertEqual(result["buckets"]["final_newline"], 1)
+
+    def test_binary_file_not_text(self):
+        from check_characters import looks_like_text
+        p = pathlib.Path(tempfile.mkdtemp()) / "blob.bin"
+        p.write_bytes(b"\x89PNG\0\0\0")
+        self.assertFalse(looks_like_text(p))
+
+    def test_main_flags_extensionless_file(self):
+        d = tempfile.mkdtemp()
+        target = pathlib.Path(d) / ".gitignore"
+        target.write_bytes(b"bin/")
+        self.assertEqual(main([d]), 1)
+
+
+class GitWhitespaceTests(unittest.TestCase):
+    def _analyze(self, name, content, kind="code", only_lines=None):
+        p = pathlib.Path(tempfile.mkdtemp()) / name
+        p.write_bytes(content)
+        return analyze_file(p, kind, only_lines=only_lines)
+
+    def test_crlf_is_an_error(self):
+        result = self._analyze("a.cs", b"var a = 1;\r\nvar b = 2;\r\n")
+        self.assertEqual(result["buckets"]["crlf"], 2)
+        self.assertTrue(any("ST-FMT-16" in e[3] for e in result["errors"]))
+
+    def test_lone_cr_is_an_error(self):
+        result = self._analyze("a.cs", b"var a = 1;\rvar b = 2;\n")
+        self.assertEqual(result["buckets"]["crlf"], 1)
+
+    def test_lf_passes(self):
+        result = self._analyze("a.cs", b"var a = 1;\nvar b = 2;\n")
+        self.assertEqual(result["errors"], [])
+
+    def test_crlf_diff_scope_skips_unchanged(self):
+        result = self._analyze("a.cs", b"var a = 1;\r\nvar b = 2;\n",
+                               only_lines={2})
+        self.assertEqual(result["buckets"]["crlf"], 0)
+        self.assertGreaterEqual(result["skipped"], 1)
+
+    def test_trailing_whitespace_code_is_an_error(self):
+        result = self._analyze("a.cs", b"var a = 1;  \n")
+        self.assertEqual(result["buckets"]["trailing_ws"], 1)
+        self.assertTrue(any("ST-FMT-17" in e[3] for e in result["errors"]))
+
+    def test_trailing_whitespace_content_warns(self):
+        result = self._analyze("a.md", b"hello  \n", kind="content")
+        self.assertEqual(result["buckets"]["trailing_ws_content"], 1)
+        self.assertEqual(result["errors"], [])
+
+    def test_space_before_tab_is_an_error(self):
+        result = self._analyze("a.cs", b" \tvar a = 1;\n")
+        self.assertEqual(result["buckets"]["space_before_tab"], 1)
+
+    def test_blank_lines_at_eof_are_an_error(self):
+        result = self._analyze("a.cs", b"var a = 1;\n\n\n")
+        self.assertEqual(result["buckets"]["blank_at_eof"], 1)
+        self.assertTrue(any("ST-FMT-16" in e[3] for e in result["errors"]))
+
+    def test_single_final_newline_is_not_blank_at_eof(self):
+        result = self._analyze("a.cs", b"var a = 1;\n")
+        self.assertEqual(result["buckets"]["blank_at_eof"], 0)
+
+    def test_conflict_markers_are_an_error(self):
+        result = self._analyze(
+            "a.cs", b"<<<<<<< HEAD\nvar a = 1;\n=======\nvar a = 2;\n"
+                    b">>>>>>> branch\n")
+        self.assertEqual(result["buckets"]["conflict_marker"], 3)
+        self.assertTrue(any("ST-FMT-18" in e[3] for e in result["errors"]))
+
+    def test_setext_heading_is_not_a_conflict_marker(self):
+        result = self._analyze("a.md", b"Title\n=======\n\ntext\n",
+                               kind="content")
+        self.assertEqual(result["buckets"]["conflict_marker"], 0)
+
+    def test_light_path_checks_crlf_and_conflicts(self):
+        from check_characters import final_newline_analysis
+        p = pathlib.Path(tempfile.mkdtemp()) / "Dockerfile"
+        p.write_bytes(b"FROM scratch\r\n<<<<<<< HEAD\n")
+        result = final_newline_analysis(p)
+        self.assertEqual(result["buckets"]["crlf"], 1)
+        self.assertEqual(result["buckets"]["conflict_marker"], 1)
+        self.assertEqual(result["buckets"]["trailing_ws"], 0)
 
 
 if __name__ == "__main__":
