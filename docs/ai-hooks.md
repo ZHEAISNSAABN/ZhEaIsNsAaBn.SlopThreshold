@@ -15,6 +15,11 @@ findings the agent must fix in the same turn:
 types (soft enforcement for judgment rules). A Stop hook runs the full
 `zh check` so nothing leaves a session un-gated.
 
-Install with `zh adopt` (copies the pack) or manually from
-`packs/ai-hooks-pack`: Claude Code (`.claude/settings.json`), Codex
-(`.codex/hooks.json`), Cursor (`.cursor/rules/slopthreshold.mdc`).
+Install with `zh adopt`, which writes the wiring and the managed
+zh-hooks block in `AGENTS.md` (the single instruction file; `CLAUDE.md`
+imports it for Claude Code, and Cursor reads `AGENTS.md` natively).
+The wiring files (`.claude/settings.json`, `.codex/hooks.json`) are
+generated from the pinned zh templates and stay out of git:
+`zh hooks install` recreates them after cloning (`scripts/install-tools.sh`
+runs it), `zh hooks status` reports present/missing/stale, and
+`zh doctor` verifies them against the pin.
