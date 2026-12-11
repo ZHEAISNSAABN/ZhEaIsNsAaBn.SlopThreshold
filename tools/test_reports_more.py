@@ -190,6 +190,10 @@ class CollectReportsTests(unittest.TestCase):
             self.assertEqual(manifest["project"]["status"], "failed")
 
 
+HAS_REPORTLAB = importlib.util.find_spec("reportlab") is not None
+
+
+@unittest.skipUnless(HAS_REPORTLAB, "reportlab not installed")
 class ReportPdfTests(unittest.TestCase):
     MANIFEST = {"project": {"name": "ZhEaIsNsAaBn.SlopThreshold", "version": "2.1.0",
                             "branch": "Dev", "commit": "abc123def456", "status": "passed"},
