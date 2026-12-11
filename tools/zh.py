@@ -68,6 +68,8 @@ GIT_HYGIENE_SCRIPT = "git-hygiene/check_git_hygiene.py"
 WORKFLOWS_DIR = ".github/workflows"
 EDITORCONFIG_NAME = ".editorconfig"
 VENV_TOOLS_DIR = ".venv-tools"
+VENV_DIR = ".venv"
+GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
 CSPROJ_SUFFIX = ".csproj"
 JSON_SUFFIX = ".json"
@@ -222,7 +224,7 @@ def _pin_applies(filename, staged_mode, staged):
 
 _DISCOVERY_SKIP_DIRS = {
     ".git", "node_modules", "bin", "obj", "dist", ".angular", ".next",
-    ".venv", VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
+    VENV_DIR, VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
     "TestResults", ".vs",
 }
 _DISCOVERY_MAX_DEPTH = 3
@@ -1391,7 +1393,7 @@ GITIGNORE_BLOCK_END = "# <<< zh adopt gitignore: "
 _GITIGNORE_CATALOG_CACHE = {"loaded": False, "catalog": None}
 _PROFILE_SKIP_DIRS = {".git", "bin", "obj", "node_modules", ".vs",
                       "artifacts", "TestResults", "dist", ".angular",
-                      ".venv-tools", ".slopthreshold", ".venv", "__pycache__"}
+                      VENV_TOOLS_DIR, ".slopthreshold", VENV_DIR, "__pycache__"}
 _AUTO_MODES = ("auto", "auto-with-negations", "auto-anchoring-aware",
                "owned-repo-gitignore-or-exclude")
 
@@ -1528,7 +1530,7 @@ def _plan_git_files(entries, target=None, notes=None):
                                 content=GITATTRIBUTES_BASELINE.encode()))
     catalog = _load_gitignore_catalog()
     if catalog is None:
-        entries.append(_adopt_entry(None, ".gitignore",
+        entries.append(_adopt_entry(None, GITIGNORE_NAME,
                                     content=GITIGNORE_BASELINE.encode()))
         if notes is not None:
             notes.append("gitignore: catalog unavailable, flat baseline used")
@@ -1537,7 +1539,7 @@ def _plan_git_files(entries, target=None, notes=None):
     profile = _gitignore_profile(root, catalog)
     neutral = ZH_CONFIG.get("neutral_guide") is True
     incoming = _render_gitignore_incoming(catalog, profile, neutral)
-    entries.append(_adopt_entry(None, ".gitignore",
+    entries.append(_adopt_entry(None, GITIGNORE_NAME,
                                 content=incoming.encode()))
     if notes is not None:
         sections = catalog["repo_profiles"][profile]["apply_sections"]
@@ -1721,16 +1723,8 @@ def _desired_block_patterns(patterns, adopter_patterns, adopt_set, notes,
     return desired, covered
 
 
-def _merge_gitignore_catalog(existing, incoming):
-    text = existing.decode("utf-8", "replace")
-    profile, wanted = _parse_incoming_blocks(incoming.decode("utf-8", "replace"))
-    catalog = _load_gitignore_catalog()
-    if profile is None or catalog is None:
-        return None
-    adopter_lines, _old_blocks = _split_gitignore_blocks(text)
-    adopter_patterns = {ln.strip() for ln in adopter_lines
-                        if ln.strip() and not ln.strip().startswith("#")}
-    adopt_set = {p for pats in wanted.values() for p in pats}
+def _render_catalog_blocks(wanted, adopter_patterns, adopt_set, catalog,
+                           profile):
     notes, rendered = [], []
     for category_id, patterns in wanted.items():
         desired, covered = _desired_block_patterns(
@@ -1744,8 +1738,11 @@ def _merge_gitignore_catalog(existing, incoming):
         rendered += _render_gitignore_block(category, desired)
         notes.append(f"gitignore[{category_id}]: {len(desired)} pattern(s) "
                      f"in adoption block (profile {profile})")
-    had_blocks = GITIGNORE_BLOCK_BEGIN in text
-    if not had_blocks:
+    return rendered, notes
+
+
+def _finish_catalog_merge(existing, text, adopter_lines, rendered, notes):
+    if GITIGNORE_BLOCK_BEGIN not in text:
         # Append-only path: adopter bytes preserved exactly; the sole
         # normalization is one final newline before the blocks.
         if not rendered:
@@ -1756,7 +1753,7 @@ def _merge_gitignore_catalog(existing, incoming):
         return (out + "\n".join(rendered) + "\n").encode(), notes
     # Re-adopt path: rewrite only adoption-owned marker blocks; adopter
     # line contents are preserved (line endings normalize to LF).
-    kept = [ln for ln in adopter_lines]
+    kept = list(adopter_lines)
     while kept and not kept[-1].strip():
         kept.pop()
     out_lines = kept + rendered
@@ -1764,6 +1761,21 @@ def _merge_gitignore_catalog(existing, incoming):
     if out == existing:
         return existing, notes
     return out, notes
+
+
+def _merge_gitignore_catalog(existing, incoming):
+    text = existing.decode("utf-8", "replace")
+    profile, wanted = _parse_incoming_blocks(incoming.decode("utf-8", "replace"))
+    catalog = _load_gitignore_catalog()
+    if profile is None or catalog is None:
+        return None
+    adopter_lines, _old_blocks = _split_gitignore_blocks(text)
+    adopter_patterns = {ln.strip() for ln in adopter_lines
+                        if ln.strip() and not ln.strip().startswith("#")}
+    adopt_set = {p for pats in wanted.values() for p in pats}
+    rendered, notes = _render_catalog_blocks(
+        wanted, adopter_patterns, adopt_set, catalog, profile)
+    return _finish_catalog_merge(existing, text, adopter_lines, rendered, notes)
 
 
 def _merge_gitignore(existing, incoming):
@@ -2082,7 +2094,7 @@ def _merge_editorconfig(existing, incoming):
 
 def _merger_for(dst_rel):
     name = pathlib.Path(dst_rel).name
-    if name in (".gitignore", ".gitattributes"):
+    if name in (GITIGNORE_NAME, ".gitattributes"):
         # Both are line-oriented rule files: append missing lines only.
         return _merge_gitignore
     if name == REQ_TOOLS_NAME:
@@ -2578,6 +2590,28 @@ def _set_adopt_context(target, entries, args):
               "house pins and the house feed stay out (neutral wins)")
 
 
+def _apply_adopt_plan(plan, target, force):
+    conflicts, merge_notes = [], []
+    for entry, action, merged, entry_notes in plan:
+        _apply_entry(entry, action, merged, target, force)
+        if action == "conflict" and not force:
+            conflicts.append({"dst": entry["dst"], "notes": entry_notes})
+        merge_notes += [f"{entry['dst']}: {n}" for n in entry_notes
+                        if action == "merge"]
+    return conflicts, merge_notes
+
+
+def _report_tracked_ignores(target):
+    tracked = _tracked_ignore_commands(target)
+    if not tracked:
+        return []
+    print("Tracked files match the ignore rules - untrack them "
+          "explicitly (adoption never untracks silently):")
+    for command in tracked:
+        print(f"  {command}")
+    return [f"tracked-despite-ignore: {c}" for c in tracked]
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -2598,23 +2632,11 @@ def adopt(args):
     if getattr(args, "plan", False):
         print("Plan only: nothing written. Run without --plan to apply.")
         return 0
-    conflicts, merge_notes = [], []
-    for entry, action, merged, entry_notes in plan:
-        _apply_entry(entry, action, merged, target, force)
-        if action == "conflict" and not force:
-            conflicts.append({"dst": entry["dst"], "notes": entry_notes})
-        merge_notes += [f"{entry['dst']}: {n}" for n in entry_notes
-                        if action == "merge"]
+    conflicts, merge_notes = _apply_adopt_plan(plan, target, force)
     if _ADOPT_CONTEXT.get("neutral"):
         merge_notes += _write_git_exclude(
             target, [".venv-tools/", ".slopthreshold/"])
-    tracked = _tracked_ignore_commands(target)
-    if tracked:
-        print("Tracked files match the ignore rules - untrack them "
-              "explicitly (adoption never untracks silently):")
-        for command in tracked:
-            print(f"  {command}")
-        merge_notes += [f"tracked-despite-ignore: {c}" for c in tracked]
+    merge_notes += _report_tracked_ignores(target)
     cpm_lines = _adopt_cpm_step(target, args)
     if conflicts or merge_notes or cpm_lines:
         _write_merge_brief(target, conflicts, merge_notes, cpm_lines)
@@ -3601,7 +3623,7 @@ def _pack_check_output(root):
 
 def _pack_verify_commands(root):
     commands = []
-    skip_dirs = {".git", "node_modules", "bin", "obj", ".venv"}
+    skip_dirs = {".git", "node_modules", "bin", "obj", VENV_DIR}
     has_csproj = any(
         path.suffix == CSPROJ_SUFFIX
         for path in root.rglob("*")
