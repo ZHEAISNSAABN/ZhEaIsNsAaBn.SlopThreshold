@@ -35,6 +35,7 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 import argparse
 from collections import Counter
 import contextlib
+import fnmatch
 import importlib.util
 import json
 import os
@@ -67,6 +68,8 @@ GIT_HYGIENE_SCRIPT = "git-hygiene/check_git_hygiene.py"
 WORKFLOWS_DIR = ".github/workflows"
 EDITORCONFIG_NAME = ".editorconfig"
 VENV_TOOLS_DIR = ".venv-tools"
+VENV_DIR = ".venv"
+GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
 CSPROJ_SUFFIX = ".csproj"
 JSON_SUFFIX = ".json"
@@ -221,7 +224,7 @@ def _pin_applies(filename, staged_mode, staged):
 
 _DISCOVERY_SKIP_DIRS = {
     ".git", "node_modules", "bin", "obj", "dist", ".angular", ".next",
-    ".venv", VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
+    VENV_DIR, VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
     "TestResults", ".vs",
 }
 _DISCOVERY_MAX_DEPTH = 3
@@ -1355,6 +1358,9 @@ def _plan_tools(source, entries):
                 entries.append(_adopt_entry(src, f"tools/{name}"))
                 break
     entries.append(_adopt_entry(HERE / "zh.py", "tools/zh.py"))
+    catalog = HERE / GITIGNORE_CATALOG_NAME
+    if catalog.is_file():
+        entries.append(_adopt_entry(catalog, f"tools/{GITIGNORE_CATALOG_NAME}"))
 
 
 def _zh_version():
@@ -1380,13 +1386,174 @@ GITATTRIBUTES_BASELINE = (
 )
 
 
-def _plan_git_files(entries):
-    """ST-FMT-16/ST-GIT-04/05: line-ending attributes + ignore baseline,
-    merged into existing files, never clobbering adopter rules."""
+GITIGNORE_CATALOG_NAME = "gitignore_catalog.json"
+GITIGNORE_PROFILE_MARKER = "# zh-gitignore-profile: "
+GITIGNORE_BLOCK_BEGIN = "# >>> zh adopt gitignore: "
+GITIGNORE_BLOCK_END = "# <<< zh adopt gitignore: "
+_GITIGNORE_CATALOG_CACHE = {"loaded": False, "catalog": None}
+_PROFILE_SKIP_DIRS = {".git", "bin", "obj", "node_modules", ".vs",
+                      "artifacts", "TestResults", "dist", ".angular",
+                      VENV_TOOLS_DIR, ".slopthreshold", VENV_DIR, "__pycache__"}
+_AUTO_MODES = ("auto", "auto-with-negations", "auto-anchoring-aware",
+               "owned-repo-gitignore-or-exclude")
+
+
+def _load_gitignore_catalog():
+    """Runtime gitignore adoption catalog beside zh.py, or None.
+
+    The catalog maps repo profiles to ignore sections with provenance
+    comments (extracted from real adopter repos + online templates).
+    A missing or unparsable catalog falls back to GITIGNORE_BASELINE.
+    """
+    if _GITIGNORE_CATALOG_CACHE["loaded"]:
+        return _GITIGNORE_CATALOG_CACHE["catalog"]
+    _GITIGNORE_CATALOG_CACHE["loaded"] = True
+    path = HERE / GITIGNORE_CATALOG_NAME
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not str(catalog.get("schema", "")).startswith(
+            "slopthreshold.gitignore-adoption-catalog/"):
+        return None
+    _GITIGNORE_CATALOG_CACHE["catalog"] = catalog
+    return catalog
+
+
+def _scan_profile_markers(target):
+    markers = {"dotnet": False, "angular": False, "node": False,
+               "python": False, "packages": False, "automation": False,
+               "infra": False, "docs": False}
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames if d not in _PROFILE_SKIP_DIRS]
+        depth = len(pathlib.Path(dirpath).relative_to(target).parts)
+        if depth > 6:
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            seen += 1
+            if seen > 20000:
+                return markers
+            _mark_profile_file(markers, name)
+    return markers
+
+
+def _mark_profile_file(markers, name):
+    lower = name.lower()
+    if lower.endswith((".sln", ".csproj", ".fsproj")) or lower == "directory.packages.props":
+        markers["dotnet"] = True
+    elif lower == "angular.json":
+        markers["angular"] = True
+    elif lower == "package.json":
+        markers["node"] = True
+    elif lower == "pyproject.toml" or lower.startswith("requirements"):
+        markers["python"] = True
+    elif lower.endswith(".nuspec"):
+        markers["packages"] = True
+    elif lower.startswith(("playwright.config.", "cypress.config.")):
+        markers["automation"] = True
+    elif lower.endswith((".bicep", ".tf")) or lower == "azure-pipelines.yml":
+        markers["infra"] = True
+    elif lower == "docfx.json":
+        markers["docs"] = True
+
+
+def _gitignore_profile(target, catalog):
+    markers = _scan_profile_markers(target)
+    if markers["dotnet"] and markers["angular"]:
+        profile = "dotnet-angular-monorepo"
+    elif markers["angular"]:
+        profile = "angular-frontend"
+    elif markers["dotnet"]:
+        profile = "dotnet-backend"
+    elif markers["node"]:
+        profile = "node-frontend"
+    elif markers["python"]:
+        profile = "python-tooling"
+    elif markers["packages"]:
+        profile = "dotnet-packages"
+    elif markers["automation"]:
+        profile = "automation-tests"
+    elif markers["infra"]:
+        profile = "infra-azure-terraform"
+    elif markers["docs"]:
+        profile = "docs-wiki"
+    else:
+        profile = "any-repo"
+    if profile not in catalog.get("repo_profiles", {}):
+        return "any-repo"
+    return profile
+
+
+def _catalog_category(catalog, category_id):
+    for category in catalog.get("categories", []):
+        if category.get("id") == category_id:
+            return category
+    return None
+
+
+def _render_gitignore_block(category, patterns):
+    comments = category.get("comment_block_to_write") or []
+    if len(comments) < 2:
+        return [f"{GITIGNORE_BLOCK_BEGIN}{category['id']} (SlopThreshold) >>>",
+                *patterns,
+                f"{GITIGNORE_BLOCK_END}{category['id']} <<<"]
+    return [*comments[:-1], *patterns, comments[-1]]
+
+
+def _render_gitignore_incoming(catalog, profile, neutral):
+    """Desired adoption content: profile marker + full category blocks.
+
+    _merge_gitignore compares this against the adopter file and keeps
+    only the patterns the adopter does not already cover.
+    """
+    lines = [f"{GITIGNORE_PROFILE_MARKER}{profile}"]
+    sections = catalog["repo_profiles"][profile]["apply_sections"]
+    for category_id in sections:
+        category = _catalog_category(catalog, category_id)
+        if category is None or category.get("adoption_mode") not in _AUTO_MODES:
+            continue
+        if neutral and category_id == "slopthreshold-tooling":
+            continue  # employer/neutral repos: .git/info/exclude instead
+        patterns = [p["pattern"] for p in category.get("adopt_patterns", [])]
+        if patterns:
+            lines += _render_gitignore_block(category, patterns)
+    return "\n".join(lines) + "\n"
+
+
+def _plan_git_files(entries, target=None, notes=None):
+    """ST-FMT-16/ST-GIT-04/05: line-ending attributes + catalog-driven
+    ignore sections, merged append-only into existing files. Adopter
+    lines are never edited, reordered or deleted."""
     entries.append(_adopt_entry(None, ".gitattributes",
                                 content=GITATTRIBUTES_BASELINE.encode()))
-    entries.append(_adopt_entry(None, ".gitignore",
-                                content=GITIGNORE_BASELINE.encode()))
+    catalog = _load_gitignore_catalog()
+    if catalog is None:
+        entries.append(_adopt_entry(None, GITIGNORE_NAME,
+                                    content=GITIGNORE_BASELINE.encode()))
+        if notes is not None:
+            notes.append("gitignore: catalog unavailable, flat baseline used")
+        return
+    root = target or pathlib.Path.cwd()
+    profile = _gitignore_profile(root, catalog)
+    neutral = ZH_CONFIG.get("neutral_guide") is True
+    incoming = _render_gitignore_incoming(catalog, profile, neutral)
+    entries.append(_adopt_entry(None, GITIGNORE_NAME,
+                                content=incoming.encode()))
+    if notes is not None:
+        sections = catalog["repo_profiles"][profile]["apply_sections"]
+        notes.append(f"gitignore: profile {profile}; catalog sections "
+                     f"{', '.join(sections)}")
+        manual = [cid for cid in sections
+                  if (_catalog_category(catalog, cid) or {}).get(
+                      "adoption_mode", "").startswith("manual")]
+        if manual:
+            notes.append("gitignore: manual-decision sections not applied "
+                         f"automatically: {', '.join(manual)}")
+        if neutral and "slopthreshold-tooling" in sections:
+            notes.append("gitignore: neutral repo - tooling patterns go to "
+                         ".git/info/exclude, not the committed .gitignore")
 
 
 def _plan_pip(entries):
@@ -1420,7 +1587,7 @@ def _plan_ai_pack(entries):
             entries.append(_adopt_entry(s, dst))
 
 
-def _collect_plan(source, kind, pip_mode):
+def _collect_plan(source, kind, pip_mode, target=None):
     entries, notes = [], []
     _plan_editorconfig(source, kind, entries)
     _plan_frontend(source, kind, entries, notes)
@@ -1431,7 +1598,7 @@ def _collect_plan(source, kind, pip_mode):
         _plan_tools(source, entries)
     _plan_wiring(source, entries)
     _plan_ai_pack(entries)
-    _plan_git_files(entries)
+    _plan_git_files(entries, target=target, notes=notes)
     return entries, notes
 
 
@@ -1453,7 +1620,168 @@ def _dirty_paths():
     return paths
 
 
+def _norm_pattern(pattern):
+    """Coverage-normal form: character classes folded, anchoring kept."""
+    out = pattern.strip()
+    for cls, ch in (("[Bb]", "b"), ("[Oo]", "o"), ("[Dd]", "d"),
+                    ("[Rr]", "r"), ("[Ll]", "l"), ("[Tt]", "t"),
+                    ("[Cc]", "c")):
+        out = out.replace(cls, ch)
+    return out
+
+
+def _pattern_covers(existing, adopt):
+    """True when an adopter pattern already covers an adopt pattern."""
+    if existing == adopt:
+        return True
+    e_norm, a_norm = _norm_pattern(existing), _norm_pattern(adopt)
+    if e_norm == a_norm:
+        return True
+    # Unanchored name covers the same name anchored at the root and
+    # nested occurrences (dist/ covers /dist and Front/App/dist/).
+    if not e_norm.startswith("/") and "*" not in e_norm:
+        if e_norm.rstrip("/") == a_norm.strip("/").rstrip("/"):
+            return True
+        if a_norm.endswith("/" + e_norm):
+            return True
+    return "*" in e_norm and fnmatch.fnmatchcase(a_norm, e_norm)
+
+
+def _negation_conflict(adopt_pattern, adopter_patterns, adopt_set):
+    """Adopter !pattern that re-includes what adopt_pattern would ignore.
+
+    Negations that are themselves adopt patterns (the .env.* /
+    !.env.example pair) are intended and never conflicts.
+    """
+    if adopt_pattern.startswith("!"):
+        return None
+    for existing in adopter_patterns:
+        if not existing.startswith("!") or existing in adopt_set:
+            continue
+        target = existing[1:]
+        adopt_dir = adopt_pattern.rstrip("/")
+        if _pattern_covers(adopt_pattern, target) or fnmatch.fnmatchcase(
+                target.rstrip("/"), adopt_dir) or target.rstrip(
+                "/").startswith(adopt_dir + "/"):
+            return existing
+    return None
+
+
+def _split_gitignore_blocks(text):
+    """Split adopter lines from zh adopt marker blocks.
+
+    Returns (adopter_lines, blocks) where blocks maps category id to
+    its pattern lines. Adopter lines keep their exact content.
+    """
+    adopter, blocks, current = [], {}, None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(GITIGNORE_BLOCK_BEGIN):
+            current = stripped[len(GITIGNORE_BLOCK_BEGIN):].split(" ")[0]
+            blocks.setdefault(current, [])
+            continue
+        if stripped.startswith(GITIGNORE_BLOCK_END):
+            current = None
+            continue
+        if current is None:
+            adopter.append(line)
+        elif stripped and not stripped.startswith("#"):
+            blocks[current].append(stripped)
+    return adopter, blocks
+
+
+def _parse_incoming_blocks(incoming_text):
+    profile, blocks, current = None, {}, None
+    for line in incoming_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(GITIGNORE_PROFILE_MARKER):
+            profile = stripped[len(GITIGNORE_PROFILE_MARKER):].strip()
+        elif stripped.startswith(GITIGNORE_BLOCK_BEGIN):
+            current = stripped[len(GITIGNORE_BLOCK_BEGIN):].split(" ")[0]
+            blocks.setdefault(current, [])
+        elif stripped.startswith(GITIGNORE_BLOCK_END):
+            current = None
+        elif current is not None and stripped and not stripped.startswith("#"):
+            blocks[current].append(stripped)
+    return profile, blocks
+
+
+def _desired_block_patterns(patterns, adopter_patterns, adopt_set, notes,
+                            category_id):
+    desired, covered = [], 0
+    for pattern in patterns:
+        if any(_pattern_covers(e, pattern) for e in adopter_patterns):
+            covered += 1
+            continue
+        conflict = _negation_conflict(pattern, adopter_patterns, adopt_set)
+        if conflict:
+            notes.append(f"gitignore[{category_id}]: skipped {pattern} - "
+                         f"adopter negation {conflict} re-includes it; "
+                         "human decision needed")
+            continue
+        desired.append(pattern)
+    return desired, covered
+
+
+def _render_catalog_blocks(wanted, adopter_patterns, adopt_set, catalog,
+                           profile):
+    notes, rendered = [], []
+    for category_id, patterns in wanted.items():
+        desired, covered = _desired_block_patterns(
+            patterns, adopter_patterns, adopt_set, notes, category_id)
+        if covered:
+            notes.append(f"gitignore[{category_id}]: {covered} pattern(s) "
+                         "already covered by adopter lines")
+        if not desired:
+            continue
+        category = _catalog_category(catalog, category_id) or {"id": category_id}
+        rendered += _render_gitignore_block(category, desired)
+        notes.append(f"gitignore[{category_id}]: {len(desired)} pattern(s) "
+                     f"in adoption block (profile {profile})")
+    return rendered, notes
+
+
+def _finish_catalog_merge(existing, text, adopter_lines, rendered, notes):
+    if GITIGNORE_BLOCK_BEGIN not in text:
+        # Append-only path: adopter bytes preserved exactly; the sole
+        # normalization is one final newline before the blocks.
+        if not rendered:
+            return existing, notes
+        out = text
+        if out and not out.endswith("\n"):
+            out += "\n"
+        return (out + "\n".join(rendered) + "\n").encode(), notes
+    # Re-adopt path: rewrite only adoption-owned marker blocks; adopter
+    # line contents are preserved (line endings normalize to LF).
+    kept = list(adopter_lines)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    out_lines = kept + rendered
+    out = ("\n".join(out_lines) + "\n").encode() if out_lines else b""
+    if out == existing:
+        return existing, notes
+    return out, notes
+
+
+def _merge_gitignore_catalog(existing, incoming):
+    text = existing.decode("utf-8", "replace")
+    profile, wanted = _parse_incoming_blocks(incoming.decode("utf-8", "replace"))
+    catalog = _load_gitignore_catalog()
+    if profile is None or catalog is None:
+        return None
+    adopter_lines, _old_blocks = _split_gitignore_blocks(text)
+    adopter_patterns = {ln.strip() for ln in adopter_lines
+                        if ln.strip() and not ln.strip().startswith("#")}
+    adopt_set = {p for pats in wanted.values() for p in pats}
+    rendered, notes = _render_catalog_blocks(
+        wanted, adopter_patterns, adopt_set, catalog, profile)
+    return _finish_catalog_merge(existing, text, adopter_lines, rendered, notes)
+
+
 def _merge_gitignore(existing, incoming):
+    merged = _merge_gitignore_catalog(existing, incoming)
+    if merged is not None:
+        return merged
     text = existing.decode("utf-8", "replace")
     added = [ln for ln in incoming.decode().splitlines()
              if ln.strip() and ln.strip() not in text]
@@ -1462,6 +1790,63 @@ def _merge_gitignore(existing, incoming):
     if text and not text.endswith("\n"):
         text += "\n"
     return (text + "\n".join(added) + "\n").encode(), [f"appended {', '.join(added)}"]
+
+
+def _tracked_ignore_commands(target):
+    """git rm --cached commands for tracked files the ignore rules match.
+
+    Adoption never untracks silently; this only reports (ST-GIT-05).
+    """
+    if not (target / ".git").exists():
+        return []
+    git_bin = shutil.which("git")
+    if not git_bin:
+        return []
+    try:
+        listed = subprocess.run([git_bin, "ls-files"], cwd=target,
+                                capture_output=True, text=True, timeout=60)
+        if listed.returncode != 0 or not listed.stdout.strip():
+            return []
+        checked = subprocess.run(
+            [git_bin, "check-ignore", "--no-index", "--stdin"], cwd=target,
+            input=listed.stdout, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    matched = [ln for ln in checked.stdout.splitlines() if ln.strip()]
+    if not matched:
+        return []
+    shown = matched[:20]
+    commands = [f"git rm --cached -- {path}" for path in shown]
+    if len(matched) > len(shown):
+        commands.append(f"# ... and {len(matched) - len(shown)} more tracked "
+                        "file(s) match the ignore rules")
+    return commands
+
+
+def _write_git_exclude(target, patterns):
+    """Append tooling patterns to .git/info/exclude (neutral repos)."""
+    info = target / ".git" / "info"
+    if not info.is_dir():
+        return []
+    exclude = info / "exclude"
+    try:
+        text = exclude.read_text(encoding="utf-8", errors="replace") \
+            if exclude.is_file() else ""
+    except OSError:
+        return []
+    have = {ln.strip() for ln in text.splitlines()}
+    added = [p for p in patterns if p not in have]
+    if not added:
+        return []
+    if text and not text.endswith("\n"):
+        text += "\n"
+    block = ("# zh adopt: local tooling state (neutral repo - kept out of "
+             "the committed .gitignore)\n" + "\n".join(added) + "\n")
+    try:
+        exclude.write_text(text + block, encoding="utf-8")
+    except OSError:
+        return []
+    return [f".git/info/exclude: appended {', '.join(added)}"]
 
 
 def _merge_requirements(existing, incoming):
@@ -1709,7 +2094,7 @@ def _merge_editorconfig(existing, incoming):
 
 def _merger_for(dst_rel):
     name = pathlib.Path(dst_rel).name
-    if name in (".gitignore", ".gitattributes"):
+    if name in (GITIGNORE_NAME, ".gitattributes"):
         # Both are line-oriented rule files: append missing lines only.
         return _merge_gitignore
     if name == REQ_TOOLS_NAME:
@@ -2101,7 +2486,11 @@ def _write_merge_brief(target, conflicts, merge_notes, cpm_lines=()):
 
 def _apply_entry(entry, action, merged, target, force):
     dst = target / entry["dst"]
-    executable = entry["dst"].startswith(".githooks/")
+    # ST-GIT-07 dogfood: copied hooks and shell scripts must land with
+    # the executable bit or the adopter repo fails its own git gate.
+    executable = entry["dst"].startswith(".githooks/") or (
+        entry["dst"].startswith("scripts/")
+        and entry["dst"].endswith(".sh"))
     if action == "new" or force:
         if dst.is_file():
             _backup(target, entry["dst"])
@@ -2201,6 +2590,28 @@ def _set_adopt_context(target, entries, args):
               "house pins and the house feed stay out (neutral wins)")
 
 
+def _apply_adopt_plan(plan, target, force):
+    conflicts, merge_notes = [], []
+    for entry, action, merged, entry_notes in plan:
+        _apply_entry(entry, action, merged, target, force)
+        if action == "conflict" and not force:
+            conflicts.append({"dst": entry["dst"], "notes": entry_notes})
+        merge_notes += [f"{entry['dst']}: {n}" for n in entry_notes
+                        if action == "merge"]
+    return conflicts, merge_notes
+
+
+def _report_tracked_ignores(target):
+    tracked = _tracked_ignore_commands(target)
+    if not tracked:
+        return []
+    print("Tracked files match the ignore rules - untrack them "
+          "explicitly (adoption never untracks silently):")
+    for command in tracked:
+        print(f"  {command}")
+    return [f"tracked-despite-ignore: {c}" for c in tracked]
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -2210,7 +2621,7 @@ def adopt(args):
     kind = args.kind
     pip_mode = getattr(args, "pip", False)
     force = getattr(args, "force", False)
-    entries, notes = _collect_plan(source, kind, pip_mode)
+    entries, notes = _collect_plan(source, kind, pip_mode, target=target)
     _set_adopt_context(target, entries, args)
     dirty = set() if force else _dirty_paths()
     plan = []
@@ -2221,13 +2632,11 @@ def adopt(args):
     if getattr(args, "plan", False):
         print("Plan only: nothing written. Run without --plan to apply.")
         return 0
-    conflicts, merge_notes = [], []
-    for entry, action, merged, entry_notes in plan:
-        _apply_entry(entry, action, merged, target, force)
-        if action == "conflict" and not force:
-            conflicts.append({"dst": entry["dst"], "notes": entry_notes})
-        merge_notes += [f"{entry['dst']}: {n}" for n in entry_notes
-                        if action == "merge"]
+    conflicts, merge_notes = _apply_adopt_plan(plan, target, force)
+    if _ADOPT_CONTEXT.get("neutral"):
+        merge_notes += _write_git_exclude(
+            target, [".venv-tools/", ".slopthreshold/"])
+    merge_notes += _report_tracked_ignores(target)
     cpm_lines = _adopt_cpm_step(target, args)
     if conflicts or merge_notes or cpm_lines:
         _write_merge_brief(target, conflicts, merge_notes, cpm_lines)
@@ -3214,7 +3623,7 @@ def _pack_check_output(root):
 
 def _pack_verify_commands(root):
     commands = []
-    skip_dirs = {".git", "node_modules", "bin", "obj", ".venv"}
+    skip_dirs = {".git", "node_modules", "bin", "obj", VENV_DIR}
     has_csproj = any(
         path.suffix == CSPROJ_SUFFIX
         for path in root.rglob("*")
