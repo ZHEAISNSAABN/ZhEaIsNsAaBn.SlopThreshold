@@ -155,7 +155,8 @@ def analyze_file(path, kind, languages=(), allowed=False, only_lines=None):
         declared |= LANGUAGE_SCRIPTS.get(code.lower(), set())
     ctx = {"result": result, "path": path, "kind": kind,
            "declared": declared, "allowed": allowed}
-    for lineno, line in enumerate(text.split("\n"), 1):
+    lines = text.split("\n")
+    for lineno, line in enumerate(lines, 1):
         if only_lines is not None and lineno not in only_lines:
             scratch = {"errors": [], "buckets": Counter(),
                        "language": Counter(), "language_warn": Counter(),
@@ -165,7 +166,27 @@ def analyze_file(path, kind, languages=(), allowed=False, only_lines=None):
                                   + sum(scratch["language_warn"].values()))
             continue
         _scan_line(ctx, lineno, line)
+    _final_newline_finding(result, path, text, len(lines), only_lines)
     return result
+
+
+# Files their generators rewrite without a trailing newline; flagging
+# them would fight the tool that owns the file (ST-FMT-16 exemption).
+GENERATED_NO_FINAL_NEWLINE = {"packages.lock.json"}
+
+
+def _final_newline_finding(result, path, text, last_lineno, only_lines):
+    """ST-FMT-16: a text file ends with exactly one newline."""
+    if not text or text.endswith("\n"):
+        return
+    if path.name in GENERATED_NO_FINAL_NEWLINE:
+        return
+    if only_lines is not None and last_lineno not in only_lines:
+        result["skipped"] += 1
+        return
+    result["errors"].append(
+        (str(path), last_lineno, len(text.rsplit("\n", 1)[-1]) + 1,
+         "missing final newline at end of file (ST-FMT-16)"))
 
 
 def _note(result, bucket, lineno, col, text_desc):

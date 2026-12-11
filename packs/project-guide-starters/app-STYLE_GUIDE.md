@@ -1,6 +1,6 @@
 # <Project> — Style Guide
 
-This project adopts the Generalized Style Guide v2.3.2. Project rules below
+This project adopts the Generalized Style Guide v2.3.3. Project rules below
 add to it. Overrides and bypasses of generalized rules are listed under
 "Generalized guide overrides" and nowhere else.
 

@@ -2,7 +2,13 @@ import pathlib
 import tempfile
 import unittest
 
-from check_characters import _read_cli_json_file, check_file, iter_files, main
+from check_characters import (
+    _read_cli_json_file,
+    analyze_file,
+    check_file,
+    iter_files,
+    main,
+)
 
 
 class TestCharacters(unittest.TestCase):
@@ -141,6 +147,41 @@ class ChangedLinesFileTests(unittest.TestCase):
         mapping.write_text('{"%s": []}' % target, encoding="utf-8")
         self.assertEqual(main([str(target), "--changed-lines-file",
                                str(mapping)]), 0)
+
+
+class FinalNewlineTests(unittest.TestCase):
+    def _analyze(self, name, content, only_lines=None):
+        p = pathlib.Path(tempfile.mkdtemp()) / name
+        p.write_bytes(content)
+        return analyze_file(p, "code", only_lines=only_lines)
+
+    def test_missing_final_newline_is_an_error(self):
+        result = self._analyze("a.json", b'{"a": 1}')
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertIn("ST-FMT-16", result["errors"][0][3])
+
+    def test_final_newline_passes(self):
+        result = self._analyze("a.json", b'{"a": 1}\n')
+        self.assertEqual(result["errors"], [])
+
+    def test_empty_file_passes(self):
+        result = self._analyze("a.json", b"")
+        self.assertEqual(result["errors"], [])
+
+    def test_generated_lock_file_is_exempt(self):
+        result = self._analyze("packages.lock.json", b'{"a": 1}')
+        self.assertEqual(result["errors"], [])
+
+    def test_diff_scope_skips_unchanged_last_line(self):
+        result = self._analyze("a.cs", b"var a = 1;\nvar b = 2;",
+                               only_lines={1})
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["skipped"], 1)
+
+    def test_diff_scope_flags_changed_last_line(self):
+        result = self._analyze("a.cs", b"var a = 1;\nvar b = 2;",
+                               only_lines={2})
+        self.assertEqual(len(result["errors"]), 1)
 
 
 if __name__ == "__main__":
