@@ -10,18 +10,14 @@ name: pack-self-test
 
 on:
   workflow_dispatch:
+  # No paths filter on pull_request: pack-self-test is a required status
+  # check, and a paths-filtered workflow that never starts reports
+  # nothing, so any PR touching none of the listed paths (workflow-only,
+  # docs-only like PR #78) blocks forever on a check that can never
+  # report. Running on every PR to Dev/UAT/Prod keeps the required check
+  # always reporting; the push trigger below keeps its paths filter.
   pull_request:
     branches: [ Dev, UAT, Prod ]
-    paths:
-      - 'packs/**'
-      - 'tools/**'
-      # The workflow files themselves: pack-self-test is a required status
-      # check, and a paths-filtered workflow that never starts reports
-      # nothing, so a workflow-only PR (like the one adding UAT/Prod
-      # above, or a new workflow file) would block forever. Listing every
-      # workflow file makes workflow changes self-test and the required
-      # check always report.
-      - '.github/workflows/**'
   push:
     branches: [ Dev, UAT, Prod ]
     paths:
