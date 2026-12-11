@@ -47,7 +47,8 @@ def main() -> int:
     (PKG / "guide").mkdir()
     shutil.copy2(ROOT / "docs" / "style-guide.md", PKG / "guide" / "STYLE_GUIDE.md")
     for pack in ["editorconfig-pack", "frontend-lint-pack",
-                 "three-layer-wiring", "project-guide-starters"]:
+                 "three-layer-wiring", "project-guide-starters",
+                 "ai-hooks-pack"]:
         copy_tree(ROOT / "packs" / pack, PKG / "packs" / pack)
     print(f"assembled slopthreshold {version} -> {PKG}")
     return 0

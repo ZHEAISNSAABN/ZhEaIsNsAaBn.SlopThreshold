@@ -8,4 +8,7 @@ PY="$root/.venv-tools/bin/python"
 [[ -x "$PY" ]] || PY="$root/.venv-tools/Scripts/python.exe"
 "$PY" -m pip install --quiet --upgrade pip
 "$PY" -m pip install --quiet -r "$root/requirements-tools.txt"
+# Recreate the agent wiring from the pinned zh templates (the wiring
+# files are gitignored; this is what makes a fresh clone enforce).
+bash "$root/scripts/zh.sh" hooks install
 echo "tools installed. Verify: scripts/zh.sh doctor"

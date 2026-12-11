@@ -181,7 +181,7 @@ class BuildPackageTests(unittest.TestCase):
                 encoding="utf-8")
             (root / "docs").mkdir()
             (root / "docs" / "style-guide.md").write_text("# guide\n", encoding="utf-8")
-            for pack in ["editorconfig-pack", "frontend-lint-pack", "three-layer-wiring", "project-guide-starters"]:
+            for pack in ["editorconfig-pack", "frontend-lint-pack", "three-layer-wiring", "project-guide-starters", "ai-hooks-pack"]:
                 (root / "packs" / pack).mkdir(parents=True)
                 (root / "packs" / pack / "file.txt").write_text("x\n", encoding="utf-8")
                 (root / "packs" / pack / "test_skip.py").write_text("x\n", encoding="utf-8")
@@ -197,6 +197,7 @@ class BuildPackageTests(unittest.TestCase):
             self.assertTrue((pkg / "tools" / "validate_guide_tags.py").is_file())
             self.assertTrue((pkg / "guide" / "STYLE_GUIDE.md").is_file())
             self.assertTrue((pkg / "packs" / "editorconfig-pack" / "file.txt").is_file())
+            self.assertTrue((pkg / "packs" / "ai-hooks-pack" / "file.txt").is_file())
             self.assertFalse((pkg / "packs" / "editorconfig-pack" / "test_skip.py").exists())
 
     def test_meta_package_init(self):

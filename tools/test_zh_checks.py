@@ -582,6 +582,8 @@ class DispatchTests(ZhTestCase):
             with contextlib.redirect_stdout(buf):
                 self.assertEqual(zh.doctor(args()), 0)
         self.write(".githooks/pre-commit")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(zh.hooks_install(), 0)
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/x"), \
              mock.patch.object(zh, "run", return_value=(0, "1.0\n")):
             buf = io.StringIO()

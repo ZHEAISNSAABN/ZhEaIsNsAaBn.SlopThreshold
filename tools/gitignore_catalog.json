@@ -20,7 +20,8 @@
     "secrets-and-local-config",
     "logs-and-diagnostics",
     "vscode-editor",
-    "slopthreshold-tooling"
+    "slopthreshold-tooling",
+    "agent-wiring"
    ]
   },
   "dotnet-backend": {
@@ -42,7 +43,8 @@
     "logs-and-diagnostics",
     "database-local-files",
     "azure-cloud-local",
-    "slopthreshold-tooling"
+    "slopthreshold-tooling",
+    "agent-wiring"
    ]
   },
   "dotnet-angular-monorepo": {
@@ -64,7 +66,8 @@
     "test-and-coverage-output",
     "dotnet-packages-and-publish",
     "logs-and-diagnostics",
-    "slopthreshold-tooling"
+    "slopthreshold-tooling",
+    "agent-wiring"
    ]
   },
   "angular-frontend": {
@@ -81,7 +84,8 @@
     "vscode-editor",
     "jetbrains-rider",
     "logs-and-diagnostics",
-    "slopthreshold-tooling"
+    "slopthreshold-tooling",
+    "agent-wiring"
    ]
   },
   "node-frontend": {
@@ -96,7 +100,8 @@
     "test-and-coverage-output",
     "vscode-editor",
     "logs-and-diagnostics",
-    "slopthreshold-tooling"
+    "slopthreshold-tooling",
+    "agent-wiring"
    ]
   },
   "python-tooling": {
@@ -111,6 +116,7 @@
     "python-tooling",
     "test-and-coverage-output",
     "slopthreshold-tooling",
+    "agent-wiring",
     "vscode-editor",
     "logs-and-diagnostics"
    ]
@@ -129,7 +135,8 @@
     "test-and-coverage-output",
     "large-binary-and-data-policy",
     "logs-and-diagnostics",
-    "slopthreshold-tooling"
+    "slopthreshold-tooling",
+    "agent-wiring"
    ]
   },
   "automation-tests": {
@@ -144,7 +151,8 @@
     "dotnet-build-output",
     "test-and-coverage-output",
     "logs-and-diagnostics",
-    "slopthreshold-tooling"
+    "slopthreshold-tooling",
+    "agent-wiring"
    ]
   },
   "docs-wiki": {
@@ -157,7 +165,8 @@
     "secrets-and-local-config",
     "docs-generated",
     "large-binary-and-data-policy",
-    "slopthreshold-tooling"
+    "slopthreshold-tooling",
+    "agent-wiring"
    ]
   },
   "infra-azure-terraform": {
@@ -171,11 +180,58 @@
     "secrets-and-local-config",
     "azure-cloud-local",
     "logs-and-diagnostics",
-    "slopthreshold-tooling"
+    "slopthreshold-tooling",
+    "agent-wiring"
    ]
   }
  },
  "categories": [
+  {
+   "id": "agent-wiring",
+   "title": "Agent hook wiring (recreatable)",
+   "adoption_mode": "auto",
+   "applies_when": "Every adopted repo: the wiring is recreated by zh hooks install from the pinned zh templates, so it stays out of git.",
+   "provenance": {
+    "local_sections": [
+     "ai-hooks-pack templates (packs/ai-hooks-pack)"
+    ],
+    "online_templates": []
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: agent-wiring (SlopThreshold) >>>",
+    "# Added by zh adopt because: Agent hook wiring is generated from the pinned zh templates by zh hooks install (run by scripts/install-tools.sh), so tracking it only creates diff churn; recreate it after cloning instead. Personal Claude Code settings belong in .claude/settings.local.json.",
+    "# Provenance: local section(s) ['ai-hooks-pack templates (packs/ai-hooks-pack)'] + online template(s) none (local extraction only).",
+    "# Applies when: Every adopted repo: the wiring is recreated by zh hooks install from the pinned zh templates, so it stays out of git.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: agent-wiring <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": ".claude/settings.json",
+     "example_paths": [
+      ".claude/settings.json"
+     ],
+     "provenance": "ai-hooks-pack template claude-code/settings.json",
+     "comment_to_write": "# .claude/settings.json - added by zh adopt [agent-wiring]: recreated by zh hooks install from the pinned zh templates."
+    },
+    {
+     "pattern": ".codex/hooks.json",
+     "example_paths": [
+      ".codex/hooks.json"
+     ],
+     "provenance": "ai-hooks-pack template codex/hooks.json",
+     "comment_to_write": "# .codex/hooks.json - added by zh adopt [agent-wiring]: recreated by zh hooks install from the pinned zh templates."
+    },
+    {
+     "pattern": ".cursor/rules/slopthreshold.mdc",
+     "example_paths": [
+      ".cursor/rules/slopthreshold.mdc"
+     ],
+     "provenance": "legacy ai-hooks-pack Cursor rule, superseded by the AGENTS.md zh-hooks block",
+     "comment_to_write": "# .cursor/rules/slopthreshold.mdc - added by zh adopt [agent-wiring]: legacy Cursor rule superseded by the AGENTS.md zh-hooks block; safe to delete."
+    }
+   ]
+  },
   {
    "id": "universal-os-editor-temp",
    "title": "Universal OS / editor temp noise",
