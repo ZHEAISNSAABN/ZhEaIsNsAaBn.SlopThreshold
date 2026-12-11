@@ -24,6 +24,8 @@ Composite commands (one per moment; humans and hooks run these):
   zh release     pr + health evidence refresh + metrics
   zh adopt       install packs, starter guide, tools and hook into a repo
                  (--pip pins slopthreshold instead of copying tools/)
+  zh hooks       install|status: recreate agent wiring (.claude/.codex
+                 hooks + AGENTS.md block) from the pinned templates
   zh doctor      tool availability, pins and repo wiring status
 
 Every command is a thin wrapper: the real work stays in the existing
@@ -74,6 +76,12 @@ REQ_TOOLS_NAME = "requirements-tools.txt"
 CSPROJ_SUFFIX = ".csproj"
 JSON_SUFFIX = ".json"
 PROPS_SUFFIX = ".props"
+ZH_JSON_NAME = "zh.json"
+CLAUDE_SETTINGS_REL = ".claude/settings.json"
+CODEX_HOOKS_REL = ".codex/hooks.json"
+AGENTS_MD_NAME = "AGENTS.md"
+CLAUDE_MD_NAME = "CLAUDE.md"
+AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 
 
 def find_tool(*relative_candidates):
@@ -146,7 +154,7 @@ def _zh_config_state():
     utf-8-sig tolerates the BOM; a real parse error is returned so
     callers can warn loudly and doctor can fail on it."""
     here = pathlib.Path(__file__).resolve().parent
-    for cfg_path in [here.parent / "zh.json", pathlib.Path.cwd() / "zh.json"]:
+    for cfg_path in [here.parent / ZH_JSON_NAME, pathlib.Path.cwd() / ZH_JSON_NAME]:
         if cfg_path.is_file():
             try:
                 config = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
@@ -1293,10 +1301,23 @@ _ADOPT_TOOL_SOURCES = [
 ]
 
 _AI_PACK_FILES = [
-    ("claude-code/settings.json", ".claude/settings.json"),
-    ("codex/hooks.json", ".codex/hooks.json"),
-    ("cursor/slopthreshold.mdc", ".cursor/rules/slopthreshold.mdc"),
+    ("claude-code/settings.json", CLAUDE_SETTINGS_REL),
+    ("codex/hooks.json", CODEX_HOOKS_REL),
+    # Cursor reads AGENTS.md natively, so the managed AGENTS.md block
+    # replaces the old .cursor/rules/slopthreshold.mdc (2026-12-11).
+    # AGENTS.md is the single instruction file; CLAUDE.md only imports
+    # it so Claude Code reaches the same instructions.
+    (AGENTS_BLOCK_TEMPLATE, AGENTS_MD_NAME),
+    ("claude-code/CLAUDE.md", CLAUDE_MD_NAME),
 ]
+
+AGENTS_BLOCK_BEGIN = "<!-- zh-hooks:start -->"
+AGENTS_BLOCK_END = "<!-- zh-hooks:end -->"
+WIRING_TARGETS = (
+    ("claude", CLAUDE_SETTINGS_REL, "claude-code/settings.json"),
+    ("codex", CODEX_HOOKS_REL, "codex/hooks.json"),
+)
+LEGACY_CURSOR_RULE = ".cursor/rules/slopthreshold.mdc"
 
 
 ADOPT_STAGING = ".slopthreshold/adopt-staging"
@@ -1361,6 +1382,18 @@ def _plan_tools(source, entries):
     catalog = HERE / GITIGNORE_CATALOG_NAME
     if catalog.is_file():
         entries.append(_adopt_entry(catalog, f"tools/{GITIGNORE_CATALOG_NAME}"))
+    # Wiring templates travel with vendored zh so `zh hooks install`
+    # can recreate agent wiring without the pack tree.
+    template_dir = _wiring_template_dir()
+    if template_dir is not None:
+        for _name, _dst, rel in WIRING_TARGETS:
+            entries.append(_adopt_entry(template_dir / rel,
+                                        f"tools/ai-hooks-pack/{rel}"))
+        entries.append(_adopt_entry(template_dir / AGENTS_BLOCK_TEMPLATE,
+                                    "tools/ai-hooks-pack/agents-block.md"))
+        entries.append(_adopt_entry(
+            template_dir / "claude-code" / CLAUDE_MD_NAME,
+            "tools/ai-hooks-pack/claude-code/CLAUDE.md"))
 
 
 def _zh_version():
@@ -1585,6 +1618,319 @@ def _plan_ai_pack(entries):
         s = ai_pack / src
         if s.is_file():
             entries.append(_adopt_entry(s, dst))
+
+
+def _wiring_template_dir():
+    """ai-hooks-pack templates: vendored copy, pip bundle, or repo packs."""
+    candidates = [HERE / "ai-hooks-pack"]
+    root = pack_source()
+    if root:
+        candidates.append(root / "ai-hooks-pack")
+    candidates.append(HERE.parent / "packs" / "ai-hooks-pack")
+    required = [rel for _name, _dst, rel in WIRING_TARGETS] + [
+        AGENTS_BLOCK_TEMPLATE, "claude-code/CLAUDE.md"]
+    for candidate in candidates:
+        if all((candidate / rel).is_file() for rel in required):
+            return candidate
+    return None
+
+
+def _load_wiring_templates():
+    """{claude, codex, agents_block} from the pinned zh templates, or None."""
+    folder = _wiring_template_dir()
+    if folder is None:
+        return None
+    try:
+        templates = {}
+        for name, _dst, rel in WIRING_TARGETS:
+            templates[name] = json.loads(
+                (folder / rel).read_text(encoding="utf-8"))
+        templates["agents_block"] = (
+            folder / AGENTS_BLOCK_TEMPLATE).read_text(encoding="utf-8")
+        templates["claude_md"] = (
+            folder / "claude-code" / CLAUDE_MD_NAME).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    return templates
+
+
+def _required_hook_entries(template):
+    """[(event, matcher, command, timeout)] a wiring file must carry."""
+    required = []
+    for event, groups in (template.get("hooks") or {}).items():
+        for group in groups or []:
+            for hook in group.get("hooks") or []:
+                if hook.get("command"):
+                    required.append((event, group.get("matcher"),
+                                     hook["command"], hook.get("timeout")))
+    return required
+
+
+def _hook_group(hooks, event, matcher):
+    for group in hooks.get(event) or []:
+        if group.get("matcher") == matcher:
+            return group
+    group = {"hooks": []}
+    if matcher is not None:
+        group = {"matcher": matcher, "hooks": []}
+    hooks.setdefault(event, []).append(group)
+    return group
+
+
+def _ensure_hook_entries(data, required):
+    """Add/refresh required zh hook commands; adopter entries untouched."""
+    changes = []
+    hooks = data.setdefault("hooks", {})
+    for event, matcher, command, timeout in required:
+        group = _hook_group(hooks, event, matcher)
+        entries = group.setdefault("hooks", [])
+        found = next((h for h in entries if h.get("command") == command),
+                     None)
+        if found is None:
+            entry = {"type": "command", "command": command}
+            if timeout is not None:
+                entry["timeout"] = timeout
+            entries.append(entry)
+            changes.append(f"added {event} hook: {command}")
+        elif timeout is not None and found.get("timeout") != timeout:
+            found["timeout"] = timeout
+            changes.append(f"refreshed {event} hook timeout: {command}")
+    return changes
+
+
+def _wiring_file_state(path, required):
+    """(state, detail): missing | unparsable | current | stale."""
+    if not path.is_file():
+        return "missing", "not present"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "unparsable", "JSON does not parse"
+    probe = json.loads(json.dumps(data))
+    changes = _ensure_hook_entries(probe, required)
+    if changes:
+        return "stale", "; ".join(changes)
+    return "current", "zh hooks match the pinned templates"
+
+
+def _agents_block_state(path, block_text):
+    if not path.is_file():
+        return "missing", "AGENTS.md not present"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    start = text.find(AGENTS_BLOCK_BEGIN)
+    end = text.find(AGENTS_BLOCK_END)
+    if start == -1 or end == -1 or end < start:
+        return "missing", "no zh-hooks block"
+    current = text[start:end + len(AGENTS_BLOCK_END)]
+    if current.strip() == block_text.strip():
+        return "current", "zh-hooks block matches the pinned template"
+    return "stale", "zh-hooks block differs from the pinned template"
+
+
+def _wiring_states(target, templates):
+    states = {}
+    for name, dst, _rel in WIRING_TARGETS:
+        states[name] = _wiring_file_state(
+            target / dst, _required_hook_entries(templates[name]))
+    states["agents"] = _agents_block_state(
+        target / AGENTS_MD_NAME, templates["agents_block"])
+    states["claude_md"] = _claude_md_state(target / CLAUDE_MD_NAME)
+    return states
+
+
+def _claude_md_state(path):
+    if not path.is_file():
+        return "missing", "CLAUDE.md not present"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if any(ln.strip() == "@AGENTS.md" for ln in text.splitlines()):
+        return "current", "imports AGENTS.md"
+    return "stale", "no @AGENTS.md import"
+
+
+def _merge_agent_wiring(existing, incoming):
+    """Adopt merger for .claude/settings.json / .codex/hooks.json:
+    ensure the template zh hooks, preserve every adopter key."""
+    try:
+        data = json.loads(existing.decode("utf-8", "replace"))
+        template = json.loads(incoming.decode("utf-8", "replace"))
+    except ValueError:
+        return None, ["existing wiring JSON could not be parsed"]
+    changes = _ensure_hook_entries(data, _required_hook_entries(template))
+    if not changes:
+        return existing, []
+    merged = (json.dumps(data, indent=2) + "\n").encode()
+    return merged, [f"agent wiring: {c}" for c in changes]
+
+
+def _merge_agents_block(existing, incoming):
+    """Adopt merger for AGENTS.md: replace/append only the managed
+    zh-hooks block; adopter text outside the markers is preserved."""
+    text = existing.decode("utf-8", "replace")
+    block = incoming.decode("utf-8", "replace").strip()
+    start = text.find(AGENTS_BLOCK_BEGIN)
+    end = text.find(AGENTS_BLOCK_END)
+    if start != -1 and end != -1 and end > start:
+        merged = text[:start] + block + text[end + len(AGENTS_BLOCK_END):]
+        if merged == text:
+            return existing, []
+        return merged.encode(), ["agent wiring: refreshed zh-hooks block"]
+    out = text
+    if out and not out.endswith("\n"):
+        out += "\n"
+    if out:
+        out += "\n"
+    return (out + block + "\n").encode(), ["agent wiring: added zh-hooks block"]
+
+
+def _merge_claude_md(existing, incoming):
+    """Adopt merger for CLAUDE.md: ensure the @AGENTS.md import line;
+    adopter text is preserved (append-only)."""
+    text = existing.decode("utf-8", "replace")
+    if any(ln.strip() == "@AGENTS.md" for ln in text.splitlines()):
+        return existing, []
+    out = text
+    if out and not out.endswith("\n"):
+        out += "\n"
+    if out:
+        out += "\n"
+    return (out + "@AGENTS.md\n").encode(), [
+        "agent wiring: added @AGENTS.md import to CLAUDE.md"]
+
+
+def _install_claude_md(target, template_text):
+    path = target / CLAUDE_MD_NAME
+    if not path.is_file():
+        path.write_text(template_text, encoding="utf-8")
+        return "CLAUDE.md: created (imports AGENTS.md)", True
+    merged, notes = _merge_claude_md(path.read_bytes(),
+                                     template_text.encode())
+    if merged == path.read_bytes():
+        return "CLAUDE.md: @AGENTS.md import current", True
+    path.write_bytes(merged)
+    return f"CLAUDE.md: {notes[0]}", True
+
+
+def _install_wiring_file(target, dst, template):
+    path = target / dst
+    required = _required_hook_entries(template)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return f"{dst}: SKIPPED - existing JSON does not parse; fix it, then rerun", False
+        action = "updated"
+    else:
+        data, action = {}, "created"
+    changes = _ensure_hook_entries(data, required)
+    if not changes and action == "updated":
+        return f"{dst}: current", True
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return f"{dst}: {action} ({'; '.join(changes)})", True
+
+
+def _install_agents_block(target, block_text):
+    path = target / AGENTS_MD_NAME
+    if not path.is_file():
+        path.write_text(block_text.strip() + "\n", encoding="utf-8")
+        return "AGENTS.md: created with zh-hooks block", True
+    merged, notes = _merge_agents_block(
+        path.read_bytes(), block_text.encode())
+    if merged == path.read_bytes():
+        return "AGENTS.md: zh-hooks block current", True
+    path.write_bytes(merged)
+    return f"AGENTS.md: {notes[0]}", True
+
+
+def hooks_install(target=None):
+    """Recreate agent wiring from the pinned zh templates (idempotent).
+
+    Writes only .claude/settings.json, .codex/hooks.json and the
+    managed AGENTS.md block - no style-guide merge, no props changes -
+    so adopter repos can gitignore the wiring and recreate it after
+    scripts/install-tools.sh installs the pinned zh.
+    """
+    root = target or pathlib.Path.cwd()
+    templates = _load_wiring_templates()
+    if templates is None:
+        print("zh hooks install: wiring templates not found - reinstall "
+              "zh (scripts/install-tools.sh) so the ai-hooks-pack ships "
+              "with the pinned version", file=sys.stderr)
+        return 2
+    ok = True
+    for name, dst, _rel in WIRING_TARGETS:
+        line, good = _install_wiring_file(root, dst, templates[name])
+        print(line)
+        ok = ok and good
+    line, good = _install_agents_block(root, templates["agents_block"])
+    print(line)
+    ok = ok and good
+    line, good = _install_claude_md(root, templates["claude_md"])
+    print(line)
+    ok = ok and good
+    if (root / LEGACY_CURSOR_RULE).is_file():
+        print(f"note: {LEGACY_CURSOR_RULE} is superseded by the AGENTS.md "
+              "zh-hooks block (Cursor reads AGENTS.md natively) - safe "
+              "to delete")
+    print("Wiring is recreatable: the paths are covered by the "
+          "agent-wiring section of the zh adopt .gitignore catalog.")
+    return 0 if ok else 1
+
+
+def hooks_status(target=None):
+    root = target or pathlib.Path.cwd()
+    templates = _load_wiring_templates()
+    if templates is None:
+        print("zh hooks status: wiring templates not found - reinstall zh",
+              file=sys.stderr)
+        return 2
+    states = _wiring_states(root, templates)
+    labels = {"claude": CLAUDE_SETTINGS_REL,
+              "codex": CODEX_HOOKS_REL, "agents": "AGENTS.md block",
+              "claude_md": "CLAUDE.md import"}
+    all_current = True
+    for name, (state, detail) in states.items():
+        print(f"{labels[name]}: {state} ({detail})")
+        all_current = all_current and state == "current"
+    if (root / LEGACY_CURSOR_RULE).is_file():
+        print(f"{LEGACY_CURSOR_RULE}: legacy (superseded by AGENTS.md block)")
+    if not all_current:
+        print("Fix: zh hooks install")
+    return 0 if all_current else 1
+
+
+def hooks_cmd(args):
+    action = getattr(args, "kind", None) or "status"
+    if action == "install":
+        return hooks_install()
+    if action == "status":
+        return hooks_status()
+    print("usage: zh hooks install|status", file=sys.stderr)
+    return 2
+
+
+def _doctor_wiring_row():
+    templates = _load_wiring_templates()
+    if templates is None:
+        return result("wiring", "skip",
+                      "wiring templates unavailable - reinstall zh "
+                      "(scripts/install-tools.sh)")
+    root = pathlib.Path.cwd()
+    states = _wiring_states(root, templates)
+    legacy = (root / LEGACY_CURSOR_RULE).is_file()
+    legacy_note = ("; legacy .cursor/rules/slopthreshold.mdc superseded "
+                   "by the AGENTS.md block - safe to delete") if legacy else ""
+    if all(state == "current" for state, _d in states.values()):
+        return result("wiring", "pass",
+                      "agent hooks + AGENTS.md block current" + legacy_note)
+    adopted = any((root / marker).exists() for marker in
+                  (".githooks", ZH_JSON_NAME, REQ_TOOLS_NAME, "tools/zh.py"))
+    detail = "; ".join(f"{name} {state}" for name, (state, _d)
+                       in states.items() if state != "current")
+    if not adopted and all(state == "missing" for state, _d in states.values()):
+        return result("wiring", "skip", "not adopted - run zh adopt")
+    return result("wiring", "fail",
+                  f"{detail} - run zh hooks install" + legacy_note)
 
 
 def _collect_plan(source, kind, pip_mode, target=None):
@@ -1821,6 +2167,27 @@ def _tracked_ignore_commands(target):
         commands.append(f"# ... and {len(matched) - len(shown)} more tracked "
                         "file(s) match the ignore rules")
     return commands
+
+
+def _legacy_cursor_rule_step(target, force):
+    """Migration: AGENTS.md replaces the legacy Cursor rule.
+
+    Removal is reported, never silent: without --force the file stays
+    and the exact removal command is reported; with --force the file
+    is backed up (adopt backup area) and removed.
+    """
+    path = target / LEGACY_CURSOR_RULE
+    if not path.is_file():
+        return []
+    if not force:
+        return [f"legacy {LEGACY_CURSOR_RULE} superseded by the AGENTS.md "
+                f"zh-hooks block - remove with: git rm {LEGACY_CURSOR_RULE} "
+                "(or rerun adopt --force)"]
+    _backup(target, LEGACY_CURSOR_RULE)
+    path.unlink()
+    return [f"legacy {LEGACY_CURSOR_RULE} removed (backup in "
+            f"{ADOPT_BACKUP}); AGENTS.md zh-hooks block carries the "
+            "Cursor instructions now"]
 
 
 def _write_git_exclude(target, patterns):
@@ -2097,6 +2464,12 @@ def _merger_for(dst_rel):
     if name in (GITIGNORE_NAME, ".gitattributes"):
         # Both are line-oriented rule files: append missing lines only.
         return _merge_gitignore
+    if dst_rel in (CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL):
+        return _merge_agent_wiring
+    if name == AGENTS_MD_NAME:
+        return _merge_agents_block
+    if name == CLAUDE_MD_NAME:
+        return _merge_claude_md
     if name == REQ_TOOLS_NAME:
         return _merge_requirements
     if name == DIRECTORY_PACKAGES_PROPS:
@@ -2636,6 +3009,10 @@ def adopt(args):
     if _ADOPT_CONTEXT.get("neutral"):
         merge_notes += _write_git_exclude(
             target, [".venv-tools/", ".slopthreshold/"])
+    legacy_notes = _legacy_cursor_rule_step(target, force)
+    for note in legacy_notes:
+        print(f"note: {note}")
+    merge_notes += legacy_notes
     merge_notes += _report_tracked_ignores(target)
     cpm_lines = _adopt_cpm_step(target, args)
     if conflicts or merge_notes or cpm_lines:
@@ -2938,6 +3315,7 @@ def doctor(args):
     rows.append(result("health", "pass" if find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT) else "skip", ""))
     hook = pathlib.Path(".githooks/pre-commit").is_file()
     rows.append(result("hook", "pass" if hook else "skip", "installed" if hook else "run zh adopt"))
+    rows.append(_doctor_wiring_row())
     rows.append(_doctor_config_row())
     rows.append(_doctor_packages_row())
     rows.append(_doctor_enforcement_row())
@@ -3897,7 +4275,7 @@ def review_pack(args):
 
 def _build_parser():
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
-    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "pdf", "skillspector", "review-pack"])
+    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "hooks", "pdf", "skillspector", "review-pack"])
     ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend), msg file path, or skills root (skillspector)")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
@@ -3953,6 +4331,8 @@ def _dispatch(args):
         return _run_msg(args)
     if args.command == "adopt":
         return _run_adopt(args)
+    if args.command == "hooks":
+        return hooks_cmd(args)
     if args.command == "doctor":
         return doctor(args)
     if args.command == "review-pack":
