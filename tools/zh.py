@@ -76,6 +76,12 @@ REQ_TOOLS_NAME = "requirements-tools.txt"
 CSPROJ_SUFFIX = ".csproj"
 JSON_SUFFIX = ".json"
 PROPS_SUFFIX = ".props"
+ZH_JSON_NAME = "zh.json"
+CLAUDE_SETTINGS_REL = ".claude/settings.json"
+CODEX_HOOKS_REL = ".codex/hooks.json"
+AGENTS_MD_NAME = "AGENTS.md"
+CLAUDE_MD_NAME = "CLAUDE.md"
+AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 
 
 def find_tool(*relative_candidates):
@@ -148,7 +154,7 @@ def _zh_config_state():
     utf-8-sig tolerates the BOM; a real parse error is returned so
     callers can warn loudly and doctor can fail on it."""
     here = pathlib.Path(__file__).resolve().parent
-    for cfg_path in [here.parent / "zh.json", pathlib.Path.cwd() / "zh.json"]:
+    for cfg_path in [here.parent / ZH_JSON_NAME, pathlib.Path.cwd() / ZH_JSON_NAME]:
         if cfg_path.is_file():
             try:
                 config = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
@@ -1295,21 +1301,21 @@ _ADOPT_TOOL_SOURCES = [
 ]
 
 _AI_PACK_FILES = [
-    ("claude-code/settings.json", ".claude/settings.json"),
-    ("codex/hooks.json", ".codex/hooks.json"),
+    ("claude-code/settings.json", CLAUDE_SETTINGS_REL),
+    ("codex/hooks.json", CODEX_HOOKS_REL),
     # Cursor reads AGENTS.md natively, so the managed AGENTS.md block
     # replaces the old .cursor/rules/slopthreshold.mdc (2026-12-11).
     # AGENTS.md is the single instruction file; CLAUDE.md only imports
     # it so Claude Code reaches the same instructions.
-    ("agents-block.md", "AGENTS.md"),
-    ("claude-code/CLAUDE.md", "CLAUDE.md"),
+    (AGENTS_BLOCK_TEMPLATE, AGENTS_MD_NAME),
+    ("claude-code/CLAUDE.md", CLAUDE_MD_NAME),
 ]
 
 AGENTS_BLOCK_BEGIN = "<!-- zh-hooks:start -->"
 AGENTS_BLOCK_END = "<!-- zh-hooks:end -->"
 WIRING_TARGETS = (
-    ("claude", ".claude/settings.json", "claude-code/settings.json"),
-    ("codex", ".codex/hooks.json", "codex/hooks.json"),
+    ("claude", CLAUDE_SETTINGS_REL, "claude-code/settings.json"),
+    ("codex", CODEX_HOOKS_REL, "codex/hooks.json"),
 )
 LEGACY_CURSOR_RULE = ".cursor/rules/slopthreshold.mdc"
 
@@ -1383,10 +1389,10 @@ def _plan_tools(source, entries):
         for _name, _dst, rel in WIRING_TARGETS:
             entries.append(_adopt_entry(template_dir / rel,
                                         f"tools/ai-hooks-pack/{rel}"))
-        entries.append(_adopt_entry(template_dir / "agents-block.md",
+        entries.append(_adopt_entry(template_dir / AGENTS_BLOCK_TEMPLATE,
                                     "tools/ai-hooks-pack/agents-block.md"))
         entries.append(_adopt_entry(
-            template_dir / "claude-code" / "CLAUDE.md",
+            template_dir / "claude-code" / CLAUDE_MD_NAME,
             "tools/ai-hooks-pack/claude-code/CLAUDE.md"))
 
 
@@ -1622,7 +1628,7 @@ def _wiring_template_dir():
         candidates.append(root / "ai-hooks-pack")
     candidates.append(HERE.parent / "packs" / "ai-hooks-pack")
     required = [rel for _name, _dst, rel in WIRING_TARGETS] + [
-        "agents-block.md", "claude-code/CLAUDE.md"]
+        AGENTS_BLOCK_TEMPLATE, "claude-code/CLAUDE.md"]
     for candidate in candidates:
         if all((candidate / rel).is_file() for rel in required):
             return candidate
@@ -1640,9 +1646,9 @@ def _load_wiring_templates():
             templates[name] = json.loads(
                 (folder / rel).read_text(encoding="utf-8"))
         templates["agents_block"] = (
-            folder / "agents-block.md").read_text(encoding="utf-8")
+            folder / AGENTS_BLOCK_TEMPLATE).read_text(encoding="utf-8")
         templates["claude_md"] = (
-            folder / "claude-code" / "CLAUDE.md").read_text(encoding="utf-8")
+            folder / "claude-code" / CLAUDE_MD_NAME).read_text(encoding="utf-8")
     except (OSError, ValueError):
         return None
     return templates
@@ -1727,8 +1733,8 @@ def _wiring_states(target, templates):
         states[name] = _wiring_file_state(
             target / dst, _required_hook_entries(templates[name]))
     states["agents"] = _agents_block_state(
-        target / "AGENTS.md", templates["agents_block"])
-    states["claude_md"] = _claude_md_state(target / "CLAUDE.md")
+        target / AGENTS_MD_NAME, templates["agents_block"])
+    states["claude_md"] = _claude_md_state(target / CLAUDE_MD_NAME)
     return states
 
 
@@ -1792,7 +1798,7 @@ def _merge_claude_md(existing, incoming):
 
 
 def _install_claude_md(target, template_text):
-    path = target / "CLAUDE.md"
+    path = target / CLAUDE_MD_NAME
     if not path.is_file():
         path.write_text(template_text, encoding="utf-8")
         return "CLAUDE.md: created (imports AGENTS.md)", True
@@ -1824,7 +1830,7 @@ def _install_wiring_file(target, dst, template):
 
 
 def _install_agents_block(target, block_text):
-    path = target / "AGENTS.md"
+    path = target / AGENTS_MD_NAME
     if not path.is_file():
         path.write_text(block_text.strip() + "\n", encoding="utf-8")
         return "AGENTS.md: created with zh-hooks block", True
@@ -1879,8 +1885,8 @@ def hooks_status(target=None):
               file=sys.stderr)
         return 2
     states = _wiring_states(root, templates)
-    labels = {"claude": ".claude/settings.json",
-              "codex": ".codex/hooks.json", "agents": "AGENTS.md block",
+    labels = {"claude": CLAUDE_SETTINGS_REL,
+              "codex": CODEX_HOOKS_REL, "agents": "AGENTS.md block",
               "claude_md": "CLAUDE.md import"}
     all_current = True
     for name, (state, detail) in states.items():
@@ -1918,7 +1924,7 @@ def _doctor_wiring_row():
         return result("wiring", "pass",
                       "agent hooks + AGENTS.md block current" + legacy_note)
     adopted = any((root / marker).exists() for marker in
-                  (".githooks", "zh.json", REQ_TOOLS_NAME, "tools/zh.py"))
+                  (".githooks", ZH_JSON_NAME, REQ_TOOLS_NAME, "tools/zh.py"))
     detail = "; ".join(f"{name} {state}" for name, (state, _d)
                        in states.items() if state != "current")
     if not adopted and all(state == "missing" for state, _d in states.values()):
@@ -2458,11 +2464,11 @@ def _merger_for(dst_rel):
     if name in (GITIGNORE_NAME, ".gitattributes"):
         # Both are line-oriented rule files: append missing lines only.
         return _merge_gitignore
-    if dst_rel in (".claude/settings.json", ".codex/hooks.json"):
+    if dst_rel in (CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL):
         return _merge_agent_wiring
-    if name == "AGENTS.md":
+    if name == AGENTS_MD_NAME:
         return _merge_agents_block
-    if name == "CLAUDE.md":
+    if name == CLAUDE_MD_NAME:
         return _merge_claude_md
     if name == REQ_TOOLS_NAME:
         return _merge_requirements
