@@ -176,6 +176,9 @@ class BuildPackageTests(unittest.TestCase):
                          "check_characters.py", "check_ci_config.py",
                          "codeql_report.py", "http_util.py", "safe_paths.py"]:
                 (root / "tools" / tool).write_text("# tool\n", encoding="utf-8")
+            (root / "tools" / "gitignore_catalog.json").write_text(
+                '{"schema": "slopthreshold.gitignore-adoption-catalog/1"}\n',
+                encoding="utf-8")
             (root / "docs").mkdir()
             (root / "docs" / "style-guide.md").write_text("# guide\n", encoding="utf-8")
             for pack in ["editorconfig-pack", "frontend-lint-pack", "three-layer-wiring", "project-guide-starters"]:
@@ -190,6 +193,7 @@ class BuildPackageTests(unittest.TestCase):
                     self.assertEqual(bp.main(), 0)
             self.assertIn('__version__ = "9.9.9"', (pkg / "__init__.py").read_text(encoding="utf-8"))
             self.assertTrue((pkg / "zh.py").is_file())
+            self.assertTrue((pkg / "gitignore_catalog.json").is_file())
             self.assertTrue((pkg / "tools" / "validate_guide_tags.py").is_file())
             self.assertTrue((pkg / "guide" / "STYLE_GUIDE.md").is_file())
             self.assertTrue((pkg / "packs" / "editorconfig-pack" / "file.txt").is_file())

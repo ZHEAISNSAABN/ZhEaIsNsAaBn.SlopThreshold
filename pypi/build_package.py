@@ -37,6 +37,9 @@ def main() -> int:
     (PKG / "tools").mkdir(parents=True)
     (PKG / "__init__.py").write_text(f'__version__ = "{version}"\n')
     shutil.copy2(ROOT / "tools" / "zh.py", PKG / "zh.py")
+    # zh adopt loads the gitignore catalog beside zh.py at runtime.
+    shutil.copy2(ROOT / "tools" / "gitignore_catalog.json",
+                 PKG / "gitignore_catalog.json")
     for tool in BUNDLED_TOOLS:
         shutil.copy2(ROOT / "tools" / tool, PKG / "tools" / tool)
     for helper in ROOT_HELPERS:

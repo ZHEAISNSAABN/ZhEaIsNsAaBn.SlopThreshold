@@ -1,0 +1,1768 @@
+{
+ "schema": "slopthreshold.gitignore-adoption-catalog/1-runtime",
+ "source_catalog": "gitignore-adoption-catalog.json (full extraction: 411 patterns from 32 LocalBridge .gitignore files + online gap analysis, 2026-12-11)",
+ "do_not_ignore": [
+  "package-lock.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "packages.lock.json",
+  ".env.example",
+  "*.jpg / *.png / *.svg / *.pdf (blanket)",
+  "appsettings.json (blanket)"
+ ],
+ "repo_profiles": {
+  "any-repo": {
+   "detect": [
+    "(fallback when no stack markers match)"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "logs-and-diagnostics",
+    "vscode-editor",
+    "slopthreshold-tooling"
+   ]
+  },
+  "dotnet-backend": {
+   "detect": [
+    "*.sln",
+    "*.csproj",
+    "*.fsproj",
+    "Directory.Packages.props"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "dotnet-build-output",
+    "visual-studio-user-state",
+    "jetbrains-rider",
+    "vscode-editor",
+    "test-and-coverage-output",
+    "dotnet-packages-and-publish",
+    "logs-and-diagnostics",
+    "database-local-files",
+    "azure-cloud-local",
+    "slopthreshold-tooling"
+   ]
+  },
+  "dotnet-angular-monorepo": {
+   "detect": [
+    "*.csproj + angular.json anywhere",
+    "Front/**/angular.json",
+    "wwwroot + package.json"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "dotnet-build-output",
+    "visual-studio-user-state",
+    "jetbrains-rider",
+    "vscode-editor",
+    "node-dependencies-and-cache",
+    "angular-frontend-output-cache",
+    "frontend-build-output",
+    "test-and-coverage-output",
+    "dotnet-packages-and-publish",
+    "logs-and-diagnostics",
+    "slopthreshold-tooling"
+   ]
+  },
+  "angular-frontend": {
+   "detect": [
+    "angular.json"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "node-dependencies-and-cache",
+    "angular-frontend-output-cache",
+    "frontend-build-output",
+    "test-and-coverage-output",
+    "vscode-editor",
+    "jetbrains-rider",
+    "logs-and-diagnostics",
+    "slopthreshold-tooling"
+   ]
+  },
+  "node-frontend": {
+   "detect": [
+    "package.json without angular.json"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "node-dependencies-and-cache",
+    "frontend-build-output",
+    "test-and-coverage-output",
+    "vscode-editor",
+    "logs-and-diagnostics",
+    "slopthreshold-tooling"
+   ]
+  },
+  "python-tooling": {
+   "detect": [
+    "pyproject.toml",
+    "requirements*.txt",
+    "tools/*.py"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "python-tooling",
+    "test-and-coverage-output",
+    "slopthreshold-tooling",
+    "vscode-editor",
+    "logs-and-diagnostics"
+   ]
+  },
+  "dotnet-packages": {
+   "detect": [
+    "packable *.csproj",
+    "*.nuspec",
+    "src/ServicePackages"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "dotnet-build-output",
+    "dotnet-packages-and-publish",
+    "test-and-coverage-output",
+    "large-binary-and-data-policy",
+    "logs-and-diagnostics",
+    "slopthreshold-tooling"
+   ]
+  },
+  "automation-tests": {
+   "detect": [
+    "*.Tests.csproj",
+    "playwright.config.*",
+    "cypress.config.*"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "dotnet-build-output",
+    "test-and-coverage-output",
+    "logs-and-diagnostics",
+    "slopthreshold-tooling"
+   ]
+  },
+  "docs-wiki": {
+   "detect": [
+    "mostly *.md",
+    "docfx.json"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "docs-generated",
+    "large-binary-and-data-policy",
+    "slopthreshold-tooling"
+   ]
+  },
+  "infra-azure-terraform": {
+   "detect": [
+    "*.bicep",
+    "*.tf",
+    "azure-pipelines.yml"
+   ],
+   "apply_sections": [
+    "universal-os-editor-temp",
+    "secrets-and-local-config",
+    "azure-cloud-local",
+    "logs-and-diagnostics",
+    "slopthreshold-tooling"
+   ]
+  }
+ },
+ "categories": [
+  {
+   "id": "universal-os-editor-temp",
+   "title": "Universal OS / editor temp noise",
+   "adoption_mode": "auto",
+   "applies_when": "Every repo. Machine-local OS metadata and editor temp files are never source.",
+   "provenance": {
+    "local_sections": [
+     "Mac OS",
+     "System files",
+     "Visual Studio .gitignore (OS parts)"
+    ],
+    "online_templates": [
+     "github/gitignore Global/macOS.gitignore",
+     "Global/Windows.gitignore",
+     "Global/Linux.gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: universal-os-editor-temp (SlopThreshold) >>>",
+    "# Added by zh adopt because: OS and editor temp files are machine-local noise; they create diff churn and leak local filesystem habits.",
+    "# Provenance: local section(s) ['Mac OS', 'System files', 'Visual Studio .gitignore (OS parts)'] + online template(s) ['github/gitignore Global/macOS.gitignore', 'Global/Windows.gitignore', 'Global/Linux.gitignore'].",
+    "# Applies when: Every repo. Machine-local OS metadata and editor temp files are never source.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: universal-os-editor-temp <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": ".DS_Store",
+     "example_paths": [
+      ".DS_Store",
+      "src/.DS_Store"
+     ],
+     "provenance": "local section(s): OS generated files, System files in 6 root(s) + online template: github/gitignore Global/macOS.gitignore",
+     "comment_to_write": "# .DS_Store - added by zh adopt [universal-os-editor-temp]: OS and editor temp files are machine-local noise; they create diff churn and leak local filesystem habits."
+    },
+    {
+     "pattern": "Thumbs.db",
+     "example_paths": [
+      "Thumbs.db",
+      "src/Thumbs.db"
+     ],
+     "provenance": "local section(s): OS generated files, System files in 12 root(s) + online template: github/gitignore Global/macOS.gitignore",
+     "comment_to_write": "# Thumbs.db - added by zh adopt [universal-os-editor-temp]: OS and editor temp files are machine-local noise; they create diff churn and leak local filesystem habits."
+    },
+    {
+     "pattern": "Desktop.ini",
+     "example_paths": [
+      "Desktop.ini",
+      "src/Desktop.ini"
+     ],
+     "provenance": "local section(s): Folder config file in 1 root(s) + online template: github/gitignore Global/macOS.gitignore",
+     "comment_to_write": "# Desktop.ini - added by zh adopt [universal-os-editor-temp]: OS and editor temp files are machine-local noise; they create diff churn and leak local filesystem habits."
+    },
+    {
+     "pattern": "*.swp",
+     "example_paths": [
+      "src/example.swp",
+      "example.swp"
+     ],
+     "provenance": "online template: github/gitignore Global/macOS.gitignore",
+     "comment_to_write": "# *.swp - added by zh adopt [universal-os-editor-temp]: OS and editor temp files are machine-local noise; they create diff churn and leak local filesystem habits."
+    },
+    {
+     "pattern": "*.swo",
+     "example_paths": [
+      "src/example.swo",
+      "example.swo"
+     ],
+     "provenance": "online template: github/gitignore Global/macOS.gitignore",
+     "comment_to_write": "# *.swo - added by zh adopt [universal-os-editor-temp]: OS and editor temp files are machine-local noise; they create diff churn and leak local filesystem habits."
+    },
+    {
+     "pattern": "*~",
+     "example_paths": [
+      "example~"
+     ],
+     "provenance": "local section(s): Others in 16 root(s) + online template: github/gitignore Global/macOS.gitignore",
+     "comment_to_write": "# *~ - added by zh adopt [universal-os-editor-temp]: OS and editor temp files are machine-local noise; they create diff churn and leak local filesystem habits."
+    }
+   ]
+  },
+  {
+   "id": "secrets-and-local-config",
+   "title": "Secrets and local-only config",
+   "adoption_mode": "auto-with-negations",
+   "applies_when": "Every repo. Local env files and credential material must never enter history.",
+   "provenance": {
+    "local_sections": [
+     "(local .env tracked in DLI repos; *.pfx in VisualStudio template)"
+    ],
+    "online_templates": [
+     "Node.gitignore dotenv section",
+     "certificates/secrets baseline"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: secrets-and-local-config (SlopThreshold) >>>",
+    "# Added by zh adopt because: Env files and keys almost always hold credentials; a committed secret is a leaked secret and must be rotated, not merely ignored later.",
+    "# Provenance: local section(s) ['(local .env tracked in DLI repos; *.pfx in VisualStudio template)'] + online template(s) ['Node.gitignore dotenv section', 'certificates/secrets baseline'].",
+    "# Applies when: Every repo. Local env files and credential material must never enter history.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: secrets-and-local-config <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": ".env",
+     "example_paths": [
+      ".env",
+      "src/.env"
+     ],
+     "provenance": "local section(s): Environment files (SECURITY: Prevent credential leaks) in 2 root(s) + online template: Node.gitignore dotenv section",
+     "comment_to_write": "# .env - added by zh adopt [secrets-and-local-config]: Env files and keys almost always hold credentials; a committed secret is a leaked secret and must be rotated, not merely ignored later."
+    },
+    {
+     "pattern": ".env.*",
+     "example_paths": [
+      ".env.example"
+     ],
+     "provenance": "online template: Node.gitignore dotenv section",
+     "comment_to_write": "# .env.* - added by zh adopt [secrets-and-local-config]: Env files and keys almost always hold credentials; a committed secret is a leaked secret and must be rotated, not merely ignored later."
+    },
+    {
+     "pattern": "!.env.example",
+     "example_paths": [
+      ".env.example",
+      "src/.env.example"
+     ],
+     "provenance": "online template: Node.gitignore dotenv section",
+     "comment_to_write": "# !.env.example - added by zh adopt [secrets-and-local-config]: Env files and keys almost always hold credentials; a committed secret is a leaked secret and must be rotated, not merely ignored later."
+    },
+    {
+     "pattern": "*.pem",
+     "example_paths": [
+      "src/example.pem",
+      "example.pem"
+     ],
+     "provenance": "online template: Node.gitignore dotenv section",
+     "comment_to_write": "# *.pem - added by zh adopt [secrets-and-local-config]: Env files and keys almost always hold credentials; a committed secret is a leaked secret and must be rotated, not merely ignored later."
+    },
+    {
+     "pattern": "*.key",
+     "example_paths": [
+      "src/example.key",
+      "example.key"
+     ],
+     "provenance": "online template: Node.gitignore dotenv section",
+     "comment_to_write": "# *.key - added by zh adopt [secrets-and-local-config]: Env files and keys almost always hold credentials; a committed secret is a leaked secret and must be rotated, not merely ignored later."
+    },
+    {
+     "pattern": "*.p12",
+     "example_paths": [
+      "src/example.p12",
+      "example.p12"
+     ],
+     "provenance": "online template: Node.gitignore dotenv section",
+     "comment_to_write": "# *.p12 - added by zh adopt [secrets-and-local-config]: Env files and keys almost always hold credentials; a committed secret is a leaked secret and must be rotated, not merely ignored later."
+    },
+    {
+     "pattern": "*.pfx",
+     "example_paths": [
+      "src/example.pfx",
+      "example.pfx"
+     ],
+     "provenance": "local section(s): Others in 16 root(s) + online template: Node.gitignore dotenv section",
+     "comment_to_write": "# *.pfx - added by zh adopt [secrets-and-local-config]: Env files and keys almost always hold credentials; a committed secret is a leaked secret and must be rotated, not merely ignored later."
+    },
+    {
+     "pattern": "*.tfstate",
+     "example_paths": [
+      "infra/terraform.tfstate"
+     ],
+     "provenance": "online gap: Terraform.gitignore (state can contain secrets)",
+     "comment_to_write": "# *.tfstate - added by zh adopt [secrets-and-local-config]: Terraform state can contain secrets and is machine-managed."
+    },
+    {
+     "pattern": "*.tfstate.*",
+     "example_paths": [
+      "infra/terraform.tfstate.backup"
+     ],
+     "provenance": "online gap: Terraform.gitignore",
+     "comment_to_write": "# *.tfstate.* - added by zh adopt [secrets-and-local-config]: Terraform state backups carry the same secret risk."
+    }
+   ]
+  },
+  {
+   "id": "dotnet-build-output",
+   "title": ".NET build output",
+   "adoption_mode": "auto",
+   "applies_when": "Repo contains .sln/.csproj/.fsproj or builds with dotnet/MSBuild.",
+   "provenance": {
+    "local_sections": [
+     "DotnetCore template - .NET Core build folders",
+     "Build results"
+    ],
+    "online_templates": [
+     "Dotnet.gitignore",
+     "VisualStudio.gitignore Build results"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: dotnet-build-output (SlopThreshold) >>>",
+    "# Added by zh adopt because: .NET build outputs are regenerated by dotnet build; tracking them bloats clones and causes binary merge conflicts (ST-GIT-04).",
+    "# Provenance: local section(s) ['DotnetCore template - .NET Core build folders', 'Build results'] + online template(s) ['Dotnet.gitignore', 'VisualStudio.gitignore Build results'].",
+    "# Applies when: Repo contains .sln/.csproj/.fsproj or builds with dotnet/MSBuild.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: dotnet-build-output <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "bin/",
+     "example_paths": [
+      "bin/generated-file.txt"
+     ],
+     "provenance": "local section(s): (no section header), .NET Core build folders in 12 root(s) + online template: Dotnet.gitignore",
+     "comment_to_write": "# bin/ - added by zh adopt [dotnet-build-output]: .NET build outputs are regenerated by dotnet build; tracking them bloats clones and causes binary merge conflicts (ST-GIT-04)."
+    },
+    {
+     "pattern": "obj/",
+     "example_paths": [
+      "obj/generated-file.txt"
+     ],
+     "provenance": "local section(s): (no section header), .NET Core build folders in 12 root(s) + online template: Dotnet.gitignore",
+     "comment_to_write": "# obj/ - added by zh adopt [dotnet-build-output]: .NET build outputs are regenerated by dotnet build; tracking them bloats clones and causes binary merge conflicts (ST-GIT-04)."
+    },
+    {
+     "pattern": "[Bb]in/",
+     "example_paths": [
+      "[Bb]in/generated-file.txt"
+     ],
+     "provenance": "local section(s): (no section header), Build results in 17 root(s) + online template: Dotnet.gitignore",
+     "comment_to_write": "# [Bb]in/ - added by zh adopt [dotnet-build-output]: .NET build outputs are regenerated by dotnet build; tracking them bloats clones and causes binary merge conflicts (ST-GIT-04)."
+    },
+    {
+     "pattern": "[Oo]bj/",
+     "example_paths": [
+      "[Oo]bj/generated-file.txt"
+     ],
+     "provenance": "local section(s): (no section header), Build results in 17 root(s) + online template: Dotnet.gitignore",
+     "comment_to_write": "# [Oo]bj/ - added by zh adopt [dotnet-build-output]: .NET build outputs are regenerated by dotnet build; tracking them bloats clones and causes binary merge conflicts (ST-GIT-04)."
+    },
+    {
+     "pattern": "artifacts/",
+     "example_paths": [
+      "artifacts/generated-file.txt"
+     ],
+     "provenance": "local section(s): .NET Core, DNX in 17 root(s) + online template: Dotnet.gitignore",
+     "comment_to_write": "# artifacts/ - added by zh adopt [dotnet-build-output]: .NET build outputs are regenerated by dotnet build; tracking them bloats clones and causes binary merge conflicts (ST-GIT-04)."
+    },
+    {
+     "pattern": "*.pdb",
+     "example_paths": [
+      "src/example.pdb",
+      "example.pdb"
+     ],
+     "provenance": "local section(s): DNX, Files built by Visual Studio in 17 root(s) + online template: Dotnet.gitignore",
+     "comment_to_write": "# *.pdb - added by zh adopt [dotnet-build-output]: .NET build outputs are regenerated by dotnet build; tracking them bloats clones and causes binary merge conflicts (ST-GIT-04)."
+    }
+   ]
+  },
+  {
+   "id": "visual-studio-user-state",
+   "title": "Visual Studio user state",
+   "adoption_mode": "auto",
+   "applies_when": "Team uses Visual Studio / MSBuild on Windows.",
+   "provenance": {
+    "local_sections": [
+     "User-specific files",
+     "Visual Studio 2015 cache/options directory",
+     "Visual Studio profiler"
+    ],
+    "online_templates": [
+     "VisualStudio.gitignore User-specific files"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: visual-studio-user-state (SlopThreshold) >>>",
+    "# Added by zh adopt because: Per-user Visual Studio state differs per machine and must not be imposed on collaborators.",
+    "# Provenance: local section(s) ['User-specific files', 'Visual Studio 2015 cache/options directory', 'Visual Studio profiler'] + online template(s) ['VisualStudio.gitignore User-specific files'].",
+    "# Applies when: Team uses Visual Studio / MSBuild on Windows.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: visual-studio-user-state <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "*.suo",
+     "example_paths": [
+      "src/example.suo",
+      "example.suo"
+     ],
+     "provenance": "local section(s): User-specific files in 17 root(s) + online template: VisualStudio.gitignore User-specific files",
+     "comment_to_write": "# *.suo - added by zh adopt [visual-studio-user-state]: Per-user Visual Studio state differs per machine and must not be imposed on collaborators."
+    },
+    {
+     "pattern": "*.user",
+     "example_paths": [
+      "src/example.user",
+      "example.user"
+     ],
+     "provenance": "local section(s): User-specific files, Visual Studio files in 17 root(s) + online template: VisualStudio.gitignore User-specific files",
+     "comment_to_write": "# *.user - added by zh adopt [visual-studio-user-state]: Per-user Visual Studio state differs per machine and must not be imposed on collaborators."
+    },
+    {
+     "pattern": "*.userosscache",
+     "example_paths": [
+      "src/example.userosscache",
+      "example.userosscache"
+     ],
+     "provenance": "local section(s): User-specific files, Visual Studio files in 17 root(s) + online template: VisualStudio.gitignore User-specific files",
+     "comment_to_write": "# *.userosscache - added by zh adopt [visual-studio-user-state]: Per-user Visual Studio state differs per machine and must not be imposed on collaborators."
+    },
+    {
+     "pattern": "*.sln.docstates",
+     "example_paths": [
+      "src/example.sln.docstates",
+      "example.sln.docstates"
+     ],
+     "provenance": "local section(s): User-specific files, Visual Studio files in 17 root(s) + online template: VisualStudio.gitignore User-specific files",
+     "comment_to_write": "# *.sln.docstates - added by zh adopt [visual-studio-user-state]: Per-user Visual Studio state differs per machine and must not be imposed on collaborators."
+    },
+    {
+     "pattern": "*.userprefs",
+     "example_paths": [
+      "src/example.userprefs",
+      "example.userprefs"
+     ],
+     "provenance": "local section(s): User-specific files (MonoDevelop/Xamarin Studio) in 16 root(s) + online template: VisualStudio.gitignore User-specific files",
+     "comment_to_write": "# *.userprefs - added by zh adopt [visual-studio-user-state]: Per-user Visual Studio state differs per machine and must not be imposed on collaborators."
+    },
+    {
+     "pattern": ".vs/",
+     "example_paths": [
+      ".vs/generated-file.txt"
+     ],
+     "provenance": "local section(s): Visual Studio 2015 cache/options directory, Visual Studio 2015/2017 cache/options directory in 16 root(s) + online template: VisualStudio.gitignore User-specific files",
+     "comment_to_write": "# .vs/ - added by zh adopt [visual-studio-user-state]: Per-user Visual Studio state differs per machine and must not be imposed on collaborators."
+    },
+    {
+     "pattern": "*.rsuser",
+     "example_paths": [
+      "src/example.rsuser",
+      "example.rsuser"
+     ],
+     "provenance": "local section(s): User-specific files in 17 root(s) + online template: VisualStudio.gitignore User-specific files",
+     "comment_to_write": "# *.rsuser - added by zh adopt [visual-studio-user-state]: Per-user Visual Studio state differs per machine and must not be imposed on collaborators."
+    }
+   ]
+  },
+  {
+   "id": "jetbrains-rider",
+   "title": "JetBrains Rider / IntelliJ state",
+   "adoption_mode": "auto",
+   "applies_when": "Team uses Rider, IntelliJ, WebStorm, PyCharm or DataGrip. Proven needed: DLI repos tracked .idea files despite ignore rules.",
+   "provenance": {
+    "local_sections": [
+     "ReSharper is a .NET coding add-in",
+     "JetBrains sections in local templates",
+     ".idea/.gitignore nested files"
+    ],
+    "online_templates": [
+     "Global/JetBrains.gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: jetbrains-rider (SlopThreshold) >>>",
+    "# Added by zh adopt because: IDE workspace state is per-developer; the DLI backend tracked 13-14 .idea files because they were committed before the ignore rule existed.",
+    "# Provenance: local section(s) ['ReSharper is a .NET coding add-in', 'JetBrains sections in local templates', '.idea/.gitignore nested files'] + online template(s) ['Global/JetBrains.gitignore'].",
+    "# Applies when: Team uses Rider, IntelliJ, WebStorm, PyCharm or DataGrip. Proven needed: DLI repos tracked .idea files despite ignore rules.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: jetbrains-rider <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": ".idea/",
+     "example_paths": [
+      ".idea/generated-file.txt"
+     ],
+     "provenance": "local section(s): IDEs and editors, JetBrains Rider in 12 root(s) + online template: Global/JetBrains.gitignore",
+     "comment_to_write": "# .idea/ - added by zh adopt [jetbrains-rider]: IDE workspace state is per-developer; the DLI backend tracked 13-14 .idea files because they were committed before the ignore rule existed."
+    },
+    {
+     "pattern": "*.iml",
+     "example_paths": [
+      "src/example.iml",
+      "example.iml"
+     ],
+     "provenance": "local section(s): IntelliJ IDEA ###, IntelliJ project files in 7 root(s) + online template: Global/JetBrains.gitignore",
+     "comment_to_write": "# *.iml - added by zh adopt [jetbrains-rider]: IDE workspace state is per-developer; the DLI backend tracked 13-14 .idea files because they were committed before the ignore rule existed."
+    },
+    {
+     "pattern": "*.iws",
+     "example_paths": [
+      "src/example.iws",
+      "example.iws"
+     ],
+     "provenance": "local section(s): File-based project format, IntelliJ IDEA ### in 6 root(s) + online template: Global/JetBrains.gitignore",
+     "comment_to_write": "# *.iws - added by zh adopt [jetbrains-rider]: IDE workspace state is per-developer; the DLI backend tracked 13-14 .idea files because they were committed before the ignore rule existed."
+    },
+    {
+     "pattern": "*.ipr",
+     "example_paths": [
+      "src/example.ipr",
+      "example.ipr"
+     ],
+     "provenance": "local section(s): IntelliJ IDEA ### in 1 root(s) + online template: Global/JetBrains.gitignore",
+     "comment_to_write": "# *.ipr - added by zh adopt [jetbrains-rider]: IDE workspace state is per-developer; the DLI backend tracked 13-14 .idea files because they were committed before the ignore rule existed."
+    },
+    {
+     "pattern": "*.sln.iml",
+     "example_paths": [
+      "src/example.sln.iml",
+      "example.sln.iml"
+     ],
+     "provenance": "local section(s): JetBrains Rider in 11 root(s) + online template: Global/JetBrains.gitignore",
+     "comment_to_write": "# *.sln.iml - added by zh adopt [jetbrains-rider]: IDE workspace state is per-developer; the DLI backend tracked 13-14 .idea files because they were committed before the ignore rule existed."
+    },
+    {
+     "pattern": "*.DotSettings.user",
+     "example_paths": [
+      "src/example.DotSettings.user",
+      "example.DotSettings.user"
+     ],
+     "provenance": "local section(s): ReSharper is a .NET coding add-in in 16 root(s) + online template: Global/JetBrains.gitignore",
+     "comment_to_write": "# *.DotSettings.user - added by zh adopt [jetbrains-rider]: IDE workspace state is per-developer; the DLI backend tracked 13-14 .idea files because they were committed before the ignore rule existed."
+    }
+   ]
+  },
+  {
+   "id": "vscode-editor",
+   "title": "VS Code workspace state",
+   "adoption_mode": "auto-with-negations",
+   "applies_when": "Team uses VS Code; shared settings/tasks/launch/extensions stay tracked via negations.",
+   "provenance": {
+    "local_sections": [
+     "IDEs and editors (local VS Code blocks)"
+    ],
+    "online_templates": [
+     "Global/VisualStudioCode.gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: vscode-editor (SlopThreshold) >>>",
+    "# Added by zh adopt because: Personal editor state stays local while team-shared VS Code config remains reviewable source.",
+    "# Provenance: local section(s) ['IDEs and editors (local VS Code blocks)'] + online template(s) ['Global/VisualStudioCode.gitignore'].",
+    "# Applies when: Team uses VS Code; shared settings/tasks/launch/extensions stay tracked via negations.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: vscode-editor <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": ".vscode/*",
+     "example_paths": [
+      ".vscode/example"
+     ],
+     "provenance": "local section(s): VS Code files for those working on multiple tools, Visual Studio Code in 10 root(s) + online template: Global/VisualStudioCode.gitignore",
+     "comment_to_write": "# .vscode/* - added by zh adopt [vscode-editor]: Personal editor state stays local while team-shared VS Code config remains reviewable source."
+    },
+    {
+     "pattern": "!.vscode/settings.json",
+     "example_paths": [
+      ".vscode/settings.json",
+      "src/.vscode/settings.json"
+     ],
+     "provenance": "local section(s): Visual Studio Code in 4 root(s) + online template: Global/VisualStudioCode.gitignore",
+     "comment_to_write": "# !.vscode/settings.json - added by zh adopt [vscode-editor]: Personal editor state stays local while team-shared VS Code config remains reviewable source."
+    },
+    {
+     "pattern": "!.vscode/tasks.json",
+     "example_paths": [
+      ".vscode/tasks.json",
+      "src/.vscode/tasks.json"
+     ],
+     "provenance": "local section(s): Visual Studio Code in 4 root(s) + online template: Global/VisualStudioCode.gitignore",
+     "comment_to_write": "# !.vscode/tasks.json - added by zh adopt [vscode-editor]: Personal editor state stays local while team-shared VS Code config remains reviewable source."
+    },
+    {
+     "pattern": "!.vscode/launch.json",
+     "example_paths": [
+      ".vscode/launch.json",
+      "src/.vscode/launch.json"
+     ],
+     "provenance": "local section(s): Visual Studio Code in 4 root(s) + online template: Global/VisualStudioCode.gitignore",
+     "comment_to_write": "# !.vscode/launch.json - added by zh adopt [vscode-editor]: Personal editor state stays local while team-shared VS Code config remains reviewable source."
+    },
+    {
+     "pattern": "!.vscode/extensions.json",
+     "example_paths": [
+      ".vscode/extensions.json",
+      "src/.vscode/extensions.json"
+     ],
+     "provenance": "local section(s): Visual Studio Code in 4 root(s) + online template: Global/VisualStudioCode.gitignore",
+     "comment_to_write": "# !.vscode/extensions.json - added by zh adopt [vscode-editor]: Personal editor state stays local while team-shared VS Code config remains reviewable source."
+    },
+    {
+     "pattern": "!.vscode/*.code-snippets",
+     "example_paths": [
+      ".vscode/example.code-snippets"
+     ],
+     "provenance": "online template: Global/VisualStudioCode.gitignore",
+     "comment_to_write": "# !.vscode/*.code-snippets - added by zh adopt [vscode-editor]: Personal editor state stays local while team-shared VS Code config remains reviewable source."
+    },
+    {
+     "pattern": ".history/",
+     "example_paths": [
+      ".history/generated-file.txt"
+     ],
+     "provenance": "local section(s): Local History for Visual Studio Code in 11 root(s) + online template: Global/VisualStudioCode.gitignore",
+     "comment_to_write": "# .history/ - added by zh adopt [vscode-editor]: Personal editor state stays local while team-shared VS Code config remains reviewable source."
+    }
+   ]
+  },
+  {
+   "id": "test-and-coverage-output",
+   "title": "Test results and coverage output",
+   "adoption_mode": "auto",
+   "applies_when": "Repo runs unit/integration/e2e tests or coverage tools.",
+   "provenance": {
+    "local_sections": [
+     "MSTest test Results",
+     "DotCover is a Code Coverage Tool",
+     "Visual Studio code coverage results",
+     "NCrunch"
+    ],
+    "online_templates": [
+     "VisualStudio.gitignore test sections",
+     "Node.gitignore coverage section"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: test-and-coverage-output (SlopThreshold) >>>",
+    "# Added by zh adopt because: Test and coverage outputs are regenerated per run and are machine-specific.",
+    "# Provenance: local section(s) ['MSTest test Results', 'DotCover is a Code Coverage Tool', 'Visual Studio code coverage results', 'NCrunch'] + online template(s) ['VisualStudio.gitignore test sections', 'Node.gitignore coverage section'].",
+    "# Applies when: Repo runs unit/integration/e2e tests or coverage tools.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: test-and-coverage-output <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "TestResults/",
+     "example_paths": [
+      "TestResults/generated-file.txt"
+     ],
+     "provenance": "local section(s): Test results in 2 root(s) + online template: VisualStudio.gitignore test sections",
+     "comment_to_write": "# TestResults/ - added by zh adopt [test-and-coverage-output]: Test and coverage outputs are regenerated per run and are machine-specific."
+    },
+    {
+     "pattern": "[Tt]est[Rr]esult*/",
+     "example_paths": [
+      "[Tt]est[Rr]esult*/generated-file.txt"
+     ],
+     "provenance": "local section(s): MSTest test Results in 17 root(s) + online template: VisualStudio.gitignore test sections",
+     "comment_to_write": "# [Tt]est[Rr]esult*/ - added by zh adopt [test-and-coverage-output]: Test and coverage outputs are regenerated per run and are machine-specific."
+    },
+    {
+     "pattern": "*.trx",
+     "example_paths": [
+      "src/example.trx",
+      "example.trx"
+     ],
+     "provenance": "online template: VisualStudio.gitignore test sections",
+     "comment_to_write": "# *.trx - added by zh adopt [test-and-coverage-output]: Test and coverage outputs are regenerated per run and are machine-specific."
+    },
+    {
+     "pattern": "coverage/",
+     "example_paths": [
+      "coverage/generated-file.txt"
+     ],
+     "provenance": "local section(s): Test results in 2 root(s) + online template: VisualStudio.gitignore test sections",
+     "comment_to_write": "# coverage/ - added by zh adopt [test-and-coverage-output]: Test and coverage outputs are regenerated per run and are machine-specific."
+    },
+    {
+     "pattern": "*.coverage",
+     "example_paths": [
+      "src/example.coverage",
+      "example.coverage"
+     ],
+     "provenance": "local section(s): Test results, Visual Studio code coverage results in 16 root(s) + online template: VisualStudio.gitignore test sections",
+     "comment_to_write": "# *.coverage - added by zh adopt [test-and-coverage-output]: Test and coverage outputs are regenerated per run and are machine-specific."
+    },
+    {
+     "pattern": "*.coveragexml",
+     "example_paths": [
+      "src/example.coveragexml",
+      "example.coveragexml"
+     ],
+     "provenance": "local section(s): Test results, Visual Studio code coverage results in 16 root(s) + online template: VisualStudio.gitignore test sections",
+     "comment_to_write": "# *.coveragexml - added by zh adopt [test-and-coverage-output]: Test and coverage outputs are regenerated per run and are machine-specific."
+    },
+    {
+     "pattern": "*.lcov",
+     "example_paths": [
+      "src/example.lcov",
+      "example.lcov"
+     ],
+     "provenance": "online template: VisualStudio.gitignore test sections",
+     "comment_to_write": "# *.lcov - added by zh adopt [test-and-coverage-output]: Test and coverage outputs are regenerated per run and are machine-specific."
+    },
+    {
+     "pattern": "test-results/",
+     "example_paths": [
+      "test-results/results.xml"
+     ],
+     "provenance": "online gap: Playwright/Cypress conventions",
+     "comment_to_write": "# test-results/ - added by zh adopt [test-and-coverage-output]: e2e test outputs are regenerated per run."
+    },
+    {
+     "pattern": "playwright-report/",
+     "example_paths": [
+      "playwright-report/index.html"
+     ],
+     "provenance": "online gap: Playwright conventions",
+     "comment_to_write": "# playwright-report/ - added by zh adopt [test-and-coverage-output]: HTML test reports are generated output."
+    },
+    {
+     "pattern": "cypress/videos/",
+     "example_paths": [
+      "cypress/videos/spec.mp4"
+     ],
+     "provenance": "online gap: Cypress conventions",
+     "comment_to_write": "# cypress/videos/ - added by zh adopt [test-and-coverage-output]: recorded e2e videos are generated output."
+    },
+    {
+     "pattern": "cypress/screenshots/",
+     "example_paths": [
+      "cypress/screenshots/failure.png"
+     ],
+     "provenance": "online gap: Cypress conventions",
+     "comment_to_write": "# cypress/screenshots/ - added by zh adopt [test-and-coverage-output]: failure screenshots are generated output."
+    }
+   ]
+  },
+  {
+   "id": "dotnet-packages-and-publish",
+   "title": "NuGet packages, publish and installer output",
+   "adoption_mode": "auto",
+   "applies_when": ".NET repo restores NuGet packages or publishes artifacts/installers.",
+   "provenance": {
+    "local_sections": [
+     "Click-Once directory",
+     "Publish Web Output",
+     "Installshield output folder",
+     "Paket dependency manager"
+    ],
+    "online_templates": [
+     "VisualStudio.gitignore NuGet/Publish sections"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: dotnet-packages-and-publish (SlopThreshold) >>>",
+    "# Added by zh adopt because: Restored packages and publish outputs are reproducible from project files and feeds; lock files stay tracked (see do_not_ignore).",
+    "# Provenance: local section(s) ['Click-Once directory', 'Publish Web Output', 'Installshield output folder', 'Paket dependency manager'] + online template(s) ['VisualStudio.gitignore NuGet/Publish sections'].",
+    "# Applies when: .NET repo restores NuGet packages or publishes artifacts/installers.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: dotnet-packages-and-publish <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "**/packages/*",
+     "example_paths": [
+      "exampleexample/packages/example"
+     ],
+     "provenance": "local section(s): NuGet Packages in 6 root(s) + online template: VisualStudio.gitignore NuGet/Publish sections",
+     "comment_to_write": "# **/packages/* - added by zh adopt [dotnet-packages-and-publish]: Restored packages and publish outputs are reproducible from project files and feeds; lock files stay tracked (see do_not_ignore)."
+    },
+    {
+     "pattern": "!**/packages/build/",
+     "example_paths": [
+      "**/packages/build/generated-file.txt"
+     ],
+     "provenance": "local section(s): NuGet Packages in 6 root(s) + online template: VisualStudio.gitignore NuGet/Publish sections",
+     "comment_to_write": "# !**/packages/build/ - added by zh adopt [dotnet-packages-and-publish]: Restored packages and publish outputs are reproducible from project files and feeds; lock files stay tracked (see do_not_ignore)."
+    },
+    {
+     "pattern": "*.nupkg",
+     "example_paths": [
+      "src/example.nupkg",
+      "example.nupkg"
+     ],
+     "provenance": "local section(s): NuGet Packages in 16 root(s) + online template: VisualStudio.gitignore NuGet/Publish sections",
+     "comment_to_write": "# *.nupkg - added by zh adopt [dotnet-packages-and-publish]: Restored packages and publish outputs are reproducible from project files and feeds; lock files stay tracked (see do_not_ignore)."
+    },
+    {
+     "pattern": "*.snupkg",
+     "example_paths": [
+      "src/example.snupkg",
+      "example.snupkg"
+     ],
+     "provenance": "local section(s): NuGet Symbol Packages in 16 root(s) + online template: VisualStudio.gitignore NuGet/Publish sections",
+     "comment_to_write": "# *.snupkg - added by zh adopt [dotnet-packages-and-publish]: Restored packages and publish outputs are reproducible from project files and feeds; lock files stay tracked (see do_not_ignore)."
+    },
+    {
+     "pattern": "*.publishsettings",
+     "example_paths": [
+      "src/example.publishsettings",
+      "example.publishsettings"
+     ],
+     "provenance": "local section(s): Others in 16 root(s) + online template: VisualStudio.gitignore NuGet/Publish sections",
+     "comment_to_write": "# *.publishsettings - added by zh adopt [dotnet-packages-and-publish]: Restored packages and publish outputs are reproducible from project files and feeds; lock files stay tracked (see do_not_ignore)."
+    },
+    {
+     "pattern": "*.Publish.xml",
+     "example_paths": [
+      "src/example.Publish.xml",
+      "example.Publish.xml"
+     ],
+     "provenance": "local section(s): Publish Web Output in 1 root(s) + online template: VisualStudio.gitignore NuGet/Publish sections",
+     "comment_to_write": "# *.Publish.xml - added by zh adopt [dotnet-packages-and-publish]: Restored packages and publish outputs are reproducible from project files and feeds; lock files stay tracked (see do_not_ignore)."
+    }
+   ]
+  },
+  {
+   "id": "node-dependencies-and-cache",
+   "title": "Node dependencies and tool caches",
+   "adoption_mode": "auto",
+   "applies_when": "Repo contains package.json (npm/yarn/pnpm).",
+   "provenance": {
+    "local_sections": [
+     "DotnetCore template - Common node modules locations",
+     "Node.js Tools for Visual Studio"
+    ],
+    "online_templates": [
+     "Node.gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: node-dependencies-and-cache (SlopThreshold) >>>",
+    "# Added by zh adopt because: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked.",
+    "# Provenance: local section(s) ['DotnetCore template - Common node modules locations', 'Node.js Tools for Visual Studio'] + online template(s) ['Node.gitignore'].",
+    "# Applies when: Repo contains package.json (npm/yarn/pnpm).",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: node-dependencies-and-cache <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "node_modules/",
+     "example_paths": [
+      "node_modules/generated-file.txt"
+     ],
+     "provenance": "local section(s): Node.js Tools for Visual Studio, Others in 16 root(s) + online template: Node.gitignore",
+     "comment_to_write": "# node_modules/ - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": ".npm",
+     "example_paths": [
+      ".npm",
+      "src/.npm"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# .npm - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": ".pnpm-store",
+     "example_paths": [
+      ".pnpm-store",
+      "src/.pnpm-store"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# .pnpm-store - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": ".yarn/*",
+     "example_paths": [
+      ".yarn/example"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# .yarn/* - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": "!.yarn/patches",
+     "example_paths": [
+      ".yarn/patches/file.txt",
+      "src/.yarn/patches/file.txt"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# !.yarn/patches - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": "!.yarn/plugins",
+     "example_paths": [
+      ".yarn/plugins/file.txt",
+      "src/.yarn/plugins/file.txt"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# !.yarn/plugins - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": "!.yarn/releases",
+     "example_paths": [
+      ".yarn/releases/file.txt",
+      "src/.yarn/releases/file.txt"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# !.yarn/releases - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": "!.yarn/sdks",
+     "example_paths": [
+      ".yarn/sdks/file.txt",
+      "src/.yarn/sdks/file.txt"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# !.yarn/sdks - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": "!.yarn/versions",
+     "example_paths": [
+      ".yarn/versions/file.txt",
+      "src/.yarn/versions/file.txt"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# !.yarn/versions - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": "*.tsbuildinfo",
+     "example_paths": [
+      "src/example.tsbuildinfo",
+      "example.tsbuildinfo"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# *.tsbuildinfo - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": ".eslintcache",
+     "example_paths": [
+      ".eslintcache",
+      "src/.eslintcache"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# .eslintcache - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": "npm-debug.log*",
+     "example_paths": [
+      "npm-debug.logexample"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# npm-debug.log* - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": "yarn-debug.log*",
+     "example_paths": [
+      "yarn-debug.logexample"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# yarn-debug.log* - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    },
+    {
+     "pattern": "yarn-error.log*",
+     "example_paths": [
+      "yarn-error.logexample"
+     ],
+     "provenance": "online template: Node.gitignore",
+     "comment_to_write": "# yarn-error.log* - added by zh adopt [node-dependencies-and-cache]: Dependencies are restored from package.json + lockfile; caches are machine-local. Lockfiles themselves must stay tracked."
+    }
+   ]
+  },
+  {
+   "id": "angular-frontend-output-cache",
+   "title": "Angular build cache and compiled output",
+   "adoption_mode": "auto",
+   "applies_when": "Repo contains angular.json (Angular CLI workspace), including nested Angular apps in a monorepo.",
+   "provenance": {
+    "local_sections": [
+     "Angular compiled output / build cache sections in local frontend templates"
+    ],
+    "online_templates": [
+     "Angular.gitignore",
+     "Angular CLI default .gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: angular-frontend-output-cache (SlopThreshold) >>>",
+    "# Added by zh adopt because: Angular cache and compiled output are regenerated by ng build; unanchored .angular/ also covers nested Angular apps that /.angular/cache misses.",
+    "# Provenance: local section(s) ['Angular compiled output / build cache sections in local frontend templates'] + online template(s) ['Angular.gitignore', 'Angular CLI default .gitignore'].",
+    "# Applies when: Repo contains angular.json (Angular CLI workspace), including nested Angular apps in a monorepo.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: angular-frontend-output-cache <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": ".angular/",
+     "example_paths": [
+      ".angular/generated-file.txt"
+     ],
+     "provenance": "online template: Angular.gitignore",
+     "comment_to_write": "# .angular/ - added by zh adopt [angular-frontend-output-cache]: Angular cache and compiled output are regenerated by ng build; unanchored .angular/ also covers nested Angular apps that /.angular/cache misses."
+    },
+    {
+     "pattern": "/.angular/cache",
+     "example_paths": [
+      ".angular/cache/file.txt"
+     ],
+     "provenance": "local section(s): Miscellaneous in 4 root(s) + online template: Angular.gitignore",
+     "comment_to_write": "# /.angular/cache - added by zh adopt [angular-frontend-output-cache]: Angular cache and compiled output are regenerated by ng build; unanchored .angular/ also covers nested Angular apps that /.angular/cache misses."
+    },
+    {
+     "pattern": "/out-tsc",
+     "example_paths": [
+      "out-tsc/file.txt"
+     ],
+     "provenance": "local section(s): Compiled output in 4 root(s) + online template: Angular.gitignore",
+     "comment_to_write": "# /out-tsc - added by zh adopt [angular-frontend-output-cache]: Angular cache and compiled output are regenerated by ng build; unanchored .angular/ also covers nested Angular apps that /.angular/cache misses."
+    },
+    {
+     "pattern": "/bazel-out",
+     "example_paths": [
+      "bazel-out/file.txt"
+     ],
+     "provenance": "local section(s): Compiled output in 4 root(s) + online template: Angular.gitignore",
+     "comment_to_write": "# /bazel-out - added by zh adopt [angular-frontend-output-cache]: Angular cache and compiled output are regenerated by ng build; unanchored .angular/ also covers nested Angular apps that /.angular/cache misses."
+    },
+    {
+     "pattern": ".sass-cache/",
+     "example_paths": [
+      ".sass-cache/generated-file.txt"
+     ],
+     "provenance": "local section(s): Miscellaneous, Web workbench (sass) in 17 root(s) + online template: Angular.gitignore",
+     "comment_to_write": "# .sass-cache/ - added by zh adopt [angular-frontend-output-cache]: Angular cache and compiled output are regenerated by ng build; unanchored .angular/ also covers nested Angular apps that /.angular/cache misses."
+    },
+    {
+     "pattern": "testem.log",
+     "example_paths": [
+      "testem.log",
+      "src/testem.log"
+     ],
+     "provenance": "local section(s): Miscellaneous in 4 root(s) + online template: Angular.gitignore",
+     "comment_to_write": "# testem.log - added by zh adopt [angular-frontend-output-cache]: Angular cache and compiled output are regenerated by ng build; unanchored .angular/ also covers nested Angular apps that /.angular/cache misses."
+    }
+   ]
+  },
+  {
+   "id": "frontend-build-output",
+   "title": "Frontend build output (dist/build/out)",
+   "adoption_mode": "auto-anchoring-aware",
+   "applies_when": "Frontend build emits dist/build/out. Use unanchored dist/ in monorepos; /dist only when the app root is the repo root.",
+   "provenance": {
+    "local_sections": [
+     "Compiled Output (/dist) in local Angular templates"
+    ],
+    "online_templates": [
+     "Angular.gitignore Compiled Output",
+     "Node.gitignore dist"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: frontend-build-output (SlopThreshold) >>>",
+    "# Added by zh adopt because: Build output is reproducible from source. Proven lesson: generalclaims ignored only /dist (root-anchored) while 41 tracked files lived in Front/Online/GeneralMotors/dist/, so monorepos need unanchored dist/.",
+    "# Provenance: local section(s) ['Compiled Output (/dist) in local Angular templates'] + online template(s) ['Angular.gitignore Compiled Output', 'Node.gitignore dist'].",
+    "# Applies when: Frontend build emits dist/build/out. Use unanchored dist/ in monorepos; /dist only when the app root is the repo root.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: frontend-build-output <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "dist/",
+     "example_paths": [
+      "dist/generated-file.txt"
+     ],
+     "provenance": "online template: Angular.gitignore Compiled Output",
+     "comment_to_write": "# dist/ - added by zh adopt [frontend-build-output]: Build output is reproducible from source. Proven lesson: generalclaims ignored only /dist (root-anchored) while 41 tracked files lived in Front/Online/GeneralMotors/dist/, so monorepos need unanchored dist/."
+    }
+   ]
+  },
+  {
+   "id": "python-tooling",
+   "title": "Python bytecode, venvs and tool caches",
+   "adoption_mode": "auto",
+   "applies_when": "Repo contains Python code/tooling (pyproject.toml, requirements, tools/*.py).",
+   "provenance": {
+    "local_sections": [
+     "Python Tools for Visual Studio (PTVS)"
+    ],
+    "online_templates": [
+     "Python.gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: python-tooling (SlopThreshold) >>>",
+    "# Added by zh adopt because: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc.",
+    "# Provenance: local section(s) ['Python Tools for Visual Studio (PTVS)'] + online template(s) ['Python.gitignore'].",
+    "# Applies when: Repo contains Python code/tooling (pyproject.toml, requirements, tools/*.py).",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: python-tooling <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "__pycache__/",
+     "example_paths": [
+      "__pycache__/generated-file.txt"
+     ],
+     "provenance": "local section(s): Python Tools for Visual Studio (PTVS) in 16 root(s) + online template: Python.gitignore",
+     "comment_to_write": "# __pycache__/ - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    },
+    {
+     "pattern": "*.py[cod]",
+     "example_paths": [
+      "src/example.py[cod]",
+      "example.py[cod]"
+     ],
+     "provenance": "online template: Python.gitignore",
+     "comment_to_write": "# *.py[cod] - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    },
+    {
+     "pattern": "*$py.class",
+     "example_paths": [
+      "example$py.class"
+     ],
+     "provenance": "online template: Python.gitignore",
+     "comment_to_write": "# *$py.class - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    },
+    {
+     "pattern": ".venv/",
+     "example_paths": [
+      ".venv/generated-file.txt"
+     ],
+     "provenance": "online template: Python.gitignore",
+     "comment_to_write": "# .venv/ - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    },
+    {
+     "pattern": "venv/",
+     "example_paths": [
+      "venv/generated-file.txt"
+     ],
+     "provenance": "online template: Python.gitignore",
+     "comment_to_write": "# venv/ - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    },
+    {
+     "pattern": ".pytest_cache/",
+     "example_paths": [
+      ".pytest_cache/generated-file.txt"
+     ],
+     "provenance": "online template: Python.gitignore",
+     "comment_to_write": "# .pytest_cache/ - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    },
+    {
+     "pattern": ".mypy_cache/",
+     "example_paths": [
+      ".mypy_cache/generated-file.txt"
+     ],
+     "provenance": "online template: Python.gitignore",
+     "comment_to_write": "# .mypy_cache/ - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    },
+    {
+     "pattern": ".ruff_cache/",
+     "example_paths": [
+      ".ruff_cache/generated-file.txt"
+     ],
+     "provenance": "online template: Python.gitignore",
+     "comment_to_write": "# .ruff_cache/ - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    },
+    {
+     "pattern": ".ipynb_checkpoints/",
+     "example_paths": [
+      ".ipynb_checkpoints/generated-file.txt"
+     ],
+     "provenance": "online template: Python.gitignore",
+     "comment_to_write": "# .ipynb_checkpoints/ - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    },
+    {
+     "pattern": "htmlcov/",
+     "example_paths": [
+      "htmlcov/generated-file.txt"
+     ],
+     "provenance": "online template: Python.gitignore",
+     "comment_to_write": "# htmlcov/ - added by zh adopt [python-tooling]: Bytecode, virtualenvs and caches are per-machine and regenerated; local templates only covered __pycache__/ and *.pyc."
+    }
+   ]
+  },
+  {
+   "id": "slopthreshold-tooling",
+   "title": "SlopThreshold local tooling state",
+   "adoption_mode": "owned-repo-gitignore-or-exclude",
+   "applies_when": "zh adopt installs local tooling. In ZhEaIsNsAaBn-owned repos this goes in .gitignore; in employer/neutral repos it goes to .git/info/exclude so personal tooling names are not pushed.",
+   "provenance": {
+    "local_sections": [
+     "zh adopt baseline (GITIGNORE_BASELINE in tools/zh.py)"
+    ],
+    "online_templates": []
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: slopthreshold-tooling (SlopThreshold) >>>",
+    "# Added by zh adopt because: Local gate tooling state is personal workflow, not project source; the 2026-12-08 ACIG baseline decision moved these lines to .git/info/exclude.",
+    "# Provenance: local section(s) ['zh adopt baseline (GITIGNORE_BASELINE in tools/zh.py)'] + online template(s) none (local extraction only).",
+    "# Applies when: zh adopt installs local tooling. In ZhEaIsNsAaBn-owned repos this goes in .gitignore; in employer/neutral repos it goes to .git/info/exclude so personal tooling names are not pushed.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: slopthreshold-tooling <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": ".venv-tools/",
+     "example_paths": [
+      ".venv-tools/generated-file.txt"
+     ],
+     "provenance": "online gap addition (not present locally)",
+     "comment_to_write": "# .venv-tools/ - added by zh adopt [slopthreshold-tooling]: Local gate tooling state is personal workflow, not project source; the 2026-12-08 ACIG baseline decision moved these lines to .git/info/exclude."
+    },
+    {
+     "pattern": ".slopthreshold/",
+     "example_paths": [
+      ".slopthreshold/generated-file.txt"
+     ],
+     "provenance": "online gap addition (not present locally)",
+     "comment_to_write": "# .slopthreshold/ - added by zh adopt [slopthreshold-tooling]: Local gate tooling state is personal workflow, not project source; the 2026-12-08 ACIG baseline decision moved these lines to .git/info/exclude."
+    }
+   ]
+  },
+  {
+   "id": "logs-and-diagnostics",
+   "title": "Logs and diagnostic dumps",
+   "adoption_mode": "auto",
+   "applies_when": "Every repo that runs apps/tests locally.",
+   "provenance": {
+    "local_sections": [
+     "Build results (*.log)",
+     "MSBuild Binary and Structured Log"
+    ],
+    "online_templates": [
+     "Node.gitignore Logs",
+     "VisualStudio.gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: logs-and-diagnostics (SlopThreshold) >>>",
+    "# Added by zh adopt because: Logs and dumps are runtime output, often large and sometimes sensitive.",
+    "# Provenance: local section(s) ['Build results (*.log)', 'MSBuild Binary and Structured Log'] + online template(s) ['Node.gitignore Logs', 'VisualStudio.gitignore'].",
+    "# Applies when: Every repo that runs apps/tests locally.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: logs-and-diagnostics <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "*.log",
+     "example_paths": [
+      "src/example.log",
+      "example.log"
+     ],
+     "provenance": "local section(s): DNX, Files built by Visual Studio in 17 root(s) + online template: Node.gitignore Logs",
+     "comment_to_write": "# *.log - added by zh adopt [logs-and-diagnostics]: Logs and dumps are runtime output, often large and sometimes sensitive."
+    },
+    {
+     "pattern": "logs/",
+     "example_paths": [
+      "logs/generated-file.txt"
+     ],
+     "provenance": "online template: Node.gitignore Logs",
+     "comment_to_write": "# logs/ - added by zh adopt [logs-and-diagnostics]: Logs and dumps are runtime output, often large and sometimes sensitive."
+    },
+    {
+     "pattern": "*.binlog",
+     "example_paths": [
+      "src/example.binlog",
+      "example.binlog"
+     ],
+     "provenance": "local section(s): MSBuild Binary and Structured Log in 16 root(s) + online template: Node.gitignore Logs",
+     "comment_to_write": "# *.binlog - added by zh adopt [logs-and-diagnostics]: Logs and dumps are runtime output, often large and sometimes sensitive."
+    }
+   ]
+  },
+  {
+   "id": "database-local-files",
+   "title": "Local database files",
+   "adoption_mode": "manual-decision",
+   "applies_when": ".NET/SQL repos using LocalDB/SQLite files locally. Manual because some repos intentionally track seed databases.",
+   "provenance": {
+    "local_sections": [
+     "SQL Server / Datasource local storage sections"
+    ],
+    "online_templates": [
+     "VisualStudio.gitignore SQL Server files"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: database-local-files (SlopThreshold) >>>",
+    "# Added by zh adopt because: Local database files are machine state; seed databases that are source must be named explicitly by the repo owner instead.",
+    "# Provenance: local section(s) ['SQL Server / Datasource local storage sections'] + online template(s) ['VisualStudio.gitignore SQL Server files'].",
+    "# Applies when: .NET/SQL repos using LocalDB/SQLite files locally. Manual because some repos intentionally track seed databases.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: database-local-files <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "*.mdf",
+     "example_paths": [
+      "src/example.mdf",
+      "example.mdf"
+     ],
+     "provenance": "local section(s): SQL Server files in 16 root(s) + online template: VisualStudio.gitignore SQL Server files",
+     "comment_to_write": "# *.mdf - added by zh adopt [database-local-files]: Local database files are machine state; seed databases that are source must be named explicitly by the repo owner instead."
+    },
+    {
+     "pattern": "*.ldf",
+     "example_paths": [
+      "src/example.ldf",
+      "example.ldf"
+     ],
+     "provenance": "local section(s): SQL Server files in 16 root(s) + online template: VisualStudio.gitignore SQL Server files",
+     "comment_to_write": "# *.ldf - added by zh adopt [database-local-files]: Local database files are machine state; seed databases that are source must be named explicitly by the repo owner instead."
+    },
+    {
+     "pattern": "*.ndf",
+     "example_paths": [
+      "src/example.ndf",
+      "example.ndf"
+     ],
+     "provenance": "local section(s): SQL Server files in 16 root(s) + online template: VisualStudio.gitignore SQL Server files",
+     "comment_to_write": "# *.ndf - added by zh adopt [database-local-files]: Local database files are machine state; seed databases that are source must be named explicitly by the repo owner instead."
+    }
+   ]
+  },
+  {
+   "id": "azure-cloud-local",
+   "title": "Azure / cloud local settings",
+   "adoption_mode": "manual-decision",
+   "applies_when": "Repo uses Azure Functions, Azure DevOps local tooling, or cloud emulators.",
+   "provenance": {
+    "local_sections": [
+     "Azure sections in local VisualStudio templates"
+    ],
+    "online_templates": [
+     "AzureFunctions template (local.settings.json)"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: azure-cloud-local (SlopThreshold) >>>",
+    "# Added by zh adopt because: Local cloud settings commonly contain connection strings and keys; shared infrastructure code stays tracked.",
+    "# Provenance: local section(s) ['Azure sections in local VisualStudio templates'] + online template(s) ['AzureFunctions template (local.settings.json)'].",
+    "# Applies when: Repo uses Azure Functions, Azure DevOps local tooling, or cloud emulators.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: azure-cloud-local <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "local.settings.json",
+     "example_paths": [
+      "local.settings.json",
+      "src/local.settings.json"
+     ],
+     "provenance": "online template: AzureFunctions template (local.settings.json)",
+     "comment_to_write": "# local.settings.json - added by zh adopt [azure-cloud-local]: Local cloud settings commonly contain connection strings and keys; shared infrastructure code stays tracked."
+    },
+    {
+     "pattern": ".azure/",
+     "example_paths": [
+      ".azure/generated-file.txt"
+     ],
+     "provenance": "online template: AzureFunctions template (local.settings.json)",
+     "comment_to_write": "# .azure/ - added by zh adopt [azure-cloud-local]: Local cloud settings commonly contain connection strings and keys; shared infrastructure code stays tracked."
+    },
+    {
+     "pattern": ".terraform/",
+     "example_paths": [
+      "infra/.terraform/providers/plugin"
+     ],
+     "provenance": "online gap: Terraform.gitignore",
+     "comment_to_write": "# .terraform/ - added by zh adopt [azure-cloud-local]: provider downloads are regenerated by terraform init."
+    }
+   ]
+  },
+  {
+   "id": "docs-generated",
+   "title": "Generated documentation output",
+   "adoption_mode": "manual-decision",
+   "applies_when": "Docs are generated (DocFX/DocProject) and published from CI rather than tracked.",
+   "provenance": {
+    "local_sections": [
+     "DocProject is a documentation generator add-in"
+    ],
+    "online_templates": [
+     "DocFX template"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: docs-generated (SlopThreshold) >>>",
+    "# Added by zh adopt because: Generated docs are build output when CI publishes them; hand-written docs remain source.",
+    "# Provenance: local section(s) ['DocProject is a documentation generator add-in'] + online template(s) ['DocFX template'].",
+    "# Applies when: Docs are generated (DocFX/DocProject) and published from CI rather than tracked.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: docs-generated <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "_site/",
+     "example_paths": [
+      "_site/generated-file.txt"
+     ],
+     "provenance": "online template: DocFX template",
+     "comment_to_write": "# _site/ - added by zh adopt [docs-generated]: Generated docs are build output when CI publishes them; hand-written docs remain source."
+    },
+    {
+     "pattern": "docfx/",
+     "example_paths": [
+      "docfx/generated-file.txt"
+     ],
+     "provenance": "online template: DocFX template",
+     "comment_to_write": "# docfx/ - added by zh adopt [docs-generated]: Generated docs are build output when CI publishes them; hand-written docs remain source."
+    }
+   ]
+  },
+  {
+   "id": "java-build-output-legacy",
+   "title": "Java build output (template bleed)",
+   "adoption_mode": "manual-only-if-java",
+   "applies_when": "Only when the adopting repo actually contains Java/Maven/Gradle. Found in local files as template bleed, not because ACIG repos are Java.",
+   "provenance": {
+    "local_sections": [
+     "Maven/Gradle fragments in local templates"
+    ],
+    "online_templates": [
+     "Java.gitignore",
+     "Maven.gitignore",
+     "Gradle.gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: java-build-output-legacy (SlopThreshold) >>>",
+    "# Added by zh adopt because: Applying Java rules to .NET repos is noise; adopt only on detected Java markers.",
+    "# Provenance: local section(s) ['Maven/Gradle fragments in local templates'] + online template(s) ['Java.gitignore', 'Maven.gitignore', 'Gradle.gitignore'].",
+    "# Applies when: Only when the adopting repo actually contains Java/Maven/Gradle. Found in local files as template bleed, not because ACIG repos are Java.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: java-build-output-legacy <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "target/",
+     "example_paths": [
+      "target/generated-file.txt"
+     ],
+     "provenance": "local section(s): (no section header) in 1 root(s) + online template: Java.gitignore",
+     "comment_to_write": "# target/ - added by zh adopt [java-build-output-legacy]: Applying Java rules to .NET repos is noise; adopt only on detected Java markers."
+    },
+    {
+     "pattern": "*.class",
+     "example_paths": [
+      "src/example.class",
+      "example.class"
+     ],
+     "provenance": "online template: Java.gitignore",
+     "comment_to_write": "# *.class - added by zh adopt [java-build-output-legacy]: Applying Java rules to .NET repos is noise; adopt only on detected Java markers."
+    }
+   ]
+  },
+  {
+   "id": "legacy-native-cpp-vs",
+   "title": "Legacy native C++ / ATL Visual Studio output",
+   "adoption_mode": "manual-only-if-native",
+   "applies_when": "Only for native C++/ATL projects or very old VS solutions.",
+   "provenance": {
+    "local_sections": [
+     "Build Results of an ATL Project",
+     "Visual C++ cache files",
+     "Files built by Visual Studio"
+    ],
+    "online_templates": [
+     "VisualStudio.gitignore C++ sections",
+     "C++.gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: legacy-native-cpp-vs (SlopThreshold) >>>",
+    "# Added by zh adopt because: Native build intermediates are generated, but modern .NET repos do not need C++ template weight.",
+    "# Provenance: local section(s) ['Build Results of an ATL Project', 'Visual C++ cache files', 'Files built by Visual Studio'] + online template(s) ['VisualStudio.gitignore C++ sections', 'C++.gitignore'].",
+    "# Applies when: Only for native C++/ATL projects or very old VS solutions.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: legacy-native-cpp-vs <<<"
+   ],
+   "adopt_patterns": [
+    {
+     "pattern": "ipch/",
+     "example_paths": [
+      "ipch/generated-file.txt"
+     ],
+     "provenance": "local section(s): Visual C++ cache files in 16 root(s) + online template: VisualStudio.gitignore C++ sections",
+     "comment_to_write": "# ipch/ - added by zh adopt [legacy-native-cpp-vs]: Native build intermediates are generated, but modern .NET repos do not need C++ template weight."
+    },
+    {
+     "pattern": "*.pch",
+     "example_paths": [
+      "src/example.pch",
+      "example.pch"
+     ],
+     "provenance": "local section(s): DNX, Files built by Visual Studio in 17 root(s) + online template: VisualStudio.gitignore C++ sections",
+     "comment_to_write": "# *.pch - added by zh adopt [legacy-native-cpp-vs]: Native build intermediates are generated, but modern .NET repos do not need C++ template weight."
+    },
+    {
+     "pattern": "*.ilk",
+     "example_paths": [
+      "src/example.ilk",
+      "example.ilk"
+     ],
+     "provenance": "local section(s): DNX, Files built by Visual Studio in 17 root(s) + online template: VisualStudio.gitignore C++ sections",
+     "comment_to_write": "# *.ilk - added by zh adopt [legacy-native-cpp-vs]: Native build intermediates are generated, but modern .NET repos do not need C++ template weight."
+    },
+    {
+     "pattern": "*.obj",
+     "example_paths": [
+      "src/example.obj",
+      "example.obj"
+     ],
+     "provenance": "local section(s): DNX, Files built by Visual Studio in 17 root(s) + online template: VisualStudio.gitignore C++ sections",
+     "comment_to_write": "# *.obj - added by zh adopt [legacy-native-cpp-vs]: Native build intermediates are generated, but modern .NET repos do not need C++ template weight."
+    }
+   ]
+  },
+  {
+   "id": "legacy-microsoft-stacks",
+   "title": "Legacy Microsoft stacks (BizTalk, BI, Store, Installer, VS6)",
+   "adoption_mode": "manual-only-if-stack-present",
+   "applies_when": "Only when BizTalk/BI/Windows Store/installer/VS6 projects exist in the adopting repo.",
+   "provenance": {
+    "local_sections": [
+     "Business Intelligence projects",
+     "BizTalk build output",
+     "Windows Store app package directories",
+     "Windows Installer files",
+     "Visual Studio 6 workspace options"
+    ],
+    "online_templates": [
+     "VisualStudio.gitignore legacy sections"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: legacy-microsoft-stacks (SlopThreshold) >>>",
+    "# Added by zh adopt because: These sections are historical template weight in the ACIG files; adopt per-stack, never by default.",
+    "# Provenance: local section(s) ['Business Intelligence projects', 'BizTalk build output', 'Windows Store app package directories', 'Windows Installer files', 'Visual Studio 6 workspace options'] + online template(s) ['VisualStudio.gitignore legacy sections'].",
+    "# Applies when: Only when BizTalk/BI/Windows Store/installer/VS6 projects exist in the adopting repo.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: legacy-microsoft-stacks <<<"
+   ],
+   "adopt_patterns": []
+  },
+  {
+   "id": "legacy-lightswitch-generated",
+   "title": "LightSwitch generated artifacts (historical)",
+   "adoption_mode": "never-auto",
+   "applies_when": "Never auto-adopt; historical template bleed only.",
+   "provenance": {
+    "local_sections": [
+     "LightSwitch generated artifacts sections"
+    ],
+    "online_templates": []
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: legacy-lightswitch-generated (SlopThreshold) >>>",
+    "# Added by zh adopt because: LightSwitch is obsolete; keeping the extraction proves provenance without applying dead rules to new repos.",
+    "# Provenance: local section(s) ['LightSwitch generated artifacts sections'] + online template(s) none (local extraction only).",
+    "# Applies when: Never auto-adopt; historical template bleed only.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: legacy-lightswitch-generated <<<"
+   ],
+   "adopt_patterns": []
+  },
+  {
+   "id": "other-editors-legacy",
+   "title": "Other editors (Eclipse, NetBeans, Sublime, legacy add-ins)",
+   "adoption_mode": "manual-only-if-editor-used",
+   "applies_when": "Only when the team actually uses that editor/add-in.",
+   "provenance": {
+    "local_sections": [
+     "Eclipse",
+     "NetBeans",
+     "IDEs and editors"
+    ],
+    "online_templates": [
+     "Global/Eclipse.gitignore",
+     "Global/NetBeans.gitignore",
+     "Global/SublimeText.gitignore"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: other-editors-legacy (SlopThreshold) >>>",
+    "# Added by zh adopt because: Editor rules should follow the editors the team uses, not every template ever pasted.",
+    "# Provenance: local section(s) ['Eclipse', 'NetBeans', 'IDEs and editors'] + online template(s) ['Global/Eclipse.gitignore', 'Global/NetBeans.gitignore', 'Global/SublimeText.gitignore'].",
+    "# Applies when: Only when the team actually uses that editor/add-in.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: other-editors-legacy <<<"
+   ],
+   "adopt_patterns": []
+  },
+  {
+   "id": "blanket-media-do-not-adopt",
+   "title": "Blanket media ignores found locally - DO NOT ADOPT",
+   "adoption_mode": "never-auto",
+   "applies_when": "Never. Patterns like *.jpg/*.png/*.pdf/*.svg in local templates would hide real frontend/docs assets.",
+   "provenance": {
+    "local_sections": [
+     "JPEG",
+     "Portable Network Graphics",
+     "Scalable Vector Graphics",
+     "Portable Document Format"
+    ],
+    "online_templates": []
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: blanket-media-do-not-adopt (SlopThreshold) >>>",
+    "# Added by zh adopt because: Media files are source assets in frontend and docs repos; blanket extension ignores silently drop new assets from git status.",
+    "# Provenance: local section(s) ['JPEG', 'Portable Network Graphics', 'Scalable Vector Graphics', 'Portable Document Format'] + online template(s) none (local extraction only).",
+    "# Applies when: Never. Patterns like *.jpg/*.png/*.pdf/*.svg in local templates would hide real frontend/docs assets.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: blanket-media-do-not-adopt <<<"
+   ],
+   "adopt_patterns": []
+  },
+  {
+   "id": "project-specific-overrides",
+   "title": "Project-specific overrides (repo-owner decisions)",
+   "adoption_mode": "never-auto",
+   "applies_when": "Never auto-adopt. These name one repo paths (e.g. a specific appsettings.json, Resources folders, DLClaimDocs).",
+   "provenance": {
+    "local_sections": [
+     "Repo-specific lines in ACIG .gitignore files"
+    ],
+    "online_templates": []
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: project-specific-overrides (SlopThreshold) >>>",
+    "# Added by zh adopt because: Project-specific lines encode one repo policy; copying them to another repo would be wrong and confusing.",
+    "# Provenance: local section(s) ['Repo-specific lines in ACIG .gitignore files'] + online template(s) none (local extraction only).",
+    "# Applies when: Never auto-adopt. These name one repo paths (e.g. a specific appsettings.json, Resources folders, DLClaimDocs).",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: project-specific-overrides <<<"
+   ],
+   "adopt_patterns": []
+  },
+  {
+   "id": "large-binary-and-data-policy",
+   "title": "Large binaries and data files - policy decision",
+   "adoption_mode": "decision-required",
+   "applies_when": "Repo tracks binaries/data over ~10 MiB (wkhtml exes, mp4s, 132 MiB JSON data). Decide: keep, Git LFS, external storage, or untrack.",
+   "provenance": {
+    "local_sections": [
+     "Hygiene findings 2026-12-11 (not ignore patterns)"
+    ],
+    "online_templates": [
+     "Git LFS guidance"
+    ]
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: large-binary-and-data-policy (SlopThreshold) >>>",
+    "# Added by zh adopt because: Gitignore cannot fix already-tracked large files; the repo owner chooses LFS/external/keep, then zh git ST-GIT-06 guards the threshold.",
+    "# Provenance: local section(s) ['Hygiene findings 2026-12-11 (not ignore patterns)'] + online template(s) ['Git LFS guidance'].",
+    "# Applies when: Repo tracks binaries/data over ~10 MiB (wkhtml exes, mp4s, 132 MiB JSON data). Decide: keep, Git LFS, external storage, or untrack.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: large-binary-and-data-policy <<<"
+   ],
+   "adopt_patterns": []
+  },
+  {
+   "id": "malformed-lines-review",
+   "title": "Malformed / concatenated lines found locally - fix in source",
+   "adoption_mode": "never-auto",
+   "applies_when": "Never adopt. Two local lines fuse two patterns (missing newline), so git reads them as one wrong pattern.",
+   "provenance": {
+    "local_sections": [
+     "generalclaim-dli-backend/.gitignore",
+     "medicalinsurancecore/.gitignore (fused lines)"
+    ],
+    "online_templates": []
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: malformed-lines-review (SlopThreshold) >>>",
+    "# Added by zh adopt because: A fused line silently fails to ignore what the author intended; ST-FMT-16 final-newline discipline prevents recurrence.",
+    "# Provenance: local section(s) ['generalclaim-dli-backend/.gitignore', 'medicalinsurancecore/.gitignore (fused lines)'] + online template(s) none (local extraction only).",
+    "# Applies when: Never adopt. Two local lines fuse two patterns (missing newline), so git reads them as one wrong pattern.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: malformed-lines-review <<<"
+   ],
+   "adopt_patterns": []
+  },
+  {
+   "id": "other-legacy-templates",
+   "title": "Other legacy template leftovers",
+   "adoption_mode": "manual-review-only",
+   "applies_when": "Manual review only; extracted for completeness and provenance.",
+   "provenance": {
+    "local_sections": [
+     "Assorted legacy VisualStudio template sections"
+    ],
+    "online_templates": []
+   },
+   "comment_block_to_write": [
+    "# >>> zh adopt gitignore: other-legacy-templates (SlopThreshold) >>>",
+    "# Added by zh adopt because: Unclassified legacy lines are kept visible for audit but never applied without a named stack reason.",
+    "# Provenance: local section(s) ['Assorted legacy VisualStudio template sections'] + online template(s) none (local extraction only).",
+    "# Applies when: Manual review only; extracted for completeness and provenance.",
+    "# Existing .gitignore lines above were not modified, reordered or deleted by adoption.",
+    "# <<< zh adopt gitignore: other-legacy-templates <<<"
+   ],
+   "adopt_patterns": []
+  }
+ ]
+}
