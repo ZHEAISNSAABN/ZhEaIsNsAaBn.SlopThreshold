@@ -480,7 +480,7 @@ jobs:
       contents: read
       pull-requests: write
       actions: read
-    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/pr-gate-comment.yml@b0f248e89dd0152ec841f632a08b1fce41b6cd20  # BuildReports PR #23 head; repin to merge SHA
+    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/pr-gate-comment.yml@7659e242a21d2314059ac391d8a215dbe09882a7  # BuildReports PR #23 merge commit
     with:
       manifest-artifact: reports-input
       reports-url: https://hassanragai.dev/BuildReports/slopthreshold/
