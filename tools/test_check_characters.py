@@ -183,6 +183,30 @@ class FinalNewlineTests(unittest.TestCase):
                                only_lines={2})
         self.assertEqual(len(result["errors"]), 1)
 
+    def test_bucket_counts_for_summary(self):
+        result = self._analyze("a.json", b'{"a": 1}')
+        self.assertEqual(result["buckets"]["final_newline"], 1)
+
+    def test_extensionless_text_file_checked(self):
+        from check_characters import final_newline_analysis, looks_like_text
+        p = pathlib.Path(tempfile.mkdtemp()) / "Dockerfile"
+        p.write_bytes(b"FROM scratch")
+        self.assertTrue(looks_like_text(p))
+        result = final_newline_analysis(p)
+        self.assertEqual(result["buckets"]["final_newline"], 1)
+
+    def test_binary_file_not_text(self):
+        from check_characters import looks_like_text
+        p = pathlib.Path(tempfile.mkdtemp()) / "blob.bin"
+        p.write_bytes(b"\x89PNG\0\0\0")
+        self.assertFalse(looks_like_text(p))
+
+    def test_main_flags_extensionless_file(self):
+        d = tempfile.mkdtemp()
+        target = pathlib.Path(d) / ".gitignore"
+        target.write_bytes(b"bin/")
+        self.assertEqual(main([d]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

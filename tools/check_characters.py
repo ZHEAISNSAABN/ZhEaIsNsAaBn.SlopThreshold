@@ -184,9 +184,41 @@ def _final_newline_finding(result, path, text, last_lineno, only_lines):
     if only_lines is not None and last_lineno not in only_lines:
         result["skipped"] += 1
         return
+    col = len(text.rsplit("\n", 1)[-1]) + 1
+    _note(result, "final_newline", last_lineno, col,
+          "missing final newline at end of file")
     result["errors"].append(
-        (str(path), last_lineno, len(text.rsplit("\n", 1)[-1]) + 1,
+        (str(path), last_lineno, col,
          "missing final newline at end of file (ST-FMT-16)"))
+
+
+def looks_like_text(path):
+    """Git's text heuristic: no NUL byte in the first 8000 bytes."""
+    try:
+        with open(path, "rb") as fh:
+            return b"\0" not in fh.read(8000)
+    except OSError:
+        return False
+
+
+def final_newline_analysis(path, only_lines=None):
+    """ST-FMT-16-only analysis for text files outside the char-scan set.
+
+    Git treats every non-binary file as text, and its diffs flag any of
+    them missing a final newline - not just known extensions. Files
+    that do not decode as UTF-8 are left to the unreadable path of the
+    full scan (or are binary in practice) and skipped here.
+    """
+    result = {"errors": [], "buckets": Counter(), "language": Counter(),
+              "language_warn": Counter(), "examples": {}, "unreadable": None,
+              "skipped": 0}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError):
+        return result
+    _final_newline_finding(result, path, text,
+                           text.count("\n") + 1, only_lines)
+    return result
 
 
 def _note(result, bucket, lineno, col, text_desc):
@@ -325,7 +357,8 @@ def summarize(per_file, checked, strict):
     language_scripts = Counter()
     for _, analysis in per_file:
         language_scripts.update(analysis["language_warn"])
-    errors = totals["invisible"] + totals["typographic"] + totals["homoglyph"]
+    errors = (totals["invisible"] + totals["typographic"]
+              + totals["homoglyph"] + totals["final_newline"])
     warnings = (totals["typographic_content"] + totals["language"]
                 + totals["symbol"])
     lines = _error_lines(per_file, totals)
@@ -363,6 +396,12 @@ def _error_lines(per_file, totals):
             f"ERROR mixed-script identifier (ST-FMT-13): {totals['homoglyph']} in "
             f"{_bucket_files(per_file, 'homoglyph')} file(s); examples: "
             f"{_format_examples(per_file, 'homoglyph')}")
+    if totals["final_newline"]:
+        lines.append(
+            f"ERROR missing final newline (ST-FMT-16): {totals['final_newline']} in "
+            f"{_bucket_files(per_file, 'final_newline')} file(s); examples: "
+            f"{_format_examples(per_file, 'final_newline')}")
+        lines.append("  fix: end the file with a newline (insert_final_newline = true)")
     return lines
 
 
@@ -437,11 +476,17 @@ def main(argv=None):
     checked = 0
     for f in iter_files(args.paths):
         ext = f.suffix.lower()
+        only = changed.get(str(f), set()) if args.changed_lines_file else None
         if ext not in TEXT_EXTS and f.name != ".editorconfig":
+            # Outside the char-scan set, git still treats the file as
+            # text when it has no NUL bytes - ST-FMT-16 applies to it.
+            if looks_like_text(f):
+                checked += 1
+                per_file.append((str(f),
+                                 final_newline_analysis(f, only_lines=only)))
             continue
         checked += 1
         kind = "code" if ext in CODE_EXTS else "content"
-        only = changed.get(str(f), set()) if args.changed_lines_file else None
         per_file.append((str(f), analyze_file(f, kind, args.language,
                                               _is_allowed(f, args.allow),
                                               only_lines=only)))
