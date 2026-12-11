@@ -3,7 +3,8 @@
 
 Granular commands (one concern each; CI runs these in parallel jobs):
   zh tags        validate style-guide OVERRIDE/BYPASS tags
-  zh chars       human-characters check (ST-FMT-13/14/15)
+  zh chars       human-characters check (ST-FMT-13/14/15/16/17/18)
+  zh git         repository hygiene check (ST-GIT-04..09)
   zh ci          CI config check (ST-SEC-15: no inline keys/hosts/tokens)
   zh hook        AI-agent edit hook: route checks by edited file, exit 2 with findings
   zh health      grade package pins against the ST-DEP health gate
@@ -61,6 +62,8 @@ CSPROJ_GLOB = "*.csproj"
 SLN_GLOB = "*.sln*"
 CHECK_CI_CONFIG_PY = "check_ci_config.py"
 CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
+CHECK_GIT_HYGIENE_PY = "check_git_hygiene.py"
+GIT_HYGIENE_SCRIPT = "git-hygiene/check_git_hygiene.py"
 WORKFLOWS_DIR = ".github/workflows"
 EDITORCONFIG_NAME = ".editorconfig"
 VENV_TOOLS_DIR = ".venv-tools"
@@ -1219,9 +1222,16 @@ def cmd_pdf():
     return code
 
 
+def check_git(args):
+    """ST-GIT-04..09: tracked generated files, ignore coverage, sizes,
+    executable bits, case collisions, Windows-reserved names."""
+    return check_script("git", [CHECK_GIT_HYGIENE_PY, GIT_HYGIENE_SCRIPT])
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
+    "git": check_git,
     "ci": check_ci,
     "health": check_health,
     "drift": check_drift,
@@ -1236,9 +1246,9 @@ GRANULAR = {
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "ci", "health", "format", "lint", "secrets", "drift"],
-    "pr": ["tags", "chars", "ci", "health", "format", "lint", "secrets", "drift", "build", "test"],
-    "release": ["tags", "chars", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift"],
+    "pr": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test"],
+    "release": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
 }
 
 
@@ -1275,6 +1285,7 @@ _ADOPT_TOOL_SOURCES = [
     (CHECK_PACKAGE_HEALTH_PY, [HEALTH_GATE_CHECKER_SCRIPT, "tools/check_package_health.py", "../tools/check_package_health.py"]),
     (CHECK_CHARACTERS_PY, [HUMAN_CHARACTERS_SCRIPT, "tools/check_characters.py", "../tools/check_characters.py"]),
     (CHECK_CI_CONFIG_PY, [CI_CONFIG_CHECK_SCRIPT, "tools/check_ci_config.py", "../tools/check_ci_config.py"]),
+    (CHECK_GIT_HYGIENE_PY, [GIT_HYGIENE_SCRIPT, "tools/check_git_hygiene.py", "../tools/check_git_hygiene.py"]),
     ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
 ]
 
@@ -1357,12 +1368,32 @@ def _zh_version():
     return None
 
 
+GITIGNORE_BASELINE = (
+    "bin/\nobj/\nnode_modules/\nTestResults/\n.vs/\nartifacts/\n"
+    "coverage/\n.venv-tools/\n__pycache__/\n*.user\n"
+)
+GITATTRIBUTES_BASELINE = (
+    "* text=auto eol=lf\n"
+    "*.png binary\n*.jpg binary\n*.jpeg binary\n*.gif binary\n"
+    "*.ico binary\n*.pdf binary\n*.zip binary\n*.dll binary\n"
+    "*.exe binary\n*.nupkg binary\n*.snupkg binary\n"
+)
+
+
+def _plan_git_files(entries):
+    """ST-FMT-16/ST-GIT-04/05: line-ending attributes + ignore baseline,
+    merged into existing files, never clobbering adopter rules."""
+    entries.append(_adopt_entry(None, ".gitattributes",
+                                content=GITATTRIBUTES_BASELINE.encode()))
+    entries.append(_adopt_entry(None, ".gitignore",
+                                content=GITIGNORE_BASELINE.encode()))
+
+
 def _plan_pip(entries):
     version = _zh_version()
     pin = f"slopthreshold=={version}" if version else "slopthreshold  # pin me: version unknown at adopt time"
     entries.append(_adopt_entry(None, REQ_TOOLS_NAME,
                                 content=(pin + "\n").encode()))
-    entries.append(_adopt_entry(None, ".gitignore", content=b".venv-tools/\n"))
 
 
 def _plan_wiring(source, entries):
@@ -1400,6 +1431,7 @@ def _collect_plan(source, kind, pip_mode):
         _plan_tools(source, entries)
     _plan_wiring(source, entries)
     _plan_ai_pack(entries)
+    _plan_git_files(entries)
     return entries, notes
 
 
@@ -1677,7 +1709,8 @@ def _merge_editorconfig(existing, incoming):
 
 def _merger_for(dst_rel):
     name = pathlib.Path(dst_rel).name
-    if name == ".gitignore":
+    if name in (".gitignore", ".gitattributes"):
+        # Both are line-oriented rule files: append missing lines only.
         return _merge_gitignore
     if name == REQ_TOOLS_NAME:
         return _merge_requirements
