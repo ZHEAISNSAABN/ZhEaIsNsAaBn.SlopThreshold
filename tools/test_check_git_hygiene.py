@@ -3,7 +3,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
+import check_git_hygiene
 from check_git_hygiene import (
     case_collisions,
     check,
@@ -103,6 +105,20 @@ class TempRepoTests(unittest.TestCase):
         lines, failed = check(d)
         self.assertTrue(failed)
         self.assertIn("ST-GIT-05", "\n".join(lines))
+
+    def test_root_travels_as_cwd_never_argv(self):
+        # Sonar pythonsecurity:S8705: a CLI-supplied repo root in the
+        # git argv is an argument-injection sink. _git must pass the
+        # root as cwd only, with fixed literal subcommand args.
+        d = self._repo()
+        done = subprocess.CompletedProcess([], 0, stdout="")
+        with mock.patch.object(check_git_hygiene.subprocess, "run",
+                               return_value=done) as run:
+            check_git_hygiene._git(d, "ls-files", "-s")
+        argv = run.call_args.args[0]
+        self.assertNotIn(str(d), argv)
+        self.assertNotIn("-C", argv)
+        self.assertEqual(run.call_args.kwargs["cwd"], str(d.resolve()))
 
     def test_not_a_repo_skips(self):
         d = pathlib.Path(tempfile.mkdtemp())

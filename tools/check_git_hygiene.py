@@ -35,8 +35,18 @@ MAX_EXAMPLES = 5
 
 def _git(root, *args, stdin=None):
     git = shutil.which("git") or "git"
-    proc = subprocess.run([git, "-C", str(root), *args],
-                          input=stdin, capture_output=True, text=True)
+    root = pathlib.Path(root).resolve()
+    if not root.is_dir():
+        return 1, ""
+    try:
+        # The repo root travels as cwd, never as a command argument:
+        # a CLI-supplied path in argv is an argument-injection sink
+        # (Sonar pythonsecurity:S8705), and every arg here is a fixed
+        # literal chosen by this module, never caller data.
+        proc = subprocess.run([git, *args], cwd=str(root), input=stdin,
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
     return proc.returncode, proc.stdout
 
 
@@ -76,7 +86,7 @@ def uncovered_generated_dirs(root):
         probe = f"{name}/.zh-probe"
         if not (root / name).is_dir():
             continue
-        code, _ = _git(root, "check-ignore", "-q", probe)
+        code, _ = _git(root, "check-ignore", "-q", "--", probe)
         if code != 0:
             found.append(name)
     return found
