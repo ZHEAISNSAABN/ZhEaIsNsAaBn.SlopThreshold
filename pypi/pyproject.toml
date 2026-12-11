@@ -12,7 +12,7 @@ license = { text = "MIT" }
 authors = [{ name = "Hassan Mohamed Ragai" }]
 keywords = ["code-quality", "style-guide", "lint", "sonarqube", "dotnet", "ai-code-review"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
   "Intended Audience :: Developers",
   "License :: OSI Approved :: MIT License",

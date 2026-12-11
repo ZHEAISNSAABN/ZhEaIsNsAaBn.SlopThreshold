@@ -38,7 +38,7 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
 4. **Adopt it in a repo** so the automatic layers carry the load:
 
    ```bash
-   pip install --pre slopthreshold
+   pip install slopthreshold
    zh adopt app
    zh check
    ```

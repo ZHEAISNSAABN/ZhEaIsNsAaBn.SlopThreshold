@@ -8,7 +8,7 @@ This is the meta-package for the ZhEaIsNsAaBn Python tools. Installing it
 pulls in the current toolset:
 
 - **[SlopThreshold](https://pypi.org/project/slopthreshold/)** — the
-  threshold slop doesn't cross: a 266-rule style guide for .NET and
+  threshold slop doesn't cross: a 296-rule style guide for .NET and
   frontend stacks with build-time enforcement packs, git hooks, CI gates
   and the `zh` command line.
 
