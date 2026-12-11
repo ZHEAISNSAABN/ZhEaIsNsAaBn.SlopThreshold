@@ -2,3 +2,12 @@ docs/_site/
 artifacts/
 __pycache__/
 .ruff_cache/
+# >>> zh adopt gitignore: agent-wiring (SlopThreshold) >>>
+# Added by zh adopt because: Agent hook wiring is generated from the pinned zh templates by zh hooks install (run by scripts/install-tools.sh), so tracking it only creates diff churn; recreate it after cloning instead. Personal Claude Code settings belong in .claude/settings.local.json.
+# Provenance: local section(s) ['ai-hooks-pack templates (packs/ai-hooks-pack)'] + online template(s) none (local extraction only).
+# Applies when: Every adopted repo: the wiring is recreated by zh hooks install from the pinned zh templates, so it stays out of git.
+# Existing .gitignore lines above were not modified, reordered or deleted by adoption.
+.claude/settings.json
+.codex/hooks.json
+.cursor/rules/slopthreshold.mdc
+# <<< zh adopt gitignore: agent-wiring <<<
