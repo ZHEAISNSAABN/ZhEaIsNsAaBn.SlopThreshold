@@ -551,7 +551,7 @@ class HookPayloadTests(ZhTestCase):
         self.assertEqual(zh._hook_cs_findings(["README.md"]), [])
         self.write("App.csproj")
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/dotnet"), \
-             mock.patch.object(zh, "run", side_effect=[(1, "format diff"), (1, "build error")]), \
+             mock.patch.object(zh, "run", side_effect=[(1, "format diff"), (1, ""), (1, "build error")]), \
              mock.patch.dict(os.environ, {"ZH_HOOK_BUILD": "1"}):
             findings = zh._hook_cs_findings(["A.cs"])
             self.assertEqual(len(findings), 2)
@@ -582,6 +582,7 @@ class DispatchTests(ZhTestCase):
             with contextlib.redirect_stdout(buf):
                 self.assertEqual(zh.doctor(args()), 0)
         self.write(".githooks/pre-commit")
+        self.write("scripts/zh.sh", "#!/usr/bin/env bash\nexit 0\n")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(zh.hooks_install(), 0)
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/x"), \
