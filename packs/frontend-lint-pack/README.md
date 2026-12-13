@@ -6,7 +6,7 @@ REQUIRED rules are errors, DEFAULT rules are warnings, and CI runs with
 
 ## Adopt
 
-Copy `eslint.config.mjs`, `tsconfig.json`, `tsconfig.base.json`,
+Copy `.npmrc`, `check-lockfile.mjs`, `eslint.config.mjs`, `tsconfig.json`, `tsconfig.base.json`,
 `tsconfig.app.json`, `tsconfig.spec.json`, `.stylelintrc.json`,
 `.prettierrc.json` to the workspace root and merge the `devDependencies`
 and scripts from `package.json`. Set the selector prefix in
@@ -29,6 +29,7 @@ Enable `@angular-eslint/template/i18n` once the app's i18n is wired
 | ST-FE-API-07 never swallow stream errors | rxjs-x/no-ignored-error |
 | ST-FE-SEC-03 no eval | no-eval, no-new-func, no-implied-eval |
 | ST-FE-SEC-05 npm audit gate | `npm run audit` in CI |
+| Install-script + lockfile hardening | `.npmrc` ignore-scripts, `npm ci --ignore-scripts`, `check-lockfile.mjs` registry/integrity lint |
 | ST-FE-FMT-01 Prettier 120/single | .prettierrc.json |
 | ST-FE-FMT-02 ESLint correctness | no-floating-promises, eqeqeq, no-console, import-x/order |
 | ST-FE-NG-03 OnPush | prefer-on-push (explicit pre-v22; v22 defaults) |
