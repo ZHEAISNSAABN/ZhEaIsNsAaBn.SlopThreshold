@@ -77,6 +77,7 @@ CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
 PYPROJECT_TOML = "pyproject.toml"
 JSON_SUFFIX = ".json"
+YAML_SUFFIX = ".yaml"
 PROPS_SUFFIX = ".props"
 ZH_JSON_NAME = "zh.json"
 CLAUDE_SETTINGS_REL = ".claude/settings.json"
@@ -604,7 +605,7 @@ def _not_checked_detail(tool, workflow_needle, what):
     return f"{tool} not installed and no workflow step found - {what} not checked"
 
 
-_CI_RELEVANT_SUFFIXES = (".yml", ".yaml")
+_CI_RELEVANT_SUFFIXES = (".yml", YAML_SUFFIX)
 
 
 def _ci_relevant(name):
@@ -775,6 +776,20 @@ def check_chars(args):
     targets = staged_files() if args.staged else ["."]
     if args.staged and not targets:
         return result("chars", "skip", "nothing staged")
+    cmd, tmp, index_dir = _chars_cmd(args, script, targets)
+    try:
+        code, out = run(cmd)
+    finally:
+        if tmp:
+            pathlib.Path(tmp).unlink(missing_ok=True)
+        if index_dir:
+            shutil.rmtree(index_dir, ignore_errors=True)
+    return _chars_verdict(args, code, out)
+
+
+def _chars_cmd(args, script, targets):
+    """(cmd, temp_json, index_dir) for the chars checker, diff-scoped
+    to changed lines when hook scoping is active."""
     cmd = [sys.executable, str(script), *targets,
            *_chars_allow_args(), *_chars_language_args()]
     tmp = None
@@ -793,13 +808,10 @@ def check_chars(args):
         if changed:
             tmp = _write_temp_json({p: sorted(ls) for p, ls in changed.items()})
             cmd += ["--changed-lines-file", tmp]
-    try:
-        code, out = run(cmd)
-    finally:
-        if tmp:
-            pathlib.Path(tmp).unlink(missing_ok=True)
-        if index_dir:
-            shutil.rmtree(index_dir, ignore_errors=True)
+    return cmd, tmp, index_dir
+
+
+def _chars_verdict(args, code, out):
     detail = _chars_detail(out)
     if code != 0 and not _diff_scope_active(args):
         count = _chars_error_count(out)
@@ -882,7 +894,7 @@ def _dotnet_format_cmd(args):
 def _write_temp_json(payload):
     import tempfile
     with tempfile.NamedTemporaryFile(
-            "w", suffix=".json", delete=False, encoding="utf-8") as handle:
+            "w", suffix=JSON_SUFFIX, delete=False, encoding="utf-8") as handle:
         json.dump(payload, handle)
         return handle.name
 
@@ -1359,20 +1371,24 @@ def emit(results, as_json):
             payload["hint"] = "no project guide found - run zh adopt first"
         print(json.dumps(payload, indent=1))
     else:
-        if first_run:
-            print("First run: no project guide found - run zh adopt "
-                  "app|library|frontend, then zh doctor.")
-        for r in results:
-            mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}[r["status"]]
-            print(f"{mark:4} {r['check']:8} {r['detail']}")
-        failed = [r["check"] for r in results if r["status"] == "fail"]
-        print("FAILED: " + ", ".join(failed) if failed else "All checks passed.")
-        # Hook runners (Claude Code Stop) surface stderr, not stdout:
-        # a silent non-zero exit is undiagnosable.
-        for r in results:
-            if r["status"] == "fail":
-                print(f"FAIL {r['check']}: {r['detail']}", file=sys.stderr)
+        _emit_text(results, first_run)
     return 1 if any(r["status"] == "fail" for r in results) else 0
+
+
+def _emit_text(results, first_run):
+    if first_run:
+        print("First run: no project guide found - run zh adopt "
+              "app|library|frontend, then zh doctor.")
+    for r in results:
+        mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}[r["status"]]
+        print(f"{mark:4} {r['check']:8} {r['detail']}")
+    failed = [r["check"] for r in results if r["status"] == "fail"]
+    print("FAILED: " + ", ".join(failed) if failed else "All checks passed.")
+    # Hook runners (Claude Code Stop) surface stderr, not stdout:
+    # a silent non-zero exit is undiagnosable.
+    for r in results:
+        if r["status"] == "fail":
+            print(f"FAIL {r['check']}: {r['detail']}", file=sys.stderr)
 
 
 def pack_source():
@@ -3313,8 +3329,8 @@ def adopt(args):
 
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 _LANGUAGE_SCAN_SUFFIXES = {
-    ".cs", ".ts", ".tsx", ".js", ".jsx", ".py", ".md", ".json",
-    ".html", ".cshtml", ".razor", ".resx", ".xml", ".yml", ".yaml",
+    ".cs", ".ts", ".tsx", ".js", ".jsx", ".py", ".md", JSON_SUFFIX,
+    ".html", ".cshtml", ".razor", ".resx", ".xml", ".yml", YAML_SUFFIX,
 }
 _LANGUAGE_SCAN_MAX_FILES = 2000
 
@@ -3332,14 +3348,17 @@ def _detect_arabic(target):
             seen += 1
             if seen > _LANGUAGE_SCAN_MAX_FILES:
                 return False
-            try:
-                text = (pathlib.Path(dirpath) / name).read_text(
-                    encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            if _ARABIC_RE.search(text):
+            if _file_has_arabic(pathlib.Path(dirpath) / name):
                 return True
     return False
+
+
+def _file_has_arabic(path):
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return bool(_ARABIC_RE.search(text))
 
 
 def _adopt_language_step(target):
@@ -3401,7 +3420,7 @@ RULE_CONTEXT = {
     ".ts": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only; OnPush + signals per guide frontend section",
     ".tsx": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only",
     ".yml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
-    ".yaml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
+    YAML_SUFFIX: "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
     PROPS_SUFFIX: "ST-DEP-02/03 package health gate; ST-DEP-04 pin evidence comments",
     JSON_SUFFIX: "ST-DEP-02/03 package health gate for dependency files; ST-FMT-13 ASCII only",
     ".md": "ST-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
@@ -4093,7 +4112,7 @@ def _hook_args_from_argv(argv):
 REVIEW_PACK_DEFAULT = ".slopthreshold/review-pack.md"
 REVIEW_PACK_MAX_BYTES = 60000
 _CODE_SUFFIXES = {".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
-                  ".java", ".sql", ".yml", ".yaml", JSON_SUFFIX,
+                  ".java", ".sql", ".yml", YAML_SUFFIX, JSON_SUFFIX,
                   CSPROJ_SUFFIX, PROPS_SUFFIX, ".targets", ".sh"}
 _LOCKFILE_NAMES = {"package-lock.json", "packages.lock.json", "uv.lock",
                    "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock"}
