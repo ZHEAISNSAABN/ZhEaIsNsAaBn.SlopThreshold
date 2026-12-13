@@ -89,6 +89,7 @@ VENV_TOOLS_DIR = ".venv-tools"
 VENV_DIR = ".venv"
 GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
+PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
 PYPROJECT_TOML = "pyproject.toml"
@@ -4881,7 +4882,7 @@ def _pinned_zh_version(root=None):
     pin = ""
     for line in req.read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if line.startswith("slopthreshold=="):
+        if line.startswith(PIN_PREFIX):
             pin = line.split("==", 1)[1].strip()
     return pin
 
@@ -4989,6 +4990,14 @@ def _write_wrapper(env=None, windows=None, force=False):
     return target, ""
 
 
+def _probe_zh_version(exe):
+    code, out = run([str(exe), "--version"])
+    if code != 0 or not out:
+        return ""
+    match = re.search(r"zh\s+(\S+)", out)
+    return match.group(1) if match else ""
+
+
 def _ensure_global_zh(home=None, upgrade=False):
     """Create/refresh the ~/.zh fallback venv. Returns (ok, detail).
 
@@ -5009,11 +5018,7 @@ def _ensure_global_zh(home=None, upgrade=False):
     code, out = run(cmd)
     if code != 0:
         return False, f"pip install failed: {out.splitlines()[-1] if out else code}"
-    code, out = run([str(exe), "--version"])
-    version = ""
-    if code == 0 and out:
-        match = re.search(r"zh\s+(\S+)", out)
-        version = match.group(1) if match else ""
+    version = _probe_zh_version(exe)
     if version:
         home.mkdir(parents=True, exist_ok=True)
         (home / "version").write_text(version + "\n", encoding="utf-8")
@@ -5449,7 +5454,7 @@ def cmd_self_uninstall(args):
     return 0
 
 
-_VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.!+_-]*$")
+_VERSION_RE = re.compile(r"^\d[\dA-Za-z.!+_-]*$")
 
 
 def _fetch_pypi_hashes(version):
@@ -5487,6 +5492,31 @@ def _pin_is_hashed(text):
     return "--hash" in text or "--require-hashes" in text
 
 
+def _pin_lines(version, hashes):
+    if not hashes:
+        return [f"{PIN_PREFIX}{version}"]
+    out = [f"{PIN_PREFIX}{version} \\"]
+    for position, digest in enumerate(hashes):
+        suffix = " \\" if position < len(hashes) - 1 else ""
+        out.append(f"    --hash=sha256:{digest}{suffix}")
+    return out
+
+
+def _skip_continuations(lines, index):
+    while index < len(lines) and (
+            lines[index].strip().startswith("--hash")
+            or lines[index - 1].rstrip().endswith("\\")
+            and lines[index].startswith((" ", "\t"))):
+        index += 1
+    return index
+
+
+def _is_pin_line(stripped):
+    return (stripped.startswith(PIN_PREFIX)
+            or stripped == "slopthreshold"
+            or stripped.startswith("slopthreshold "))
+
+
 def _rewrite_pin(text, version, hashes):
     """Replace the slopthreshold requirement (and its continuation
     hash lines) with the new pin; every other line is preserved.
@@ -5498,24 +5528,10 @@ def _rewrite_pin(text, version, hashes):
     while index < len(lines):
         line = lines[index]
         stripped = line.strip()
-        if not replaced and (stripped.startswith("slopthreshold==")
-                             or stripped == "slopthreshold"
-                             or stripped.startswith("slopthreshold ")):
-            if hashes:
-                out.append(f"slopthreshold=={version} \\")
-                for position, digest in enumerate(hashes):
-                    suffix = " \\" if position < len(hashes) - 1 else ""
-                    out.append(f"    --hash=sha256:{digest}{suffix}")
-            else:
-                out.append(f"slopthreshold=={version}")
+        if not replaced and _is_pin_line(stripped):
+            out.extend(_pin_lines(version, hashes))
             replaced = True
-            index += 1
-            # Skip the old requirement's continuation lines.
-            while index < len(lines) and (
-                    lines[index].strip().startswith("--hash")
-                    or lines[index - 1].rstrip().endswith("\\")
-                    and lines[index].startswith((" ", "\t"))):
-                index += 1
+            index = _skip_continuations(lines, index + 1)
             continue
         out.append(line)
         index += 1
@@ -5540,6 +5556,32 @@ def _reinstall_local(root):
                 "-r", str(root / REQ_TOOLS_NAME)], cwd=root)
 
 
+def _update_local_target(args):
+    target = getattr(args, "to_version", None) or _global_zh_version()
+    if not target:
+        print("zh update --local: no global zh version known - run "
+              "zh self-install / zh update first, or pass --to X.Y.Z",
+              file=sys.stderr)
+        return None
+    if not _VERSION_RE.match(target):
+        print(f"zh update --local: not a version: {target}",
+              file=sys.stderr)
+        return None
+    return target
+
+
+def _print_pin_visibility(root):
+    prefs, _error = _read_adopt_prefs(root)
+    smell = (prefs or {}).get("smell")
+    tracked = REQ_TOOLS_NAME in _tracked_paths(root)
+    if smell == "non-smelly" or not tracked:
+        print(f"{REQ_TOOLS_NAME} is local-only here; the update "
+              "stays invisible in git")
+    else:
+        print(f"{REQ_TOOLS_NAME} changed - commit the pin diff "
+              "with your next change")
+
+
 def cmd_update_local(args):
     """Explicit local pin update: never automatic, never from the
     wrapper/adopt/doctor. Target is --to, else the global version."""
@@ -5551,15 +5593,8 @@ def cmd_update_local(args):
         print(f"zh update --local: no {REQ_TOOLS_NAME} at {root} "
               "(vendored tools update by re-adopting)", file=sys.stderr)
         return 2
-    target = getattr(args, "to_version", None) or _global_zh_version()
-    if not target:
-        print("zh update --local: no global zh version known - run "
-              "zh self-install / zh update first, or pass --to X.Y.Z",
-              file=sys.stderr)
-        return 2
-    if not _VERSION_RE.match(target):
-        print(f"zh update --local: not a version: {target}",
-              file=sys.stderr)
+    target = _update_local_target(args)
+    if target is None:
         return 2
     old = _pinned_zh_version(root)
     if old == target:
@@ -5592,15 +5627,7 @@ def cmd_update_local(args):
         return 2
     print(f"local pin updated: slopthreshold "
           f"{old or 'unpinned'} -> {target}; .venv-tools reinstalled")
-    prefs, _error = _read_adopt_prefs(root)
-    smell = (prefs or {}).get("smell")
-    tracked = REQ_TOOLS_NAME in _tracked_paths(root)
-    if smell == "non-smelly" or not tracked:
-        print(f"{REQ_TOOLS_NAME} is local-only here; the update "
-              "stays invisible in git")
-    else:
-        print(f"{REQ_TOOLS_NAME} changed - commit the pin diff "
-              "with your next change")
+    _print_pin_visibility(root)
     return 0
 
 
@@ -5642,7 +5669,7 @@ def _answered_by():
     return f"this install: {here}"
 
 
-def cmd_version(args):
+def cmd_version(_args):
     print(f"zh {_zh_version() or 'unknown'} ({_answered_by()})")
     return 0
 
@@ -5699,7 +5726,7 @@ def _doctor_pin_row():
     pin = ""
     for line in req.read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if line.startswith("slopthreshold=="):
+        if line.startswith(PIN_PREFIX):
             pin = line.split("==", 1)[1].strip()
     installed = _zh_version() or "unknown"
     if pin and pin == installed:
