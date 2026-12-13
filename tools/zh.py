@@ -61,6 +61,10 @@ HEALTH_GATE_CHECKER_SCRIPT = "health-gate-checker/check_package_health.py"
 DIRECTORY_PACKAGES_PROPS = "Directory.Packages.props"
 NUGET_CONFIG_NAME = "nuget.config"
 DIRECTORY_BUILD_PROPS = "Directory.Build.props"
+DIRECTORY_BUILD_TARGETS = "Directory.Build.targets"
+GLOBAL_JSON_NAME = "global.json"
+GITATTRIBUTES_NAME = ".gitattributes"
+TOOLS_ZH_PY_REL = "tools/zh.py"
 PACKAGE_JSON = "package.json"
 CHECK_CHARACTERS_PY = "check_characters.py"
 HUMAN_CHARACTERS_SCRIPT = "human-characters/check_characters.py"
@@ -194,22 +198,27 @@ def _zh_config_shape_error(config):
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
-    adopt_prefs = config.get("adopt")
-    if adopt_prefs is not None:
-        if not isinstance(adopt_prefs, dict):
-            return "zh.json adopt must be an object"
-        if adopt_prefs.get("template") not in (
-                None, "stealth", "minimal", "full", "legacy"):
-            return "zh.json adopt.template is not a known template"
-        if adopt_prefs.get("smell") not in (
-                None, "smelly", "semi-smelly", "non-smelly"):
-            return "zh.json adopt.smell must be smelly, semi-smelly or non-smelly"
-        features = adopt_prefs.get("features")
-        if features is not None and not (
-                isinstance(features, dict) and all(
-                    isinstance(k, str) and isinstance(v, bool)
-                    for k, v in features.items())):
-            return "zh.json adopt.features must map feature groups to true/false"
+    return _adopt_prefs_shape_error(config.get("adopt"))
+
+
+def _adopt_prefs_shape_error(adopt_prefs):
+    """Shape error for the zh.json adopt preferences block, or ""."""
+    if adopt_prefs is None:
+        return ""
+    if not isinstance(adopt_prefs, dict):
+        return "zh.json adopt must be an object"
+    if adopt_prefs.get("template") not in (
+            None, "stealth", "minimal", "full", "legacy"):
+        return "zh.json adopt.template is not a known template"
+    if adopt_prefs.get("smell") not in (
+            None, "smelly", "semi-smelly", "non-smelly"):
+        return "zh.json adopt.smell must be smelly, semi-smelly or non-smelly"
+    features = adopt_prefs.get("features")
+    if features is not None and not (
+            isinstance(features, dict) and all(
+                isinstance(k, str) and isinstance(v, bool)
+                for k, v in features.items())):
+        return "zh.json adopt.features must map feature groups to true/false"
     return ""
 
 
@@ -1509,7 +1518,7 @@ def _plan_tools(source, entries):
                 entries.append(_adopt_entry(src, f"tools/{name}",
                                             group=group))
                 break
-    entries.append(_adopt_entry(HERE / "zh.py", "tools/zh.py",
+    entries.append(_adopt_entry(HERE / "zh.py", TOOLS_ZH_PY_REL,
                                 group="hooks-wiring"))
     catalog = HERE / GITIGNORE_CATALOG_NAME
     if catalog.is_file():
@@ -1695,7 +1704,7 @@ def _plan_git_files(entries, target=None, notes=None):
     """ST-FMT-16/ST-GIT-04/05: line-ending attributes + catalog-driven
     ignore sections, merged append-only into existing files. Adopter
     lines are never edited, reordered or deleted."""
-    entries.append(_adopt_entry(None, ".gitattributes",
+    entries.append(_adopt_entry(None, GITATTRIBUTES_NAME,
                                 content=GITATTRIBUTES_BASELINE.encode(),
                                 group="gitignore"))
     catalog = _load_gitignore_catalog()
@@ -1844,7 +1853,7 @@ def _dependabot_ecosystems(target):
     if target is not None:
         names = {p.name for p in target.iterdir()} if target.is_dir() else set()
         if any(n.endswith((CSPROJ_SUFFIX, SLN_SUFFIX))
-               for n in names) or "Directory.Packages.props" in names:
+               for n in names) or DIRECTORY_PACKAGES_PROPS in names:
             ecosystems.append("nuget")
         if PACKAGE_JSON in names:
             ecosystems.append("npm")
@@ -1952,14 +1961,14 @@ FEATURE_GROUPS = (
     _feature_group(
         "gitignore",
         "Catalog-driven ignore sections + line-ending attributes",
-        (GITIGNORE_NAME, ".gitattributes"),
+        (GITIGNORE_NAME, GITATTRIBUTES_NAME),
         semi="local", non_smelly="local", templates=(True, True, True)),
     _feature_group(
         "editorconfig",
         "EditorConfig pack: analyzer severities, size caps, build props",
-        (EDITORCONFIG_NAME, "Directory.Build.props",
-         "Directory.Build.targets", "Directory.Packages.props",
-         "global.json", NUGET_CONFIG_NAME, "ruff.toml",
+        (EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS,
+         DIRECTORY_BUILD_TARGETS, DIRECTORY_PACKAGES_PROPS,
+         GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, "ruff.toml",
          "sonar-drift-allowlist.json", PACKAGE_JSON, "tsconfig*.json",
          "eslint.config.*", ".prettierrc*", "stylelint.config.*"),
         semi="committed", non_smelly="local",
@@ -1968,7 +1977,7 @@ FEATURE_GROUPS = (
         "hooks-wiring",
         "Git hooks, zh scripts and vendored checker tools",
         (".githooks/*", "scripts/zh.sh", "scripts/install-tools.sh",
-         "tools/zh.py", "tools/*.py", f"tools/{GITIGNORE_CATALOG_NAME}",
+         TOOLS_ZH_PY_REL, "tools/*.py", f"tools/{GITIGNORE_CATALOG_NAME}",
          "tools/ai-hooks-pack/*"),
         semi="local", non_smelly="local", templates=(True, True, True)),
     _feature_group(
@@ -2195,7 +2204,7 @@ def _localize_git_entries(entries, selection):
         lines = _entry_bytes(entry).decode("utf-8", "replace").splitlines()
         patterns = [ln.strip() for ln in lines
                     if ln.strip() and not ln.strip().startswith("#")]
-        if entry["dst"] == ".gitattributes":
+        if entry["dst"] == GITATTRIBUTES_NAME:
             attributes += patterns
         else:
             exclude += patterns
@@ -2338,9 +2347,9 @@ def _checkbox_key(state, key):
     elif key == "s":
         state["smell"] = _cycle(ADOPT_SMELLS, state["smell"])
     elif key == "a":
-        state["decisions"] = {gid: True for gid in FEATURE_GROUP_IDS}
+        state["decisions"] = dict.fromkeys(FEATURE_GROUP_IDS, True)
     elif key == "n":
-        state["decisions"] = {gid: False for gid in FEATURE_GROUP_IDS}
+        state["decisions"] = dict.fromkeys(FEATURE_GROUP_IDS, False)
     elif key == "enter":
         return "confirm"
     elif key in ("q", "esc"):
@@ -2761,7 +2770,7 @@ def _doctor_wiring_row():
                       "agent hooks + AGENTS.md block current; "
                       + script_detail + legacy_note)
     adopted = any((root / marker).exists() for marker in
-                  (".githooks", ZH_JSON_NAME, REQ_TOOLS_NAME, "tools/zh.py"))
+                  (".githooks", ZH_JSON_NAME, REQ_TOOLS_NAME, TOOLS_ZH_PY_REL))
     detail = "; ".join(f"{name} {state}" for name, (state, _d)
                        in states.items() if state != "current")
     if not adopted and all(state == "missing" for state, _d in states.values()):
@@ -2770,25 +2779,21 @@ def _doctor_wiring_row():
                   f"{detail} - run zh hooks install" + legacy_note)
 
 
-def _collect_plan(source, kind, pip_mode, target=None, selection=None):
-    entries, notes = [], []
-    enabled = _enabled_groups(selection) if selection else None
+def _group_on(enabled, selection, gid, notes):
+    """True when feature group gid is enabled and placeable."""
+    if enabled is not None and gid not in enabled:
+        return False
+    if selection and _placement(gid, selection["smell"]) == "skipped":
+        notes.append(f"{gid}: enabled but placement is skipped in "
+                     f"{selection['smell']} adoption (only works "
+                     "committed); not written")
+        return False
+    return True
 
-    def on(gid):
-        if enabled is not None and gid not in enabled:
-            return False
-        if selection and _placement(gid, selection["smell"]) == "skipped":
-            notes.append(f"{gid}: enabled but placement is skipped in "
-                         f"{selection['smell']} adoption (only works "
-                         "committed); not written")
-            return False
-        return True
 
-    if on("editorconfig"):
-        _plan_editorconfig(source, kind, entries)
-        _plan_frontend(source, kind, entries, notes)
-    if on("style-guide"):
-        _plan_starter(source, kind, entries)
+def _collect_install_entries(source, kind, pip_mode, enabled, entries,
+                             notes, on):
+    """Pip pin or vendored tools entries, per install mode."""
     if pip_mode:
         if on("lockfiles"):
             _plan_pip(entries)
@@ -2796,12 +2801,29 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None):
             notes.append("lockfiles: off, so no requirements-tools.txt "
                          "pin is written; scripts/install-tools.sh "
                          "needs the pin or a vendored tools/ copy")
-    else:
-        _plan_tools(source, entries)
-        if enabled is not None:
-            entries = [e for e in entries
-                       if e.get("group") in enabled
-                       or e.get("group") is None]
+        return entries
+    _plan_tools(source, entries)
+    if enabled is not None:
+        entries = [e for e in entries
+                   if e.get("group") in enabled
+                   or e.get("group") is None]
+    return entries
+
+
+def _collect_plan(source, kind, pip_mode, target=None, selection=None):
+    entries, notes = [], []
+    enabled = _enabled_groups(selection) if selection else None
+
+    def on(gid):
+        return _group_on(enabled, selection, gid, notes)
+
+    if on("editorconfig"):
+        _plan_editorconfig(source, kind, entries)
+        _plan_frontend(source, kind, entries, notes)
+    if on("style-guide"):
+        _plan_starter(source, kind, entries)
+    entries = _collect_install_entries(
+        source, kind, pip_mode, enabled, entries, notes, on)
     if on("hooks-wiring"):
         _plan_wiring(source, entries)
     if on("skill-install"):
@@ -3330,7 +3352,7 @@ def _merge_editorconfig(existing, incoming):
 
 def _merger_for(dst_rel):
     name = pathlib.Path(dst_rel).name
-    if name in (GITIGNORE_NAME, ".gitattributes"):
+    if name in (GITIGNORE_NAME, GITATTRIBUTES_NAME):
         # Both are line-oriented rule files: append missing lines only.
         return _merge_gitignore
     if dst_rel in (CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL):
@@ -3349,11 +3371,11 @@ def _merger_for(dst_rel):
         return _merge_packages_props
     if name.lower() == NUGET_CONFIG_NAME:
         return _merge_nuget_config
-    if name in (DIRECTORY_BUILD_PROPS, "Directory.Build.targets"):
+    if name in (DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS):
         return _merge_build_props
     if name == EDITORCONFIG_NAME:
         return _merge_editorconfig
-    if name == "global.json":
+    if name == GLOBAL_JSON_NAME:
         return None  # SDK pin is a decision, not a merge: stage it
     if name.endswith(JSON_SUFFIX):
         return _merge_json
@@ -3397,7 +3419,7 @@ def _backup(target, dst_rel):
 
 
 _BRIEF_GUIDANCE = {
-    "global.json": "The SDK pin must match an installed SDK (`dotnet --version`). "
+    GLOBAL_JSON_NAME: "The SDK pin must match an installed SDK (`dotnet --version`). "
                    "Never downgrade the repo's SDK to the pack's pin without checking.",
     "nuget.config": "Never drop existing package sources (private feeds). "
                     "Merge sources; keep the repo's clears/mappings unless wrong.",
@@ -3811,8 +3833,8 @@ def _referenced_packages(target):
 def _pack_referenced_packages(entries):
     pack_refs = set()
     for entry in entries:
-        if pathlib.Path(entry["dst"]).name in ("Directory.Build.props",
-                                               "Directory.Build.targets"):
+        if pathlib.Path(entry["dst"]).name in (DIRECTORY_BUILD_PROPS,
+                                               DIRECTORY_BUILD_TARGETS):
             text = _entry_bytes(entry).decode("utf-8", "replace")
             pack_refs |= {m.group(1).lower()
                           for m in _PACKAGE_REFERENCE_RE.finditer(text)}
@@ -3858,6 +3880,44 @@ def _report_tracked_ignores(target):
     return [f"tracked-despite-ignore: {c}" for c in tracked]
 
 
+def _prepare_adopt_plan(source, kind, pip_mode, target, selection, args,
+                        force):
+    """Collect + localize + classify the adopt plan (writes nothing)."""
+    entries, notes = _collect_plan(source, kind, pip_mode, target=target,
+                                   selection=selection)
+    entries, git_exclude, git_attributes, git_notes = \
+        _localize_git_entries(entries, selection)
+    notes += git_notes
+    _set_adopt_context(target, entries, args)
+    dirty = set() if force else _dirty_paths()
+    plan = []
+    for entry in entries:
+        action, merged, entry_notes = _classify(entry, target, dirty)
+        plan.append((entry, action, merged, entry_notes))
+    return entries, notes, git_exclude, git_attributes, plan
+
+
+def _adopt_optional_steps(target, args, selection):
+    """Baseline + skill-install steps, when their groups are enabled."""
+    if "baseline" in _enabled_groups(selection):
+        _adopt_baseline_step(target, getattr(args, "force", False))
+    if "skill-install" in _enabled_groups(selection):
+        print("Review skill: npx skills add "
+              "ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold "
+              "-s slopthreshold-review (project scope leaves "
+              ".agents/skills/ + skills-lock.json; keep them local "
+              "unless the team adopted SlopThreshold)")
+
+
+def _adopt_next_step(pip_mode):
+    if pip_mode:
+        print("Next: bash scripts/install-tools.sh && git config "
+              "core.hooksPath .githooks && scripts/zh.sh doctor")
+    else:
+        print("Next: git config core.hooksPath .githooks && "
+              "python3 tools/zh.py doctor")
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -3872,17 +3932,9 @@ def adopt(args):
         print("zh adopt: cancelled; nothing written.")
         return 2
     prefs, _prefs_error = _read_adopt_prefs(target)
-    entries, notes = _collect_plan(source, kind, pip_mode, target=target,
-                                   selection=selection)
-    entries, git_exclude, git_attributes, git_notes = \
-        _localize_git_entries(entries, selection)
-    notes += git_notes
-    _set_adopt_context(target, entries, args)
-    dirty = set() if force else _dirty_paths()
-    plan = []
-    for entry in entries:
-        action, merged, entry_notes = _classify(entry, target, dirty)
-        plan.append((entry, action, merged, entry_notes))
+    entries, notes, git_exclude, git_attributes, plan = \
+        _prepare_adopt_plan(source, kind, pip_mode, target, selection,
+                            args, force)
     _print_feature_plan(selection, prefs)
     _print_plan(plan, notes)
     if getattr(args, "plan", False):
@@ -3910,22 +3962,12 @@ def adopt(args):
     merge_notes += _report_tracked_ignores(target)
     cpm_lines = _adopt_cpm_step(target, args)
     _adopt_language_step(target)
-    if "baseline" in _enabled_groups(selection):
-        _adopt_baseline_step(target, force)
-    if "skill-install" in _enabled_groups(selection):
-        print("Review skill: npx skills add "
-              "ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold "
-              "-s slopthreshold-review (project scope leaves "
-              ".agents/skills/ + skills-lock.json; keep them local "
-              "unless the team adopted SlopThreshold)")
+    _adopt_optional_steps(target, args, selection)
     if conflicts or merge_notes or cpm_lines:
         _write_merge_brief(target, conflicts, merge_notes, cpm_lines)
     if conflicts:
         print(f"{len(conflicts)} file(s) staged for merge: see {ADOPT_BRIEF}")
-    if pip_mode:
-        print("Next: bash scripts/install-tools.sh && git config core.hooksPath .githooks && scripts/zh.sh doctor")
-    else:
-        print("Next: git config core.hooksPath .githooks && python3 tools/zh.py doctor")
+    _adopt_next_step(pip_mode)
     print(RESTART_WARNING)
     return 0
 
