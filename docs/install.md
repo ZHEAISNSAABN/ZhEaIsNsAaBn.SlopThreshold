@@ -52,10 +52,28 @@ front.
 The review skill judges code. The `zh` CLI enforces the rules
 automatically. Install it with pip:
 
+Bootstrap once, then plain `zh` works anywhere:
+
 ```bash
-pip install slopthreshold
+pipx run slopthreshold self-install
+# or: py -m pip install --user slopthreshold && zh self-install
 zh doctor
 ```
+
+`zh self-install` puts a small delegating wrapper on PATH (Windows:
+`%LOCALAPPDATA%\Microsoft\WindowsApps\zh.cmd`, no admin needed;
+Unix: `~/.local/bin/zh`) plus a per-user global fallback in `~/.zh`.
+Inside a repo that pins zh in `.venv-tools`, the wrapper runs the
+repo's pinned version — no more `\.venv-tools\Scripts\zh.exe`.
+Outside a pinned repo it runs the global fallback and says so, with
+its version, so drift is never silent. `zh --version` shows which
+zh answered. `zh update` refreshes only the global fallback; a
+repo's local version moves only when its `requirements-tools.txt`
+pin moves (then rerun `scripts/install-tools.sh`). The wrapper
+never mutates a repo venv. `zh self-uninstall` removes the wrapper
+(`--purge` also removes `~/.zh`). `zh adopt` also installs the
+wrapper if missing — it is per-user, never a repo artifact, so
+non-smelly adoption stays invisible in git.
 
 Then see [Adopt SlopThreshold in a repo](adopt.md). Adopting into an
 employer or client repo? Use the non-smelly form so nothing visible
