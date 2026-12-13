@@ -88,8 +88,8 @@ class ResolutionTests(unittest.TestCase):
 
     def test_find_repo_zh_none_outside_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(
-                zh._find_repo_zh(pathlib.Path(tmp), windows=False), None)
+            self.assertIsNone(
+                zh._find_repo_zh(pathlib.Path(tmp), windows=False))
 
     def test_pinned_version_parse(self):
         with tempfile.TemporaryDirectory() as tmp:
