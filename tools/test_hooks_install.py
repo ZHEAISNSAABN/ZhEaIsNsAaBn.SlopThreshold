@@ -29,10 +29,18 @@ def _load(name):
 zh = _load("zh")
 
 
+
+def _with_hook_script(root):
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "zh.sh").write_text("#!/usr/bin/env bash\nexit 0\n",
+                                   encoding="utf-8")
+    return root
+
 class HooksInstallTests(unittest.TestCase):
     def test_install_creates_wiring_and_agents_block(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
+            root = _with_hook_script(pathlib.Path(tmp))
             self.assertEqual(zh.hooks_install(root), 0)
             settings = json.loads(
                 (root / ".claude" / "settings.json").read_text(encoding="utf-8"))
@@ -48,7 +56,7 @@ class HooksInstallTests(unittest.TestCase):
 
     def test_install_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
+            root = _with_hook_script(pathlib.Path(tmp))
             zh.hooks_install(root)
             before = {p: p.read_bytes() for p in
                       [root / ".claude" / "settings.json",
@@ -60,7 +68,7 @@ class HooksInstallTests(unittest.TestCase):
 
     def test_install_preserves_adopter_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
+            root = _with_hook_script(pathlib.Path(tmp))
             claude = root / ".claude"
             claude.mkdir()
             (claude / "settings.json").write_text(json.dumps(
@@ -79,7 +87,7 @@ class HooksInstallTests(unittest.TestCase):
 
     def test_install_refreshes_stale_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
+            root = _with_hook_script(pathlib.Path(tmp))
             zh.hooks_install(root)
             path = root / ".claude" / "settings.json"
             data = json.loads(path.read_text(encoding="utf-8"))

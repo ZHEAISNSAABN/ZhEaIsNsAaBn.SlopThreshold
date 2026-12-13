@@ -4,9 +4,11 @@ name: Cut release
 # any other ref, requires the version to match the VERSION file, requires
 # the latest CI and pack-self-test runs on the Prod head to be green, then
 # creates the tag and GitHub release with notes generated from the merged
-# PRs since the previous tag. Publishing the release fires publish-pypi.yml,
-# which ships the stable packages to PyPI. The human gate stays: nothing
-# releases until someone runs this workflow.
+# PRs since the previous tag, then dispatches publish-pypi.yml from the new
+# tag to ship the stable packages to PyPI. The dispatch is explicit because
+# a release created with GITHUB_TOKEN does not fire the release-published
+# trigger (GitHub recursion prevention; workflow_dispatch is exempt).
+# The human gate stays: nothing releases until someone runs this workflow.
 
 on:
   workflow_dispatch:
@@ -35,7 +37,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      actions: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,4 +112,13 @@ jobs:
             args+=(--prerelease)
           fi
           gh release create "v$VERSION" "${args[@]}"
-          echo "Released v$VERSION - publish-pypi.yml fires on the published release."
+          echo "Released v$VERSION."
+
+      - name: Dispatch PyPI publish from the release tag
+        if: inputs.prerelease != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run publish-pypi.yml --ref "v$VERSION"
+          echo "Dispatched publish-pypi.yml from v$VERSION."

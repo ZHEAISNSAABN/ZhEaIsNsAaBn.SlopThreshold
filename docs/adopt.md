@@ -49,6 +49,20 @@ writing anything:
   `zh check`, then delete the staging folder; `zh doctor` warns
   until you do.
 
+Adopt also records a violation baseline in
+`.slopthreshold/baseline.json`: pre-existing chars/format debt is
+grandfathered and whole-repo checks fail only when the count grows
+(`zh adopt --force` re-baselines; `zh doctor` shows the baseline).
+Hook and staged checks judge the change itself — findings on
+unchanged lines and repo-level checks untouched by the staged files
+do not block. If the repo already contains Arabic text, adopt
+declares `"languages": ["ar"]` in `zh.json` so ST-FMT-15 stops
+warning on Arabic strings; an existing declaration is never touched.
+
+Restart your agent session after adopting: Claude Code and Codex load
+hooks only at session start, so wiring written mid-session has no
+effect until you do.
+
 The frontend pack installs only when a Node/Angular app is detected
 (or with `zh adopt frontend`). `--force` restores overwrite behavior
 for fresh repos; backups are still written.

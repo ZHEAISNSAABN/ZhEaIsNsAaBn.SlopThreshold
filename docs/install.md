@@ -62,3 +62,24 @@ Then see [Adopt SlopThreshold in a repo](adopt.md).
 ## Next
 
 [Run your first review](first-review.md).
+
+## Scope and scanner warnings
+
+Know which scope you are picking. With `-g` the skill installs into
+your user profile and applies everywhere; without it, the install is
+project-scoped (`.agents/skills/`, an agent symlink, and
+`skills-lock.json` in that repo). Project scope inside an employer or
+client repo duplicates a global install and leaves untracked files
+next to their code — keep those paths out of commits (for example via
+`.git/info/exclude`) unless the team adopted SlopThreshold itself.
+
+Edition choice matters the same way: Core is the neutral reviewer;
+the ZhEaIsNsAaBn Libraries edition adds the house library map and is
+meant for ZhEaIsNsAaBn repos, not employer codebases.
+
+Some skill scanners flag this skill (Snyk has reported Critical
+Risk while Gen reported Safe and Socket reported 0 alerts). The skill
+is Markdown only — no scripts, hooks, or tool permissions — and the
+flag reacts to the security vocabulary a review guide must contain
+(secrets, tokens, CI credentials, prompt-injection rules). Read the
+installed files before trusting any scanner verdict, including ours.
