@@ -101,6 +101,8 @@ CLAUDE_SETTINGS_REL = ".claude/settings.json"
 CODEX_HOOKS_REL = ".codex/hooks.json"
 AGENTS_MD_NAME = "AGENTS.md"
 CLAUDE_MD_NAME = "CLAUDE.md"
+AGENTS_IMPORT = "@AGENTS.md"
+SLOPTHRESHOLD_DIR = ".slopthreshold"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 
 
@@ -1581,7 +1583,7 @@ GITIGNORE_BLOCK_END = "# <<< zh adopt gitignore: "
 _GITIGNORE_CATALOG_CACHE = {"loaded": False, "catalog": None}
 _PROFILE_SKIP_DIRS = {".git", "bin", "obj", "node_modules", ".vs",
                       "artifacts", "TestResults", "dist", ".angular",
-                      VENV_TOOLS_DIR, ".slopthreshold", VENV_DIR, "__pycache__"}
+                      VENV_TOOLS_DIR, SLOPTHRESHOLD_DIR, VENV_DIR, "__pycache__"}
 _AUTO_MODES = ("auto", "auto-with-negations", "auto-anchoring-aware",
                "owned-repo-gitignore-or-exclude")
 
@@ -2560,7 +2562,7 @@ def _claude_md_state(path):
     if not path.is_file():
         return "missing", "CLAUDE.md not present"
     text = path.read_text(encoding="utf-8", errors="replace")
-    if any(ln.strip() == "@AGENTS.md" for ln in text.splitlines()):
+    if any(ln.strip() == AGENTS_IMPORT for ln in text.splitlines()):
         return "current", "imports AGENTS.md"
     return "stale", "no @AGENTS.md import"
 
@@ -2604,7 +2606,7 @@ def _merge_claude_md(existing, incoming):
     """Adopt merger for CLAUDE.md: ensure the @AGENTS.md import line;
     adopter text is preserved (append-only)."""
     text = existing.decode("utf-8", "replace")
-    if any(ln.strip() == "@AGENTS.md" for ln in text.splitlines()):
+    if any(ln.strip() == AGENTS_IMPORT for ln in text.splitlines()):
         return existing, []
     out = text
     if out and not out.endswith("\n"):
@@ -3998,7 +4000,7 @@ def _detect_arabic(target):
     for dirpath, dirnames, filenames in os.walk(target):
         dirnames[:] = [d for d in dirnames
                        if d not in _DISCOVERY_SKIP_DIRS
-                       and d != ".slopthreshold"]
+                       and d != SLOPTHRESHOLD_DIR]
         for name in filenames:
             if pathlib.Path(name).suffix.lower() not in _LANGUAGE_SCAN_SUFFIXES:
                 continue
@@ -5097,7 +5099,7 @@ def _purge_items(root):
     tracked_paths = _tracked_paths(root)
     items, seen = _purge_registry_items(root, prefs, tracked_paths)
     for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
-                     (".slopthreshold", "baseline")):
+                     (SLOPTHRESHOLD_DIR, "baseline")):
         if (root / rel).exists():
             _purge_item(items, seen, gid, rel, "delete",
                         rel in tracked_paths)
@@ -5182,8 +5184,22 @@ def _purge_block_text(rel, text):
         text, (AGENTS_BLOCK_BEGIN,), (AGENTS_BLOCK_END,))
 
 
-def _write_or_delete(path, lines):
+def _purge_contained_path(root, path):
+    """Resolve a purge target and refuse anything outside the repo
+    root (symlinks included): purge deletes, so containment is
+    proven before any unlink/rmtree/write, never assumed."""
+    root_resolved = pathlib.Path(root).resolve()
+    resolved = pathlib.Path(path).resolve()
+    if resolved != root_resolved \
+            and not resolved.is_relative_to(root_resolved):
+        raise ValueError(
+            f"zh purge: refusing path outside repo root: {path}")
+    return resolved
+
+
+def _write_or_delete(root, path, lines):
     """Write surviving lines; a file left empty was zh's alone."""
+    path = _purge_contained_path(root, path)
     body = "\n".join(lines).strip("\n")
     if not body.strip():
         path.unlink()
@@ -5192,13 +5208,14 @@ def _write_or_delete(path, lines):
     return "modified"
 
 
-def _purge_json_wiring(path):
+def _purge_json_wiring(root, path):
+    path = _purge_contained_path(root, path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "skipped (JSON does not parse)"
     hooks = data.get("hooks") or {}
-    for event in list(hooks):
+    for event in tuple(hooks):
         hooks[event] = _purge_hook_groups(hooks[event])
         if not hooks[event]:
             del hooks[event]
@@ -5225,10 +5242,11 @@ def _purge_hook_groups(groups):
     return kept
 
 
-def _purge_git_info(path):
+def _purge_git_info(root, path):
     """Drop the zh adopt block/lines from .git/info/exclude|attributes.
     Adopt appended a headed block to exclude and bare attribute lines;
     both are removed, adopter lines stay."""
+    path = _purge_contained_path(root, path)
     text = path.read_text(encoding="utf-8", errors="replace")
     baseline = set(GITATTRIBUTES_BASELINE.splitlines())
     kept, in_zh_block = [], False
@@ -5244,29 +5262,32 @@ def _purge_git_info(path):
         kept.append(line)
     if kept == text.splitlines():
         return "unchanged"
-    return _write_or_delete(path, kept) \
-        if path.name == "attributes" else _rewrite_info(path, kept)
+    return _write_or_delete(root, path, kept) \
+        if path.name == "attributes" else _rewrite_info(root, path, kept)
 
 
-def _rewrite_info(path, kept):
+def _rewrite_info(root, path, kept):
     # .git/info/exclude is git's own file: never delete it, only
     # shrink it back to the adopter's lines.
+    path = _purge_contained_path(root, path)
     body = "\n".join(kept).strip("\n")
     path.write_text(body + "\n" if body.strip() else "",
                     encoding="utf-8", newline="\n")
     return "modified"
 
 
-def _purge_pin(path):
+def _purge_pin(root, path):
+    path = _purge_contained_path(root, path)
     text = path.read_text(encoding="utf-8", errors="replace")
     kept = [ln for ln in text.splitlines()
             if not ln.strip().startswith(("slopthreshold", "--hash"))]
     if kept == text.splitlines():
         return "unchanged"
-    return _write_or_delete(path, kept)
+    return _write_or_delete(root, path, kept)
 
 
-def _purge_adopt_key(path):
+def _purge_adopt_key(root, path):
+    path = _purge_contained_path(root, path)
     try:
         config = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -5282,7 +5303,7 @@ def _purge_adopt_key(path):
 
 
 def _purge_apply_item(root, item):
-    path = root / item["path"]
+    path = _purge_contained_path(root, root / item["path"])
     action = item["action"]
     if not path.exists():
         return "already gone"
@@ -5294,34 +5315,35 @@ def _purge_apply_item(root, item):
         return "deleted"
     if action == "block":
         text = path.read_text(encoding="utf-8", errors="replace")
-        return _write_or_delete(path, _purge_block_text(item["path"], text))
+        return _write_or_delete(root, path, _purge_block_text(item["path"], text))
     if action == "claude-import":
         text = path.read_text(encoding="utf-8", errors="replace")
         kept = [ln for ln in text.splitlines()
-                if ln.strip() != "@AGENTS.md"]
-        return _write_or_delete(path, kept)
+                if ln.strip() != AGENTS_IMPORT]
+        return _write_or_delete(root, path, kept)
     if action == "attributes":
         text = path.read_text(encoding="utf-8", errors="replace")
         baseline = set(GITATTRIBUTES_BASELINE.splitlines())
         kept = [ln for ln in text.splitlines()
                 if ln.strip() not in baseline]
-        return _write_or_delete(path, kept)
+        return _write_or_delete(root, path, kept)
     if action == "json-wiring":
-        return _purge_json_wiring(path)
+        return _purge_json_wiring(root, path)
     if action == "git-info":
-        return _purge_git_info(path)
+        return _purge_git_info(root, path)
     if action == "pin":
-        return _purge_pin(path)
-    return _purge_adopt_key(path)
+        return _purge_pin(root, path)
+    return _purge_adopt_key(root, path)
 
 
 def _purge_empty_parents(root, items):
     parents = sorted({str(pathlib.PurePosixPath(i["path"]).parent)
                       for i in items if "/" in i["path"]},
                      key=len, reverse=True)
+    root_resolved = pathlib.Path(root).resolve()
     for rel in parents:
-        folder = root / rel
-        while folder != root and folder.is_dir() \
+        folder = _purge_contained_path(root, root / rel)
+        while folder != root_resolved and folder.is_dir() \
                 and not any(folder.iterdir()):
             folder.rmdir()
             folder = folder.parent
@@ -5362,14 +5384,7 @@ def cmd_purge(args):
               "them first", file=sys.stderr)
         return 2
     held = [i for i in items if i["tracked"] and not tracked_flag]
-    staged_paths = []
-    for item in items:
-        if item["tracked"] and not tracked_flag:
-            continue
-        outcome = _purge_apply_item(root, item)
-        print(f"  {item['path']}: {outcome}")
-        if item["tracked"] and outcome in ("deleted", "modified"):
-            staged_paths.append(item["path"])
+    staged_paths = _purge_apply_items(root, items, tracked_flag)
     _purge_empty_parents(root, items)
     stat = _purge_stage(root, staged_paths)
     if stat:
@@ -5378,6 +5393,22 @@ def cmd_purge(args):
         return _purge_commit(root, staged_paths, commit_msg, held)
     _purge_verify(root, held)
     return 0
+
+
+def _purge_apply_items(root, items, tracked_flag):
+    staged_paths = []
+    for item in items:
+        if item["tracked"] and not tracked_flag:
+            continue
+        try:
+            outcome = _purge_apply_item(root, item)
+        except ValueError as exc:
+            print(f"  {item['path']}: {exc}", file=sys.stderr)
+            continue
+        print(f"  {item['path']}: {outcome}")
+        if item["tracked"] and outcome in ("deleted", "modified"):
+            staged_paths.append(item["path"])
+    return staged_paths
 
 
 def _purge_commit(root, staged_paths, message, held):

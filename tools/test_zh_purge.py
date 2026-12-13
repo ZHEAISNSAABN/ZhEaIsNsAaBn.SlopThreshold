@@ -202,6 +202,18 @@ class PurgeRepoTests(unittest.TestCase):
         # Unrelated staged file was not swept into the purge commit.
         self.assertIn("A  other.txt", self._status())
 
+    def test_outside_root_path_is_refused(self):
+        outside = pathlib.Path(self.tmp).parent / "zh-purge-outside.txt"
+        outside.write_text("not yours\n", encoding="utf-8")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        item = {"path": "../zh-purge-outside.txt", "action": "delete",
+                "tracked": False}
+        with self.assertRaises(ValueError):
+            zh._purge_apply_item(self.root, item)
+        self.assertTrue(outside.is_file())
+        self.assertEqual(outside.read_text(encoding="utf-8"),
+                         "not yours\n")
+
     def test_json_wiring_keeps_adopter_hooks(self):
         self._prefs("stealth", "non-smelly")
         self._write(".claude/settings.json", json.dumps({
