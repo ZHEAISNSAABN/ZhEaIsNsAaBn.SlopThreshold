@@ -705,17 +705,26 @@ def _add_untracked_files(changed):
 
 
 def _materialize_index(changed):
-    """Write staged (index) versions of changed files to a temp dir."""
+    """Write staged (index) versions of changed files to a temp dir.
+
+    Bytes end to end: text mode would strip the final newline, decode
+    with the locale codec (cp1256 on Arabic Windows), and re-encode
+    with CRLF translation, so every staged file failed chars."""
     import tempfile
     root = tempfile.mkdtemp(prefix="zh-index-")
     kept = {}
     for name, lines in changed.items():
-        code, text = run(["git", "show", f":{name}"])
-        if code != 0:
+        try:
+            proc = subprocess.run(
+                _resolve_cmd(["git", "show", f":{name}"]),
+                capture_output=True)
+        except OSError:
+            continue
+        if proc.returncode != 0:
             continue
         dest = pathlib.Path(root) / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8")
+        dest.write_bytes(proc.stdout)
         kept[name] = lines
     return root, kept
 
