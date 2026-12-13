@@ -390,6 +390,14 @@ class TestCiConfig(unittest.TestCase):
         })
         self.assertEqual(main([str(root)]), 1)
 
+    def test_self_repository_reusable_workflow_not_a_pin_finding(self):
+        root = self._repo({
+            ".github/workflows/ci.yml": (
+                "name: CI\npermissions: {}\njobs:\n  build:\n"
+                "    uses: $/.github/workflows/build-dist.yml\n"),
+        })
+        self.assertEqual(main([str(root)]), 0)
+
     def test_main_repo_root_good_action_passes(self):
         root = self._repo({
             ".github/workflows/ci.yml": "name: CI\npermissions: {}\n",

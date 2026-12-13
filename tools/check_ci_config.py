@@ -182,7 +182,10 @@ def _pin_finding(path, lineno, line):
     if not m:
         return None
     ref = m.group(1).strip("\"'")
-    if ref.startswith(("./", "docker://")):
+    if ref.startswith(("./", "$/", "docker://")):
+        # Local composite actions and self-repository reusable
+        # workflows ($/ is the zizmor-preferred same-repo syntax)
+        # carry no external ref to pin.
         return None
     if PINNED.match(ref):
         return None
@@ -817,7 +820,7 @@ def _pin_ref_from_line(line):
     if not raw:
         return None
     ref = raw.group(1).strip("\"'")
-    if ref.startswith(("./", "docker://")):
+    if ref.startswith(("./", "$/", "docker://")):
         return None
     m = PIN_REF.match(ref)
     if not m:
