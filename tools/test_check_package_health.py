@@ -505,6 +505,15 @@ class CacheAndTfmTests(unittest.TestCase):
             (pathlib.Path(self.tmp) / ".slopthreshold"
              / "health-cache.json").is_file())
 
+    def test_cache_store_ends_with_final_newline(self):
+        # ST-FMT-16: the cache is a text file in the scanned tree, so
+        # its own writer must end it with exactly one newline.
+        health._github_cache_store("o/r", {"archived": False})
+        raw = (pathlib.Path(self.tmp) / ".slopthreshold"
+               / "health-cache.json").read_bytes()
+        self.assertTrue(raw.endswith(b"\n"))
+        self.assertFalse(raw.endswith(b"\n\n"))
+
     def test_cache_path_escape_refused(self):
         with mock.patch.object(health, "CACHE_PATH",
                                pathlib.Path("../evil.json")), \

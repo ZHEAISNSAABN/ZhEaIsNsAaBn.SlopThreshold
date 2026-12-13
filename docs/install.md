@@ -53,12 +53,11 @@ The review skill judges code. The `zh` CLI enforces the rules
 automatically. Install it with pip:
 
 ```bash
-pip install --pre slopthreshold
+pip install slopthreshold
 zh doctor
 ```
 
-`--pre` is needed while SlopThreshold is in beta. Then see
-[Adopt SlopThreshold in a repo](adopt.md).
+Then see [Adopt SlopThreshold in a repo](adopt.md).
 
 ## Next
 

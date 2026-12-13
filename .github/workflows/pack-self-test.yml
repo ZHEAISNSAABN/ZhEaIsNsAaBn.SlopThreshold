@@ -10,23 +10,20 @@ name: pack-self-test
 
 on:
   workflow_dispatch:
+  # No paths filter on pull_request: pack-self-test is a required status
+  # check, and a paths-filtered workflow that never starts reports
+  # nothing, so any PR touching none of the listed paths (workflow-only,
+  # docs-only like PR #78) blocks forever on a check that can never
+  # report. Running on every PR to Dev/UAT/Prod keeps the required check
+  # always reporting; the push trigger below keeps its paths filter.
   pull_request:
     branches: [ Dev, UAT, Prod ]
-    paths:
-      - 'packs/**'
-      - 'tools/**'
-      # The workflow file itself: pack-self-test is a required status
-      # check, and a paths-filtered workflow that never starts reports
-      # nothing, so a workflow-only PR (like the one adding UAT/Prod
-      # above) would block forever. Listing this file makes workflow
-      # changes self-test and the required check always report.
-      - '.github/workflows/pack-self-test.yml'
   push:
     branches: [ Dev, UAT, Prod ]
     paths:
       - 'packs/**'
       - 'tools/**'
-      - '.github/workflows/pack-self-test.yml'
+      - '.github/workflows/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -47,7 +44,7 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: packs/editorconfig-pack/global.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Run pack self-test

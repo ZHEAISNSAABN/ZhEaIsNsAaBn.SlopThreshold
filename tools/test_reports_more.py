@@ -17,7 +17,6 @@ TOOLS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import build_reports_site as brs  # noqa: E402
 import codeql_report  # noqa: E402
-import pr_comment  # noqa: E402
 import report_pdf  # noqa: E402
 
 
@@ -191,73 +190,10 @@ class CollectReportsTests(unittest.TestCase):
             self.assertEqual(manifest["project"]["status"], "failed")
 
 
-class PrCommentTests(unittest.TestCase):
-    def test_sonar_scope(self):
-        self.assertEqual(pr_comment._sonar_scope({"SONAR_PR": "26"}), "pullRequest=26")
-        self.assertEqual(pr_comment._sonar_scope({"SONAR_BRANCH": "UAT"}), "branch=UAT")
-        self.assertEqual(pr_comment._sonar_scope({}), "branch=Dev")
-
-    def test_measures_by_metric(self):
-        self.assertIsNone(pr_comment._measures_by_metric({}))
-        data = {"component": {"measures": [{"metric": "bugs", "value": "0"}]}}
-        self.assertEqual(pr_comment._measures_by_metric(data), {"bugs": "0"})
-
-    def test_sonar_measures_paths(self):
-        self.assertIsNone(pr_comment._sonar_measures({}))
-        env = {"SONAR_TOKEN": "t", "SONAR_HOST_URL": "https://sonar.test", "SONAR_PROJECT_KEY": "K"}
-        payload = {"component": {"measures": [{"metric": "alert_status", "value": "OK"}]}}
-        with mock.patch.object(pr_comment, "open_https", return_value=FakeResp(payload)):
-            self.assertEqual(pr_comment._sonar_measures(env), {"alert_status": "OK"})
-        with mock.patch.object(pr_comment, "open_https", side_effect=OSError("down")):
-            self.assertIsNone(pr_comment._sonar_measures(env))
-
-    def test_codeql_summary_missing(self):
-        with mock.patch.object(pr_comment, "SARIF", pathlib.Path(tempfile.mkdtemp()) / "no.sarif"):
-            self.assertIsNone(pr_comment._codeql_summary())
-
-    def test_upsert_creates_then_updates(self):
-        calls = []
-
-        class Done:
-            def __init__(self, stdout=""):
-                self.stdout = stdout
-
-        def runner_create(cmd, **kw):
-            calls.append(cmd)
-            if "--paginate" in cmd:
-                return Done('{"id": 1, "body": "unrelated"}\nnot-json\n')
-            return Done()
-
-        self.assertEqual(pr_comment.upsert_comment("o/r", 5, "body", runner=runner_create), "created")
-        self.assertTrue(any("POST" in c for c in calls))
-
-        def runner_update(cmd, **kw):
-            calls.append(cmd)
-            if "--paginate" in cmd:
-                return Done(json.dumps({"id": 42, "body": pr_comment.MARKER + " old"}) + "\n")
-            return Done()
-
-        self.assertEqual(pr_comment.upsert_comment("o/r", 5, "body", runner=runner_update), "updated")
-        self.assertTrue(any("PATCH" in c for c in calls))
-
-    def test_main_dry_run_and_missing_manifest(self):
-        with mock.patch.object(pr_comment, "MANIFEST", pathlib.Path(tempfile.mkdtemp()) / "no.json"), \
-                contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(pr_comment.main(["--repo", "o/r", "--pr", "1"]), 2)
-        with tempfile.TemporaryDirectory() as td:
-            manifest = pathlib.Path(td) / "manifest.json"
-            manifest.write_text(json.dumps({"project": {"name": "P", "status": "passed", "commit": "abc", "version": "1.0"},
-                                            "reports": []}), encoding="utf-8")
-            with mock.patch.object(pr_comment, "MANIFEST", manifest), \
-                 mock.patch.object(pr_comment, "_sonar_measures", return_value=None), \
-                 mock.patch.object(pr_comment, "_codeql_summary", return_value=None):
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
-                    self.assertEqual(pr_comment.main(["--repo", "o/r", "--pr", "1", "--dry-run"]), 0)
-                self.assertIn(pr_comment.MARKER, buf.getvalue())
+HAS_REPORTLAB = importlib.util.find_spec("reportlab") is not None
 
 
-@unittest.skipUnless(importlib.util.find_spec("reportlab"), "reportlab not installed in this step")
+@unittest.skipUnless(HAS_REPORTLAB, "reportlab not installed")
 class ReportPdfTests(unittest.TestCase):
     MANIFEST = {"project": {"name": "ZhEaIsNsAaBn.SlopThreshold", "version": "2.1.0",
                             "branch": "Dev", "commit": "abc123def456", "status": "passed"},

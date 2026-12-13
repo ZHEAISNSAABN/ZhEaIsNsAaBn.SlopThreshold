@@ -6,7 +6,7 @@ SlopThreshold keeps code quality from depending on who reviewed the
 change. It does three things:
 
 1. **It writes the rules down.** One style guide with stable rule IDs
-   (the [Style Guide](style-guide.md), 282 rules), so "good code" is
+   (the [Style Guide](style-guide.md), 296 rules), so "good code" is
    a document, not an opinion.
 2. **It makes most rules automatic.** Editor and lint packs, git
    hooks, and CI checks catch the machine-checkable rules before a
@@ -44,13 +44,12 @@ SlopThreshold checks code at three moments, cheapest first:
 
 ## Status
 
-Beta. The first stable release is v2.3.0. Until it lands, prerelease
-builds are on PyPI (`pip install --pre slopthreshold`) and these docs
-track the Dev branch.
+Released. Stable releases are on PyPI (`pip install slopthreshold`),
+and these docs serve Prod with Dev fallback.
 
 ## Reference
 
-- [Style Guide](style-guide.md) — the 282 rules, the OVERRIDE/BYPASS
+- [Style Guide](style-guide.md) — the 296 rules, the OVERRIDE/BYPASS
   tag system, the ZhEaIsNsAaBn library map, the dependency health gate.
 - [AI hooks](ai-hooks.md) — run the deterministic checks on every
   AI edit.

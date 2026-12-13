@@ -9,7 +9,7 @@
 **The threshold slop doesn't cross.**
 
 SlopThreshold keeps code quality from depending on who reviewed the
-change. It writes the rules down (one style guide, 287 rules), makes
+change. It writes the rules down (one style guide, 296 rules), makes
 most of them automatic (editor packs, hooks, CI gates), and reviews
 the rest with an AI skill that reports only judgment calls.
 
@@ -38,7 +38,7 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
 4. **Adopt it in a repo** so the automatic layers carry the load:
 
    ```bash
-   pip install --pre slopthreshold
+   pip install slopthreshold
    zh adopt app
    zh check
    ```
