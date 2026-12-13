@@ -7,12 +7,11 @@ only judges what is left.
 ## 1. Install the tools
 
 ```bash
-pip install --pre slopthreshold
+pip install slopthreshold
 zh doctor
 ```
 
 `zh doctor` checks your environment and tells you what is missing.
-(`--pre` is required during beta.)
 
 ## 2. Adopt
 

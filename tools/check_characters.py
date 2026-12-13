@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce ST-FMT-13/14/15: human characters, by bucket.
+"""Enforce ST-FMT-13/14/15/16/17/18: human characters and git whitespace rules.
 
 Three different problems get three different severities:
 
@@ -145,7 +145,9 @@ def analyze_file(path, kind, languages=(), allowed=False, only_lines=None):
               "language_warn": Counter(), "examples": {}, "unreadable": None,
               "skipped": 0}
     try:
-        text = path.read_text(encoding="utf-8")
+        # Decode bytes directly: universal-newline text mode would
+        # normalize CRLF away before the ST-FMT-16 check could see it.
+        text = path.read_bytes().decode("utf-8")
     except (UnicodeDecodeError, OSError) as exc:
         result["unreadable"] = f"unreadable as UTF-8: {exc}"
         result["errors"].append((str(path), 0, 0, result["unreadable"]))
@@ -155,17 +157,104 @@ def analyze_file(path, kind, languages=(), allowed=False, only_lines=None):
         declared |= LANGUAGE_SCRIPTS.get(code.lower(), set())
     ctx = {"result": result, "path": path, "kind": kind,
            "declared": declared, "allowed": allowed}
-    for lineno, line in enumerate(text.split("\n"), 1):
+    lines = text.split("\n")
+    has_conflict_side = any(_conflict_side(line) for line in lines)
+    for lineno, line in enumerate(lines, 1):
         if only_lines is not None and lineno not in only_lines:
             scratch = {"errors": [], "buckets": Counter(),
                        "language": Counter(), "language_warn": Counter(),
                        "examples": {}, "unreadable": None}
-            _scan_line({**ctx, "result": scratch}, lineno, line)
+            _scan_line({**ctx, "result": scratch}, lineno, line,
+                       has_conflict_side)
             result["skipped"] += (sum(scratch["buckets"].values())
                                   + sum(scratch["language_warn"].values()))
             continue
-        _scan_line(ctx, lineno, line)
+        _scan_line(ctx, lineno, line, has_conflict_side)
+    _final_newline_finding(result, path, text, len(lines), only_lines)
+    _blank_at_eof_finding(result, path, text, len(lines), only_lines)
     return result
+
+
+# Files their generators rewrite without a trailing newline; flagging
+# them would fight the tool that owns the file (ST-FMT-16 exemption).
+GENERATED_NO_FINAL_NEWLINE = {"packages.lock.json"}
+
+
+def _final_newline_finding(result, path, text, last_lineno, only_lines):
+    """ST-FMT-16: a text file ends with exactly one newline."""
+    if not text or text.endswith("\n"):
+        return
+    if path.name in GENERATED_NO_FINAL_NEWLINE:
+        return
+    if only_lines is not None and last_lineno not in only_lines:
+        result["skipped"] += 1
+        return
+    col = len(text.rsplit("\n", 1)[-1]) + 1
+    _note(result, "final_newline", last_lineno, col,
+          "missing final newline at end of file")
+    result["errors"].append(
+        (str(path), last_lineno, col,
+         "missing final newline at end of file (ST-FMT-16)"))
+
+
+def looks_like_text(path):
+    """Git's text heuristic: no NUL byte in the first 8000 bytes."""
+    try:
+        with open(path, "rb") as fh:
+            return b"\0" not in fh.read(8000)
+    except OSError:
+        return False
+
+
+def final_newline_analysis(path, only_lines=None):
+    """ST-FMT-16-only analysis for text files outside the char-scan set.
+
+    Git treats every non-binary file as text, and its diffs flag any of
+    them missing a final newline - not just known extensions. Files
+    that do not decode as UTF-8 are left to the unreadable path of the
+    full scan (or are binary in practice) and skipped here.
+    """
+    result = {"errors": [], "buckets": Counter(), "language": Counter(),
+              "language_warn": Counter(), "examples": {}, "unreadable": None,
+              "skipped": 0}
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (UnicodeDecodeError, OSError):
+        return result
+    _final_newline_finding(result, path, text,
+                           text.count("\n") + 1, only_lines)
+    _blank_at_eof_finding(result, path, text,
+                          text.count("\n") + 1, only_lines)
+    lines = text.split("\n")
+    has_conflict_side = any(_conflict_side(line) for line in lines)
+    ctx = {"result": result, "path": path, "kind": "content",
+           "declared": set(), "allowed": False}
+    for lineno, line in enumerate(lines, 1):
+        if only_lines is not None and lineno not in only_lines:
+            scratch = {"errors": [], "buckets": Counter(),
+                       "language": Counter(), "language_warn": Counter(),
+                       "examples": {}, "unreadable": None}
+            _scan_line_endings({**ctx, "result": scratch}, lineno, line,
+                               has_conflict_side, whitespace=False)
+            result["skipped"] += sum(scratch["buckets"].values())
+            continue
+        _scan_line_endings(ctx, lineno, line, has_conflict_side,
+                           whitespace=False)
+    return result
+
+
+def _blank_at_eof_finding(result, path, text, last_lineno, only_lines):
+    """ST-FMT-16: exactly one final newline - no blank lines at EOF."""
+    if not text.endswith("\n\n"):
+        return
+    if only_lines is not None and last_lineno not in only_lines:
+        result["skipped"] += 1
+        return
+    _note(result, "blank_at_eof", last_lineno, 1,
+          "blank line(s) at end of file")
+    result["errors"].append(
+        (str(path), last_lineno, 1,
+         "blank line(s) at end of file (ST-FMT-16)"))
 
 
 def _note(result, bucket, lineno, col, text_desc):
@@ -175,8 +264,16 @@ def _note(result, bucket, lineno, col, text_desc):
         examples.append((lineno, col, text_desc))
 
 
-def _scan_line(ctx, lineno, line):
+def _conflict_side(line):
+    """A <<<<<<<, >>>>>>> or ||||||| marker line (7 chars, then space/EOL)."""
+    stripped = line.rstrip("\r")
+    return (len(stripped) >= 7 and stripped[:7] in ("<<<<<<<", ">>>>>>>", "|||||||")
+            and (len(stripped) == 7 or stripped[7] in " \t"))
+
+
+def _scan_line(ctx, lineno, line, has_conflict_side=False):
     result, path = ctx["result"], ctx["path"]
+    _scan_line_endings(ctx, lineno, line, has_conflict_side)
     if ctx["kind"] == "code" and not ctx["allowed"]:
         for col, token in _mixed_script_tokens(line):
             _note(result, "homoglyph", lineno, col, f"mixed-script token {token!r}")
@@ -184,6 +281,41 @@ def _scan_line(ctx, lineno, line):
                                      f"mixed-script token {token!r} (ST-FMT-13)"))
     for col, ch in enumerate(line, 1):
         _scan_char(ctx, lineno, col, ch)
+
+
+def _scan_line_endings(ctx, lineno, line, has_conflict_side,
+                       whitespace=True):
+    """Git whitespace rules: CRLF/CR, trailing ws, space-before-tab,
+    conflict markers (ST-FMT-16/17/18). whitespace=False keeps the
+    light path (non-TEXT_EXTS files) to line-ending checks only."""
+    result, path = ctx["result"], ctx["path"]
+    if "\r" in line:
+        col = line.index("\r") + 1
+        _note(result, "crlf", lineno, col, "CR/CRLF line ending")
+        result["errors"].append((str(path), lineno, col,
+                                 "CR/CRLF line ending, use LF (ST-FMT-16)"))
+    content = line.rstrip("\r")
+    if whitespace and content != content.rstrip(" \t"):
+        col = len(content.rstrip(" \t")) + 1
+        if ctx["kind"] == "code":
+            _note(result, "trailing_ws", lineno, col, "trailing whitespace")
+            result["errors"].append((str(path), lineno, col,
+                                     "trailing whitespace (ST-FMT-17)"))
+        else:
+            _note(result, "trailing_ws_content", lineno, col,
+                  "trailing whitespace")
+    indent = content[:len(content) - len(content.lstrip(" \t"))]
+    if whitespace and ctx["kind"] == "code" and " \t" in indent:
+        col = indent.index(" \t") + 1
+        _note(result, "space_before_tab", lineno, col,
+              "space before tab in indentation")
+        result["errors"].append((str(path), lineno, col,
+                                 "space before tab in indentation (ST-FMT-17)"))
+    if _conflict_side(line) or (has_conflict_side and content == "======="):
+        _note(result, "conflict_marker", lineno, 1,
+              "leftover merge conflict marker")
+        result["errors"].append((str(path), lineno, 1,
+                                 "leftover merge conflict marker (ST-FMT-18)"))
 
 
 def _scan_char(ctx, lineno, col, ch):
@@ -304,9 +436,13 @@ def summarize(per_file, checked, strict):
     language_scripts = Counter()
     for _, analysis in per_file:
         language_scripts.update(analysis["language_warn"])
-    errors = totals["invisible"] + totals["typographic"] + totals["homoglyph"]
+    errors = (totals["invisible"] + totals["typographic"]
+              + totals["homoglyph"] + totals["final_newline"]
+              + totals["crlf"] + totals["trailing_ws"]
+              + totals["space_before_tab"] + totals["blank_at_eof"]
+              + totals["conflict_marker"])
     warnings = (totals["typographic_content"] + totals["language"]
-                + totals["symbol"])
+                + totals["symbol"] + totals["trailing_ws_content"])
     lines = _error_lines(per_file, totals)
     lines.extend(_warn_lines(per_file, totals, language_scripts))
     unreadable = [p for p, a in per_file if a["unreadable"]]
@@ -342,6 +478,42 @@ def _error_lines(per_file, totals):
             f"ERROR mixed-script identifier (ST-FMT-13): {totals['homoglyph']} in "
             f"{_bucket_files(per_file, 'homoglyph')} file(s); examples: "
             f"{_format_examples(per_file, 'homoglyph')}")
+    if totals["final_newline"]:
+        lines.append(
+            f"ERROR missing final newline (ST-FMT-16): {totals['final_newline']} in "
+            f"{_bucket_files(per_file, 'final_newline')} file(s); examples: "
+            f"{_format_examples(per_file, 'final_newline')}")
+        lines.append("  fix: end the file with a newline (insert_final_newline = true)")
+    if totals["crlf"]:
+        lines.append(
+            f"ERROR CR/CRLF line endings (ST-FMT-16): {totals['crlf']} in "
+            f"{_bucket_files(per_file, 'crlf')} file(s); examples: "
+            f"{_format_examples(per_file, 'crlf')}")
+        lines.append("  fix: convert line endings to LF (end_of_line = lf; .gitattributes text=auto eol=lf)")
+    if totals["blank_at_eof"]:
+        lines.append(
+            f"ERROR blank lines at end of file (ST-FMT-16): {totals['blank_at_eof']} in "
+            f"{_bucket_files(per_file, 'blank_at_eof')} file(s); examples: "
+            f"{_format_examples(per_file, 'blank_at_eof')}")
+        lines.append("  fix: end the file with exactly one newline")
+    if totals["trailing_ws"]:
+        lines.append(
+            f"ERROR trailing whitespace (ST-FMT-17): {totals['trailing_ws']} in "
+            f"{_bucket_files(per_file, 'trailing_ws')} file(s); examples: "
+            f"{_format_examples(per_file, 'trailing_ws')}")
+        lines.append("  fix: trim trailing whitespace (trim_trailing_whitespace = true)")
+    if totals["space_before_tab"]:
+        lines.append(
+            f"ERROR space before tab in indentation (ST-FMT-17): {totals['space_before_tab']} in "
+            f"{_bucket_files(per_file, 'space_before_tab')} file(s); examples: "
+            f"{_format_examples(per_file, 'space_before_tab')}")
+        lines.append("  fix: indent with spaces only, or tabs only - never a space before a tab")
+    if totals["conflict_marker"]:
+        lines.append(
+            f"ERROR leftover merge conflict markers (ST-FMT-18): {totals['conflict_marker']} in "
+            f"{_bucket_files(per_file, 'conflict_marker')} file(s); examples: "
+            f"{_format_examples(per_file, 'conflict_marker')}")
+        lines.append("  fix: resolve the merge conflict and remove the markers")
     return lines
 
 
@@ -373,6 +545,12 @@ def _warn_lines(per_file, totals, language_scripts):
             f"WARN symbols in code (ST-FMT-15): {totals['symbol']} in "
             f"{_bucket_files(per_file, 'symbol')} file(s); examples: "
             f"{_format_examples(per_file, 'symbol')}")
+    if totals["trailing_ws_content"]:
+        lines.append(
+            f"WARN trailing whitespace in content files (ST-FMT-17): "
+            f"{totals['trailing_ws_content']} in "
+            f"{_bucket_files(per_file, 'trailing_ws_content')} file(s); examples: "
+            f"{_format_examples(per_file, 'trailing_ws_content')}")
     return lines
 
 
@@ -416,11 +594,17 @@ def main(argv=None):
     checked = 0
     for f in iter_files(args.paths):
         ext = f.suffix.lower()
+        only = changed.get(str(f), set()) if args.changed_lines_file else None
         if ext not in TEXT_EXTS and f.name != ".editorconfig":
+            # Outside the char-scan set, git still treats the file as
+            # text when it has no NUL bytes - ST-FMT-16 applies to it.
+            if looks_like_text(f):
+                checked += 1
+                per_file.append((str(f),
+                                 final_newline_analysis(f, only_lines=only)))
             continue
         checked += 1
         kind = "code" if ext in CODE_EXTS else "content"
-        only = changed.get(str(f), set()) if args.changed_lines_file else None
         per_file.append((str(f), analyze_file(f, kind, args.language,
                                               _is_allowed(f, args.allow),
                                               only_lines=only)))

@@ -6,7 +6,8 @@
     "lint:styles": "stylelint \"src/**/*.{scss,css}\"",
     "format:check": "prettier --check \"src/**/*.{ts,html,scss,json}\"",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "audit": "npm audit --audit-level=high"
+    "audit": "npm audit --audit-level=high",
+    "lockfile:check": "node check-lockfile.mjs"
   },
   "devDependencies": {
     "angular-eslint": "22.8.0",

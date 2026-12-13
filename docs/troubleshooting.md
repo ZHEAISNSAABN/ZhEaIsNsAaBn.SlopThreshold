@@ -31,8 +31,8 @@ machines own, then re-review. See [Adopt](adopt.md).
 
 ## `zh` command not found
 
-The CLI comes from the pip package: `pip install --pre
-slopthreshold`, then `zh doctor`. In repos adopted with
+The CLI comes from the pip package: `pip install slopthreshold`,
+then `zh doctor`. In repos adopted with
 `zh adopt --pip`, run `scripts/install-tools.sh` once to create
 `.venv-tools`, or call `scripts/zh.sh` directly.
 

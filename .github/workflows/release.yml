@@ -1,0 +1,113 @@
+name: Cut release
+
+# One-click stable release. Run from the Prod branch: the workflow refuses
+# any other ref, requires the version to match the VERSION file, requires
+# the latest CI and pack-self-test runs on the Prod head to be green, then
+# creates the tag and GitHub release with notes generated from the merged
+# PRs since the previous tag. Publishing the release fires publish-pypi.yml,
+# which ships the stable packages to PyPI. The human gate stays: nothing
+# releases until someone runs this workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (blank = VERSION file on Prod)"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark as a pre-release"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: cut-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Create GitHub release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Guard - Prod branch, version, tag, green CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_NAME" != "Prod" ]; then
+            echo "ERROR: run this workflow from the Prod branch (got $REF_NAME)"
+            exit 1
+          fi
+          version=$(cat VERSION)
+          if [ -n "$INPUT_VERSION" ] && [ "$INPUT_VERSION" != "$version" ]; then
+            echo "ERROR: input version $INPUT_VERSION does not match VERSION file $version"
+            exit 1
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "ERROR: VERSION file is not a plain X.Y.Z version: $version"
+            exit 1
+          fi
+          if git rev-parse "v$version" >/dev/null 2>&1; then
+            echo "ERROR: tag v$version already exists"
+            exit 1
+          fi
+          for workflow in "CI" "pack-self-test"; do
+            conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD_SHA&per_page=50" \
+              --jq "[.workflow_runs[] | select(.name == \"$workflow\")] | sort_by(.created_at) | last | .conclusion // \"missing\"")
+            if [ "$conclusion" != "success" ]; then
+              echo "ERROR: latest $workflow run on Prod head is '$conclusion', not success"
+              exit 1
+            fi
+            echo "$workflow on Prod head: success"
+          done
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          previous=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          {
+            echo "Install: \`pip install slopthreshold\` | Skill: \`npx skills add ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold\`"
+            echo
+            if [ -n "$previous" ]; then
+              gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+                -f tag_name="v$VERSION" -f previous_tag_name="$previous" \
+                -f target_commitish="$GITHUB_SHA" --jq .body
+            else
+              gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+                -f tag_name="v$VERSION" -f target_commitish="$GITHUB_SHA" --jq .body
+            fi
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          args=(--title "ZhEaIsNsAaBn.SlopThreshold $VERSION" --notes-file release-notes.md --target "$GITHUB_SHA")
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "v$VERSION" "${args[@]}"
+          echo "Released v$VERSION - publish-pypi.yml fires on the published release."

@@ -3,7 +3,8 @@
 
 Granular commands (one concern each; CI runs these in parallel jobs):
   zh tags        validate style-guide OVERRIDE/BYPASS tags
-  zh chars       human-characters check (ST-FMT-13/14/15)
+  zh chars       human-characters check (ST-FMT-13/14/15/16/17/18)
+  zh git         repository hygiene check (ST-GIT-04..09)
   zh ci          CI config check (ST-SEC-15: no inline keys/hosts/tokens)
   zh hook        AI-agent edit hook: route checks by edited file, exit 2 with findings
   zh health      grade package pins against the ST-DEP health gate
@@ -23,6 +24,8 @@ Composite commands (one per moment; humans and hooks run these):
   zh release     pr + health evidence refresh + metrics
   zh adopt       install packs, starter guide, tools and hook into a repo
                  (--pip pins slopthreshold instead of copying tools/)
+  zh hooks       install|status: recreate agent wiring (.claude/.codex
+                 hooks + AGENTS.md block) from the pinned templates
   zh doctor      tool availability, pins and repo wiring status
 
 Every command is a thin wrapper: the real work stays in the existing
@@ -34,6 +37,7 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 import argparse
 from collections import Counter
 import contextlib
+import fnmatch
 import importlib.util
 import json
 import os
@@ -61,13 +65,25 @@ CSPROJ_GLOB = "*.csproj"
 SLN_GLOB = "*.sln*"
 CHECK_CI_CONFIG_PY = "check_ci_config.py"
 CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
+CHECK_GIT_HYGIENE_PY = "check_git_hygiene.py"
+GIT_HYGIENE_SCRIPT = "git-hygiene/check_git_hygiene.py"
 WORKFLOWS_DIR = ".github/workflows"
 EDITORCONFIG_NAME = ".editorconfig"
 VENV_TOOLS_DIR = ".venv-tools"
+VENV_DIR = ".venv"
+GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
 CSPROJ_SUFFIX = ".csproj"
+SLN_SUFFIX = ".sln"
+PYPROJECT_TOML = "pyproject.toml"
 JSON_SUFFIX = ".json"
 PROPS_SUFFIX = ".props"
+ZH_JSON_NAME = "zh.json"
+CLAUDE_SETTINGS_REL = ".claude/settings.json"
+CODEX_HOOKS_REL = ".codex/hooks.json"
+AGENTS_MD_NAME = "AGENTS.md"
+CLAUDE_MD_NAME = "CLAUDE.md"
+AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 
 
 def find_tool(*relative_candidates):
@@ -140,7 +156,7 @@ def _zh_config_state():
     utf-8-sig tolerates the BOM; a real parse error is returned so
     callers can warn loudly and doctor can fail on it."""
     here = pathlib.Path(__file__).resolve().parent
-    for cfg_path in [here.parent / "zh.json", pathlib.Path.cwd() / "zh.json"]:
+    for cfg_path in [here.parent / ZH_JSON_NAME, pathlib.Path.cwd() / ZH_JSON_NAME]:
         if cfg_path.is_file():
             try:
                 config = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
@@ -218,7 +234,7 @@ def _pin_applies(filename, staged_mode, staged):
 
 _DISCOVERY_SKIP_DIRS = {
     ".git", "node_modules", "bin", "obj", "dist", ".angular", ".next",
-    ".venv", VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
+    VENV_DIR, VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
     "TestResults", ".vs",
 }
 _DISCOVERY_MAX_DEPTH = 3
@@ -1219,9 +1235,16 @@ def cmd_pdf():
     return code
 
 
+def check_git(args):
+    """ST-GIT-04..09: tracked generated files, ignore coverage, sizes,
+    executable bits, case collisions, Windows-reserved names."""
+    return check_script("git", [CHECK_GIT_HYGIENE_PY, GIT_HYGIENE_SCRIPT])
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
+    "git": check_git,
     "ci": check_ci,
     "health": check_health,
     "drift": check_drift,
@@ -1236,9 +1259,9 @@ GRANULAR = {
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "ci", "health", "format", "lint", "secrets", "drift"],
-    "pr": ["tags", "chars", "ci", "health", "format", "lint", "secrets", "drift", "build", "test"],
-    "release": ["tags", "chars", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift"],
+    "pr": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test"],
+    "release": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
 }
 
 
@@ -1275,14 +1298,28 @@ _ADOPT_TOOL_SOURCES = [
     (CHECK_PACKAGE_HEALTH_PY, [HEALTH_GATE_CHECKER_SCRIPT, "tools/check_package_health.py", "../tools/check_package_health.py"]),
     (CHECK_CHARACTERS_PY, [HUMAN_CHARACTERS_SCRIPT, "tools/check_characters.py", "../tools/check_characters.py"]),
     (CHECK_CI_CONFIG_PY, [CI_CONFIG_CHECK_SCRIPT, "tools/check_ci_config.py", "../tools/check_ci_config.py"]),
+    (CHECK_GIT_HYGIENE_PY, [GIT_HYGIENE_SCRIPT, "tools/check_git_hygiene.py", "../tools/check_git_hygiene.py"]),
     ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
 ]
 
 _AI_PACK_FILES = [
-    ("claude-code/settings.json", ".claude/settings.json"),
-    ("codex/hooks.json", ".codex/hooks.json"),
-    ("cursor/slopthreshold.mdc", ".cursor/rules/slopthreshold.mdc"),
+    ("claude-code/settings.json", CLAUDE_SETTINGS_REL),
+    ("codex/hooks.json", CODEX_HOOKS_REL),
+    # Cursor reads AGENTS.md natively, so the managed AGENTS.md block
+    # replaces the old .cursor/rules/slopthreshold.mdc (2026-12-11).
+    # AGENTS.md is the single instruction file; CLAUDE.md only imports
+    # it so Claude Code reaches the same instructions.
+    (AGENTS_BLOCK_TEMPLATE, AGENTS_MD_NAME),
+    ("claude-code/CLAUDE.md", CLAUDE_MD_NAME),
 ]
+
+AGENTS_BLOCK_BEGIN = "<!-- zh-hooks:start -->"
+AGENTS_BLOCK_END = "<!-- zh-hooks:end -->"
+WIRING_TARGETS = (
+    ("claude", CLAUDE_SETTINGS_REL, "claude-code/settings.json"),
+    ("codex", CODEX_HOOKS_REL, "codex/hooks.json"),
+)
+LEGACY_CURSOR_RULE = ".cursor/rules/slopthreshold.mdc"
 
 
 ADOPT_STAGING = ".slopthreshold/adopt-staging"
@@ -1344,6 +1381,21 @@ def _plan_tools(source, entries):
                 entries.append(_adopt_entry(src, f"tools/{name}"))
                 break
     entries.append(_adopt_entry(HERE / "zh.py", "tools/zh.py"))
+    catalog = HERE / GITIGNORE_CATALOG_NAME
+    if catalog.is_file():
+        entries.append(_adopt_entry(catalog, f"tools/{GITIGNORE_CATALOG_NAME}"))
+    # Wiring templates travel with vendored zh so `zh hooks install`
+    # can recreate agent wiring without the pack tree.
+    template_dir = _wiring_template_dir()
+    if template_dir is not None:
+        for _name, _dst, rel in WIRING_TARGETS:
+            entries.append(_adopt_entry(template_dir / rel,
+                                        f"tools/ai-hooks-pack/{rel}"))
+        entries.append(_adopt_entry(template_dir / AGENTS_BLOCK_TEMPLATE,
+                                    "tools/ai-hooks-pack/agents-block.md"))
+        entries.append(_adopt_entry(
+            template_dir / "claude-code" / CLAUDE_MD_NAME,
+            "tools/ai-hooks-pack/claude-code/CLAUDE.md"))
 
 
 def _zh_version():
@@ -1357,12 +1409,193 @@ def _zh_version():
     return None
 
 
+GITIGNORE_BASELINE = (
+    "bin/\nobj/\nnode_modules/\nTestResults/\n.vs/\nartifacts/\n"
+    "coverage/\n.venv-tools/\n__pycache__/\n*.user\n"
+)
+GITATTRIBUTES_BASELINE = (
+    "* text=auto eol=lf\n"
+    "*.png binary\n*.jpg binary\n*.jpeg binary\n*.gif binary\n"
+    "*.ico binary\n*.pdf binary\n*.zip binary\n*.dll binary\n"
+    "*.exe binary\n*.nupkg binary\n*.snupkg binary\n"
+)
+
+
+GITIGNORE_CATALOG_NAME = "gitignore_catalog.json"
+GITIGNORE_PROFILE_MARKER = "# zh-gitignore-profile: "
+GITIGNORE_BLOCK_BEGIN = "# >>> zh adopt gitignore: "
+GITIGNORE_BLOCK_END = "# <<< zh adopt gitignore: "
+_GITIGNORE_CATALOG_CACHE = {"loaded": False, "catalog": None}
+_PROFILE_SKIP_DIRS = {".git", "bin", "obj", "node_modules", ".vs",
+                      "artifacts", "TestResults", "dist", ".angular",
+                      VENV_TOOLS_DIR, ".slopthreshold", VENV_DIR, "__pycache__"}
+_AUTO_MODES = ("auto", "auto-with-negations", "auto-anchoring-aware",
+               "owned-repo-gitignore-or-exclude")
+
+
+def _load_gitignore_catalog():
+    """Runtime gitignore adoption catalog beside zh.py, or None.
+
+    The catalog maps repo profiles to ignore sections with provenance
+    comments (extracted from real adopter repos + online templates).
+    A missing or unparsable catalog falls back to GITIGNORE_BASELINE.
+    """
+    if _GITIGNORE_CATALOG_CACHE["loaded"]:
+        return _GITIGNORE_CATALOG_CACHE["catalog"]
+    _GITIGNORE_CATALOG_CACHE["loaded"] = True
+    path = HERE / GITIGNORE_CATALOG_NAME
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not str(catalog.get("schema", "")).startswith(
+            "slopthreshold.gitignore-adoption-catalog/"):
+        return None
+    _GITIGNORE_CATALOG_CACHE["catalog"] = catalog
+    return catalog
+
+
+def _scan_profile_markers(target):
+    markers = {"dotnet": False, "angular": False, "node": False,
+               "python": False, "packages": False, "automation": False,
+               "infra": False, "docs": False}
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames if d not in _PROFILE_SKIP_DIRS]
+        depth = len(pathlib.Path(dirpath).relative_to(target).parts)
+        if depth > 6:
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            seen += 1
+            if seen > 20000:
+                return markers
+            _mark_profile_file(markers, name)
+    return markers
+
+
+def _mark_profile_file(markers, name):
+    lower = name.lower()
+    if lower.endswith((SLN_SUFFIX, CSPROJ_SUFFIX, ".fsproj")) or lower == "directory.packages.props":
+        markers["dotnet"] = True
+    elif lower == "angular.json":
+        markers["angular"] = True
+    elif lower == PACKAGE_JSON:
+        markers["node"] = True
+    elif lower == PYPROJECT_TOML or lower.startswith("requirements"):
+        markers["python"] = True
+    elif lower.endswith(".nuspec"):
+        markers["packages"] = True
+    elif lower.startswith(("playwright.config.", "cypress.config.")):
+        markers["automation"] = True
+    elif lower.endswith((".bicep", ".tf")) or lower == "azure-pipelines.yml":
+        markers["infra"] = True
+    elif lower == "docfx.json":
+        markers["docs"] = True
+
+
+def _gitignore_profile(target, catalog):
+    markers = _scan_profile_markers(target)
+    if markers["dotnet"] and markers["angular"]:
+        profile = "dotnet-angular-monorepo"
+    elif markers["angular"]:
+        profile = "angular-frontend"
+    elif markers["dotnet"]:
+        profile = "dotnet-backend"
+    elif markers["node"]:
+        profile = "node-frontend"
+    elif markers["python"]:
+        profile = "python-tooling"
+    elif markers["packages"]:
+        profile = "dotnet-packages"
+    elif markers["automation"]:
+        profile = "automation-tests"
+    elif markers["infra"]:
+        profile = "infra-azure-terraform"
+    elif markers["docs"]:
+        profile = "docs-wiki"
+    else:
+        profile = "any-repo"
+    if profile not in catalog.get("repo_profiles", {}):
+        return "any-repo"
+    return profile
+
+
+def _catalog_category(catalog, category_id):
+    for category in catalog.get("categories", []):
+        if category.get("id") == category_id:
+            return category
+    return None
+
+
+def _render_gitignore_block(category, patterns):
+    comments = category.get("comment_block_to_write") or []
+    if len(comments) < 2:
+        return [f"{GITIGNORE_BLOCK_BEGIN}{category['id']} (SlopThreshold) >>>",
+                *patterns,
+                f"{GITIGNORE_BLOCK_END}{category['id']} <<<"]
+    return [*comments[:-1], *patterns, comments[-1]]
+
+
+def _render_gitignore_incoming(catalog, profile, neutral):
+    """Desired adoption content: profile marker + full category blocks.
+
+    _merge_gitignore compares this against the adopter file and keeps
+    only the patterns the adopter does not already cover.
+    """
+    lines = [f"{GITIGNORE_PROFILE_MARKER}{profile}"]
+    sections = catalog["repo_profiles"][profile]["apply_sections"]
+    for category_id in sections:
+        category = _catalog_category(catalog, category_id)
+        if category is None or category.get("adoption_mode") not in _AUTO_MODES:
+            continue
+        if neutral and category_id == "slopthreshold-tooling":
+            continue  # employer/neutral repos: .git/info/exclude instead
+        patterns = [p["pattern"] for p in category.get("adopt_patterns", [])]
+        if patterns:
+            lines += _render_gitignore_block(category, patterns)
+    return "\n".join(lines) + "\n"
+
+
+def _plan_git_files(entries, target=None, notes=None):
+    """ST-FMT-16/ST-GIT-04/05: line-ending attributes + catalog-driven
+    ignore sections, merged append-only into existing files. Adopter
+    lines are never edited, reordered or deleted."""
+    entries.append(_adopt_entry(None, ".gitattributes",
+                                content=GITATTRIBUTES_BASELINE.encode()))
+    catalog = _load_gitignore_catalog()
+    if catalog is None:
+        entries.append(_adopt_entry(None, GITIGNORE_NAME,
+                                    content=GITIGNORE_BASELINE.encode()))
+        if notes is not None:
+            notes.append("gitignore: catalog unavailable, flat baseline used")
+        return
+    root = target or pathlib.Path.cwd()
+    profile = _gitignore_profile(root, catalog)
+    neutral = ZH_CONFIG.get("neutral_guide") is True
+    incoming = _render_gitignore_incoming(catalog, profile, neutral)
+    entries.append(_adopt_entry(None, GITIGNORE_NAME,
+                                content=incoming.encode()))
+    if notes is not None:
+        sections = catalog["repo_profiles"][profile]["apply_sections"]
+        notes.append(f"gitignore: profile {profile}; catalog sections "
+                     f"{', '.join(sections)}")
+        manual = [cid for cid in sections
+                  if (_catalog_category(catalog, cid) or {}).get(
+                      "adoption_mode", "").startswith("manual")]
+        if manual:
+            notes.append("gitignore: manual-decision sections not applied "
+                         f"automatically: {', '.join(manual)}")
+        if neutral and "slopthreshold-tooling" in sections:
+            notes.append("gitignore: neutral repo - tooling patterns go to "
+                         ".git/info/exclude, not the committed .gitignore")
+
+
 def _plan_pip(entries):
     version = _zh_version()
     pin = f"slopthreshold=={version}" if version else "slopthreshold  # pin me: version unknown at adopt time"
     entries.append(_adopt_entry(None, REQ_TOOLS_NAME,
                                 content=(pin + "\n").encode()))
-    entries.append(_adopt_entry(None, ".gitignore", content=b".venv-tools/\n"))
 
 
 def _plan_wiring(source, entries):
@@ -1378,6 +1611,152 @@ def _plan_wiring(source, entries):
                 entries.append(_adopt_entry(script, f"scripts/{script.name}"))
 
 
+CODEOWNERS_REL = ".github/CODEOWNERS"
+DEPENDABOT_REL = ".github/dependabot.yml"
+CODEOWNERS_BEGIN = "# >>> zh adopt codeowners (SlopThreshold) >>>"
+CODEOWNERS_END = "# <<< zh adopt codeowners <<<"
+# ST-CI-06: workflow files are code. The gate's own wiring (hooks, the
+# zh pin, zh config) gets the same owner review.
+CODEOWNERS_PATHS = ("/.github/workflows/", "/.githooks/",
+                    "/requirements-tools.txt", "/zh.json")
+DEPENDABOT_COOLDOWN_DAYS = 5
+
+
+def _git_remote_owner(target):
+    """GitHub owner from the origin remote, or None."""
+    if target is None:
+        return None
+    code, out = run(["git", "remote", "get-url", "origin"], cwd=target)
+    if code != 0:
+        return None
+    match = re.search(r"github\.com[:/]([^/]+)/", out.strip())
+    return match.group(1) if match else None
+
+
+def _codeowners_block(owner, covered=()):
+    lines = [CODEOWNERS_BEGIN,
+             "# Added by zh adopt (ST-CI-06): workflow files are code and",
+             "# are reviewed like code; the gate wiring gets the same",
+             "# owner review. Existing lines were not modified."]
+    for path in CODEOWNERS_PATHS:
+        if path not in covered:
+            lines.append(f"{path} @{owner}")
+    lines.append(CODEOWNERS_END)
+    return lines
+
+
+def _strip_codeowners_block(text):
+    kept, in_block = [], False
+    for line in text.splitlines():
+        if line.strip() == CODEOWNERS_BEGIN:
+            in_block = True
+        elif line.strip() == CODEOWNERS_END:
+            in_block = False
+        elif not in_block:
+            kept.append(line)
+    return kept
+
+
+def _codeowners_covered(kept):
+    covered = set()
+    for line in kept:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        pattern = stripped.split()[0]
+        for path in CODEOWNERS_PATHS:
+            if pattern in (path, path.rstrip("/"), path.lstrip("/"),
+                           path.strip("/")):
+                covered.add(path)
+    return covered
+
+
+def _merge_codeowners(existing, incoming):
+    """Append-only marker-block merge; adopter lines preserved.
+
+    Paths the adopter already covers with any owner are not duplicated.
+    """
+    text = existing.decode("utf-8", "replace")
+    owner_match = re.search(r"@([\w-]+)\s*$", incoming.decode(
+        "utf-8", "replace"), re.MULTILINE)
+    if not owner_match:
+        return None, ["codeowners: no owner in incoming block"]
+    owner = owner_match.group(1)
+    kept = _strip_codeowners_block(text)
+    covered = _codeowners_covered(kept)
+    notes = []
+    if covered:
+        notes.append("codeowners: adopter already covers "
+                     + ", ".join(sorted(covered)) + "; not duplicated")
+    block = _codeowners_block(owner, covered)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    out_lines = kept + block
+    out = ("\n".join(out_lines) + "\n").encode()
+    if out == existing:
+        return existing, notes
+    notes.append("codeowners: zh adopt block written (ST-CI-06)")
+    return out, notes
+
+
+def _dependabot_ecosystems(target):
+    ecosystems = ["github-actions"]
+    if target is not None:
+        names = {p.name for p in target.iterdir()} if target.is_dir() else set()
+        if any(n.endswith((CSPROJ_SUFFIX, SLN_SUFFIX))
+               for n in names) or "Directory.Packages.props" in names:
+            ecosystems.append("nuget")
+        if PACKAGE_JSON in names:
+            ecosystems.append("npm")
+        if any(n.startswith("requirements") and n.endswith(".txt")
+               for n in names) or PYPROJECT_TOML in names:
+            ecosystems.append("pip")
+    return ecosystems
+
+
+def _dependabot_content(ecosystems):
+    lines = ["# Added by zh adopt: dependency updates wait out a release-age",
+             "# cooldown so compromised or broken releases are yanked",
+             "# before a bot PR proposes them. Security updates bypass it.",
+             "version: 2",
+             "updates:"]
+    for ecosystem in ecosystems:
+        lines += [f"  - package-ecosystem: {ecosystem}",
+                  "    directory: /",
+                  "    schedule:",
+                  "      interval: weekly",
+                  "    cooldown:",
+                  f"      default-days: {DEPENDABOT_COOLDOWN_DAYS}",
+                  "    open-pull-requests-limit: 5"]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _merge_dependabot(existing, incoming):
+    """Never rewrite adopter YAML: report the cooldown snippet instead."""
+    text = existing.decode("utf-8", "replace")
+    if "cooldown:" in text:
+        return existing, ["dependabot: cooldown already configured"]
+    return existing, [
+        "dependabot: existing dependabot.yml kept untouched; add a "
+        f"release-age cooldown to each updates entry: cooldown: "
+        f"{{default-days: {DEPENDABOT_COOLDOWN_DAYS}}}"]
+
+
+def _plan_security_files(entries, target=None, notes=None):
+    """Tier 2: CODEOWNERS for workflows (ST-CI-06) + Dependabot cooldown."""
+    owner = _git_remote_owner(target)
+    if owner:
+        content = ("\n".join(_codeowners_block(owner)) + "\n").encode()
+        entries.append(_adopt_entry(None, CODEOWNERS_REL, content=content))
+    elif notes is not None:
+        notes.append("codeowners: skipped - no GitHub origin remote to "
+                     "derive the owner from; add .github/CODEOWNERS "
+                     "covering /.github/workflows/ manually (ST-CI-06)")
+    entries.append(_adopt_entry(
+        None, DEPENDABOT_REL,
+        content=_dependabot_content(_dependabot_ecosystems(target))))
+
+
 def _plan_ai_pack(entries):
     root = pack_source()
     if not root:
@@ -1389,7 +1768,320 @@ def _plan_ai_pack(entries):
             entries.append(_adopt_entry(s, dst))
 
 
-def _collect_plan(source, kind, pip_mode):
+def _wiring_template_dir():
+    """ai-hooks-pack templates: vendored copy, pip bundle, or repo packs."""
+    candidates = [HERE / "ai-hooks-pack"]
+    root = pack_source()
+    if root:
+        candidates.append(root / "ai-hooks-pack")
+    candidates.append(HERE.parent / "packs" / "ai-hooks-pack")
+    required = [rel for _name, _dst, rel in WIRING_TARGETS] + [
+        AGENTS_BLOCK_TEMPLATE, "claude-code/CLAUDE.md"]
+    for candidate in candidates:
+        if all((candidate / rel).is_file() for rel in required):
+            return candidate
+    return None
+
+
+def _load_wiring_templates():
+    """{claude, codex, agents_block} from the pinned zh templates, or None."""
+    folder = _wiring_template_dir()
+    if folder is None:
+        return None
+    try:
+        templates = {}
+        for name, _dst, rel in WIRING_TARGETS:
+            templates[name] = json.loads(
+                (folder / rel).read_text(encoding="utf-8"))
+        templates["agents_block"] = (
+            folder / AGENTS_BLOCK_TEMPLATE).read_text(encoding="utf-8")
+        templates["claude_md"] = (
+            folder / "claude-code" / CLAUDE_MD_NAME).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    return templates
+
+
+def _required_hook_entries(template):
+    """[(event, matcher, command, timeout)] a wiring file must carry."""
+    required = []
+    for event, groups in (template.get("hooks") or {}).items():
+        for group in groups or []:
+            for hook in group.get("hooks") or []:
+                if hook.get("command"):
+                    required.append((event, group.get("matcher"),
+                                     hook["command"], hook.get("timeout")))
+    return required
+
+
+def _hook_group(hooks, event, matcher):
+    for group in hooks.get(event) or []:
+        if group.get("matcher") == matcher:
+            return group
+    group = {"hooks": []}
+    if matcher is not None:
+        group = {"matcher": matcher, "hooks": []}
+    hooks.setdefault(event, []).append(group)
+    return group
+
+
+def _ensure_hook_entries(data, required):
+    """Add/refresh required zh hook commands; adopter entries untouched."""
+    changes = []
+    hooks = data.setdefault("hooks", {})
+    for event, matcher, command, timeout in required:
+        group = _hook_group(hooks, event, matcher)
+        entries = group.setdefault("hooks", [])
+        found = next((h for h in entries if h.get("command") == command),
+                     None)
+        if found is None:
+            entry = {"type": "command", "command": command}
+            if timeout is not None:
+                entry["timeout"] = timeout
+            entries.append(entry)
+            changes.append(f"added {event} hook: {command}")
+        elif timeout is not None and found.get("timeout") != timeout:
+            found["timeout"] = timeout
+            changes.append(f"refreshed {event} hook timeout: {command}")
+    return changes
+
+
+def _wiring_file_state(path, required):
+    """(state, detail): missing | unparsable | current | stale."""
+    if not path.is_file():
+        return "missing", "not present"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "unparsable", "JSON does not parse"
+    probe = json.loads(json.dumps(data))
+    changes = _ensure_hook_entries(probe, required)
+    if changes:
+        return "stale", "; ".join(changes)
+    return "current", "zh hooks match the pinned templates"
+
+
+def _agents_block_state(path, block_text):
+    if not path.is_file():
+        return "missing", "AGENTS.md not present"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    start = text.find(AGENTS_BLOCK_BEGIN)
+    end = text.find(AGENTS_BLOCK_END)
+    if start == -1 or end == -1 or end < start:
+        return "missing", "no zh-hooks block"
+    current = text[start:end + len(AGENTS_BLOCK_END)]
+    if current.strip() == block_text.strip():
+        return "current", "zh-hooks block matches the pinned template"
+    return "stale", "zh-hooks block differs from the pinned template"
+
+
+def _wiring_states(target, templates):
+    states = {}
+    for name, dst, _rel in WIRING_TARGETS:
+        states[name] = _wiring_file_state(
+            target / dst, _required_hook_entries(templates[name]))
+    states["agents"] = _agents_block_state(
+        target / AGENTS_MD_NAME, templates["agents_block"])
+    states["claude_md"] = _claude_md_state(target / CLAUDE_MD_NAME)
+    return states
+
+
+def _claude_md_state(path):
+    if not path.is_file():
+        return "missing", "CLAUDE.md not present"
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if any(ln.strip() == "@AGENTS.md" for ln in text.splitlines()):
+        return "current", "imports AGENTS.md"
+    return "stale", "no @AGENTS.md import"
+
+
+def _merge_agent_wiring(existing, incoming):
+    """Adopt merger for .claude/settings.json / .codex/hooks.json:
+    ensure the template zh hooks, preserve every adopter key."""
+    try:
+        data = json.loads(existing.decode("utf-8", "replace"))
+        template = json.loads(incoming.decode("utf-8", "replace"))
+    except ValueError:
+        return None, ["existing wiring JSON could not be parsed"]
+    changes = _ensure_hook_entries(data, _required_hook_entries(template))
+    if not changes:
+        return existing, []
+    merged = (json.dumps(data, indent=2) + "\n").encode()
+    return merged, [f"agent wiring: {c}" for c in changes]
+
+
+def _merge_agents_block(existing, incoming):
+    """Adopt merger for AGENTS.md: replace/append only the managed
+    zh-hooks block; adopter text outside the markers is preserved."""
+    text = existing.decode("utf-8", "replace")
+    block = incoming.decode("utf-8", "replace").strip()
+    start = text.find(AGENTS_BLOCK_BEGIN)
+    end = text.find(AGENTS_BLOCK_END)
+    if start != -1 and end != -1 and end > start:
+        merged = text[:start] + block + text[end + len(AGENTS_BLOCK_END):]
+        if merged == text:
+            return existing, []
+        return merged.encode(), ["agent wiring: refreshed zh-hooks block"]
+    out = text
+    if out and not out.endswith("\n"):
+        out += "\n"
+    if out:
+        out += "\n"
+    return (out + block + "\n").encode(), ["agent wiring: added zh-hooks block"]
+
+
+def _merge_claude_md(existing, incoming):
+    """Adopt merger for CLAUDE.md: ensure the @AGENTS.md import line;
+    adopter text is preserved (append-only)."""
+    text = existing.decode("utf-8", "replace")
+    if any(ln.strip() == "@AGENTS.md" for ln in text.splitlines()):
+        return existing, []
+    out = text
+    if out and not out.endswith("\n"):
+        out += "\n"
+    if out:
+        out += "\n"
+    return (out + "@AGENTS.md\n").encode(), [
+        "agent wiring: added @AGENTS.md import to CLAUDE.md"]
+
+
+def _install_claude_md(target, template_text):
+    path = target / CLAUDE_MD_NAME
+    if not path.is_file():
+        path.write_text(template_text, encoding="utf-8")
+        return "CLAUDE.md: created (imports AGENTS.md)", True
+    merged, notes = _merge_claude_md(path.read_bytes(),
+                                     template_text.encode())
+    if merged == path.read_bytes():
+        return "CLAUDE.md: @AGENTS.md import current", True
+    path.write_bytes(merged)
+    return f"CLAUDE.md: {notes[0]}", True
+
+
+def _install_wiring_file(target, dst, template):
+    path = target / dst
+    required = _required_hook_entries(template)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return f"{dst}: SKIPPED - existing JSON does not parse; fix it, then rerun", False
+        action = "updated"
+    else:
+        data, action = {}, "created"
+    changes = _ensure_hook_entries(data, required)
+    if not changes and action == "updated":
+        return f"{dst}: current", True
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return f"{dst}: {action} ({'; '.join(changes)})", True
+
+
+def _install_agents_block(target, block_text):
+    path = target / AGENTS_MD_NAME
+    if not path.is_file():
+        path.write_text(block_text.strip() + "\n", encoding="utf-8")
+        return "AGENTS.md: created with zh-hooks block", True
+    merged, notes = _merge_agents_block(
+        path.read_bytes(), block_text.encode())
+    if merged == path.read_bytes():
+        return "AGENTS.md: zh-hooks block current", True
+    path.write_bytes(merged)
+    return f"AGENTS.md: {notes[0]}", True
+
+
+def hooks_install(target=None):
+    """Recreate agent wiring from the pinned zh templates (idempotent).
+
+    Writes only .claude/settings.json, .codex/hooks.json and the
+    managed AGENTS.md block - no style-guide merge, no props changes -
+    so adopter repos can gitignore the wiring and recreate it after
+    scripts/install-tools.sh installs the pinned zh.
+    """
+    root = target or pathlib.Path.cwd()
+    templates = _load_wiring_templates()
+    if templates is None:
+        print("zh hooks install: wiring templates not found - reinstall "
+              "zh (scripts/install-tools.sh) so the ai-hooks-pack ships "
+              "with the pinned version", file=sys.stderr)
+        return 2
+    ok = True
+    for name, dst, _rel in WIRING_TARGETS:
+        line, good = _install_wiring_file(root, dst, templates[name])
+        print(line)
+        ok = ok and good
+    line, good = _install_agents_block(root, templates["agents_block"])
+    print(line)
+    ok = ok and good
+    line, good = _install_claude_md(root, templates["claude_md"])
+    print(line)
+    ok = ok and good
+    if (root / LEGACY_CURSOR_RULE).is_file():
+        print(f"note: {LEGACY_CURSOR_RULE} is superseded by the AGENTS.md "
+              "zh-hooks block (Cursor reads AGENTS.md natively) - safe "
+              "to delete")
+    print("Wiring is recreatable: the paths are covered by the "
+          "agent-wiring section of the zh adopt .gitignore catalog.")
+    return 0 if ok else 1
+
+
+def hooks_status(target=None):
+    root = target or pathlib.Path.cwd()
+    templates = _load_wiring_templates()
+    if templates is None:
+        print("zh hooks status: wiring templates not found - reinstall zh",
+              file=sys.stderr)
+        return 2
+    states = _wiring_states(root, templates)
+    labels = {"claude": CLAUDE_SETTINGS_REL,
+              "codex": CODEX_HOOKS_REL, "agents": "AGENTS.md block",
+              "claude_md": "CLAUDE.md import"}
+    all_current = True
+    for name, (state, detail) in states.items():
+        print(f"{labels[name]}: {state} ({detail})")
+        all_current = all_current and state == "current"
+    if (root / LEGACY_CURSOR_RULE).is_file():
+        print(f"{LEGACY_CURSOR_RULE}: legacy (superseded by AGENTS.md block)")
+    if not all_current:
+        print("Fix: zh hooks install")
+    return 0 if all_current else 1
+
+
+def hooks_cmd(args):
+    action = getattr(args, "kind", None) or "status"
+    if action == "install":
+        return hooks_install()
+    if action == "status":
+        return hooks_status()
+    print("usage: zh hooks install|status", file=sys.stderr)
+    return 2
+
+
+def _doctor_wiring_row():
+    templates = _load_wiring_templates()
+    if templates is None:
+        return result("wiring", "skip",
+                      "wiring templates unavailable - reinstall zh "
+                      "(scripts/install-tools.sh)")
+    root = pathlib.Path.cwd()
+    states = _wiring_states(root, templates)
+    legacy = (root / LEGACY_CURSOR_RULE).is_file()
+    legacy_note = ("; legacy .cursor/rules/slopthreshold.mdc superseded "
+                   "by the AGENTS.md block - safe to delete") if legacy else ""
+    if all(state == "current" for state, _d in states.values()):
+        return result("wiring", "pass",
+                      "agent hooks + AGENTS.md block current" + legacy_note)
+    adopted = any((root / marker).exists() for marker in
+                  (".githooks", ZH_JSON_NAME, REQ_TOOLS_NAME, "tools/zh.py"))
+    detail = "; ".join(f"{name} {state}" for name, (state, _d)
+                       in states.items() if state != "current")
+    if not adopted and all(state == "missing" for state, _d in states.values()):
+        return result("wiring", "skip", "not adopted - run zh adopt")
+    return result("wiring", "fail",
+                  f"{detail} - run zh hooks install" + legacy_note)
+
+
+def _collect_plan(source, kind, pip_mode, target=None):
     entries, notes = [], []
     _plan_editorconfig(source, kind, entries)
     _plan_frontend(source, kind, entries, notes)
@@ -1400,6 +2092,8 @@ def _collect_plan(source, kind, pip_mode):
         _plan_tools(source, entries)
     _plan_wiring(source, entries)
     _plan_ai_pack(entries)
+    _plan_git_files(entries, target=target, notes=notes)
+    _plan_security_files(entries, target=target, notes=notes)
     return entries, notes
 
 
@@ -1421,7 +2115,168 @@ def _dirty_paths():
     return paths
 
 
+def _norm_pattern(pattern):
+    """Coverage-normal form: character classes folded, anchoring kept."""
+    out = pattern.strip()
+    for cls, ch in (("[Bb]", "b"), ("[Oo]", "o"), ("[Dd]", "d"),
+                    ("[Rr]", "r"), ("[Ll]", "l"), ("[Tt]", "t"),
+                    ("[Cc]", "c")):
+        out = out.replace(cls, ch)
+    return out
+
+
+def _pattern_covers(existing, adopt):
+    """True when an adopter pattern already covers an adopt pattern."""
+    if existing == adopt:
+        return True
+    e_norm, a_norm = _norm_pattern(existing), _norm_pattern(adopt)
+    if e_norm == a_norm:
+        return True
+    # Unanchored name covers the same name anchored at the root and
+    # nested occurrences (dist/ covers /dist and Front/App/dist/).
+    if not e_norm.startswith("/") and "*" not in e_norm:
+        if e_norm.rstrip("/") == a_norm.strip("/").rstrip("/"):
+            return True
+        if a_norm.endswith("/" + e_norm):
+            return True
+    return "*" in e_norm and fnmatch.fnmatchcase(a_norm, e_norm)
+
+
+def _negation_conflict(adopt_pattern, adopter_patterns, adopt_set):
+    """Adopter !pattern that re-includes what adopt_pattern would ignore.
+
+    Negations that are themselves adopt patterns (the .env.* /
+    !.env.example pair) are intended and never conflicts.
+    """
+    if adopt_pattern.startswith("!"):
+        return None
+    for existing in adopter_patterns:
+        if not existing.startswith("!") or existing in adopt_set:
+            continue
+        target = existing[1:]
+        adopt_dir = adopt_pattern.rstrip("/")
+        if _pattern_covers(adopt_pattern, target) or fnmatch.fnmatchcase(
+                target.rstrip("/"), adopt_dir) or target.rstrip(
+                "/").startswith(adopt_dir + "/"):
+            return existing
+    return None
+
+
+def _split_gitignore_blocks(text):
+    """Split adopter lines from zh adopt marker blocks.
+
+    Returns (adopter_lines, blocks) where blocks maps category id to
+    its pattern lines. Adopter lines keep their exact content.
+    """
+    adopter, blocks, current = [], {}, None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(GITIGNORE_BLOCK_BEGIN):
+            current = stripped[len(GITIGNORE_BLOCK_BEGIN):].split(" ")[0]
+            blocks.setdefault(current, [])
+            continue
+        if stripped.startswith(GITIGNORE_BLOCK_END):
+            current = None
+            continue
+        if current is None:
+            adopter.append(line)
+        elif stripped and not stripped.startswith("#"):
+            blocks[current].append(stripped)
+    return adopter, blocks
+
+
+def _parse_incoming_blocks(incoming_text):
+    profile, blocks, current = None, {}, None
+    for line in incoming_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(GITIGNORE_PROFILE_MARKER):
+            profile = stripped[len(GITIGNORE_PROFILE_MARKER):].strip()
+        elif stripped.startswith(GITIGNORE_BLOCK_BEGIN):
+            current = stripped[len(GITIGNORE_BLOCK_BEGIN):].split(" ")[0]
+            blocks.setdefault(current, [])
+        elif stripped.startswith(GITIGNORE_BLOCK_END):
+            current = None
+        elif current is not None and stripped and not stripped.startswith("#"):
+            blocks[current].append(stripped)
+    return profile, blocks
+
+
+def _desired_block_patterns(patterns, adopter_patterns, adopt_set, notes,
+                            category_id):
+    desired, covered = [], 0
+    for pattern in patterns:
+        if any(_pattern_covers(e, pattern) for e in adopter_patterns):
+            covered += 1
+            continue
+        conflict = _negation_conflict(pattern, adopter_patterns, adopt_set)
+        if conflict:
+            notes.append(f"gitignore[{category_id}]: skipped {pattern} - "
+                         f"adopter negation {conflict} re-includes it; "
+                         "human decision needed")
+            continue
+        desired.append(pattern)
+    return desired, covered
+
+
+def _render_catalog_blocks(wanted, adopter_patterns, adopt_set, catalog,
+                           profile):
+    notes, rendered = [], []
+    for category_id, patterns in wanted.items():
+        desired, covered = _desired_block_patterns(
+            patterns, adopter_patterns, adopt_set, notes, category_id)
+        if covered:
+            notes.append(f"gitignore[{category_id}]: {covered} pattern(s) "
+                         "already covered by adopter lines")
+        if not desired:
+            continue
+        category = _catalog_category(catalog, category_id) or {"id": category_id}
+        rendered += _render_gitignore_block(category, desired)
+        notes.append(f"gitignore[{category_id}]: {len(desired)} pattern(s) "
+                     f"in adoption block (profile {profile})")
+    return rendered, notes
+
+
+def _finish_catalog_merge(existing, text, adopter_lines, rendered, notes):
+    if GITIGNORE_BLOCK_BEGIN not in text:
+        # Append-only path: adopter bytes preserved exactly; the sole
+        # normalization is one final newline before the blocks.
+        if not rendered:
+            return existing, notes
+        out = text
+        if out and not out.endswith("\n"):
+            out += "\n"
+        return (out + "\n".join(rendered) + "\n").encode(), notes
+    # Re-adopt path: rewrite only adoption-owned marker blocks; adopter
+    # line contents are preserved (line endings normalize to LF).
+    kept = list(adopter_lines)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    out_lines = kept + rendered
+    out = ("\n".join(out_lines) + "\n").encode() if out_lines else b""
+    if out == existing:
+        return existing, notes
+    return out, notes
+
+
+def _merge_gitignore_catalog(existing, incoming):
+    text = existing.decode("utf-8", "replace")
+    profile, wanted = _parse_incoming_blocks(incoming.decode("utf-8", "replace"))
+    catalog = _load_gitignore_catalog()
+    if profile is None or catalog is None:
+        return None
+    adopter_lines, _old_blocks = _split_gitignore_blocks(text)
+    adopter_patterns = {ln.strip() for ln in adopter_lines
+                        if ln.strip() and not ln.strip().startswith("#")}
+    adopt_set = {p for pats in wanted.values() for p in pats}
+    rendered, notes = _render_catalog_blocks(
+        wanted, adopter_patterns, adopt_set, catalog, profile)
+    return _finish_catalog_merge(existing, text, adopter_lines, rendered, notes)
+
+
 def _merge_gitignore(existing, incoming):
+    merged = _merge_gitignore_catalog(existing, incoming)
+    if merged is not None:
+        return merged
     text = existing.decode("utf-8", "replace")
     added = [ln for ln in incoming.decode().splitlines()
              if ln.strip() and ln.strip() not in text]
@@ -1430,6 +2285,84 @@ def _merge_gitignore(existing, incoming):
     if text and not text.endswith("\n"):
         text += "\n"
     return (text + "\n".join(added) + "\n").encode(), [f"appended {', '.join(added)}"]
+
+
+def _tracked_ignore_commands(target):
+    """git rm --cached commands for tracked files the ignore rules match.
+
+    Adoption never untracks silently; this only reports (ST-GIT-05).
+    """
+    if not (target / ".git").exists():
+        return []
+    git_bin = shutil.which("git")
+    if not git_bin:
+        return []
+    try:
+        listed = subprocess.run([git_bin, "ls-files"], cwd=target,
+                                capture_output=True, text=True, timeout=60)
+        if listed.returncode != 0 or not listed.stdout.strip():
+            return []
+        checked = subprocess.run(
+            [git_bin, "check-ignore", "--no-index", "--stdin"], cwd=target,
+            input=listed.stdout, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    matched = [ln for ln in checked.stdout.splitlines() if ln.strip()]
+    if not matched:
+        return []
+    shown = matched[:20]
+    commands = [f"git rm --cached -- {path}" for path in shown]
+    if len(matched) > len(shown):
+        commands.append(f"# ... and {len(matched) - len(shown)} more tracked "
+                        "file(s) match the ignore rules")
+    return commands
+
+
+def _legacy_cursor_rule_step(target, force):
+    """Migration: AGENTS.md replaces the legacy Cursor rule.
+
+    Removal is reported, never silent: without --force the file stays
+    and the exact removal command is reported; with --force the file
+    is backed up (adopt backup area) and removed.
+    """
+    path = target / LEGACY_CURSOR_RULE
+    if not path.is_file():
+        return []
+    if not force:
+        return [f"legacy {LEGACY_CURSOR_RULE} superseded by the AGENTS.md "
+                f"zh-hooks block - remove with: git rm {LEGACY_CURSOR_RULE} "
+                "(or rerun adopt --force)"]
+    _backup(target, LEGACY_CURSOR_RULE)
+    path.unlink()
+    return [f"legacy {LEGACY_CURSOR_RULE} removed (backup in "
+            f"{ADOPT_BACKUP}); AGENTS.md zh-hooks block carries the "
+            "Cursor instructions now"]
+
+
+def _write_git_exclude(target, patterns):
+    """Append tooling patterns to .git/info/exclude (neutral repos)."""
+    info = target / ".git" / "info"
+    if not info.is_dir():
+        return []
+    exclude = info / "exclude"
+    try:
+        text = exclude.read_text(encoding="utf-8", errors="replace") \
+            if exclude.is_file() else ""
+    except OSError:
+        return []
+    have = {ln.strip() for ln in text.splitlines()}
+    added = [p for p in patterns if p not in have]
+    if not added:
+        return []
+    if text and not text.endswith("\n"):
+        text += "\n"
+    block = ("# zh adopt: local tooling state (neutral repo - kept out of "
+             "the committed .gitignore)\n" + "\n".join(added) + "\n")
+    try:
+        exclude.write_text(text + block, encoding="utf-8")
+    except OSError:
+        return []
+    return [f".git/info/exclude: appended {', '.join(added)}"]
 
 
 def _merge_requirements(existing, incoming):
@@ -1677,8 +2610,19 @@ def _merge_editorconfig(existing, incoming):
 
 def _merger_for(dst_rel):
     name = pathlib.Path(dst_rel).name
-    if name == ".gitignore":
+    if name in (GITIGNORE_NAME, ".gitattributes"):
+        # Both are line-oriented rule files: append missing lines only.
         return _merge_gitignore
+    if dst_rel in (CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL):
+        return _merge_agent_wiring
+    if name == AGENTS_MD_NAME:
+        return _merge_agents_block
+    if name == CLAUDE_MD_NAME:
+        return _merge_claude_md
+    if dst_rel == CODEOWNERS_REL:
+        return _merge_codeowners
+    if dst_rel == DEPENDABOT_REL:
+        return _merge_dependabot
     if name == REQ_TOOLS_NAME:
         return _merge_requirements
     if name == DIRECTORY_PACKAGES_PROPS:
@@ -2068,7 +3012,11 @@ def _write_merge_brief(target, conflicts, merge_notes, cpm_lines=()):
 
 def _apply_entry(entry, action, merged, target, force):
     dst = target / entry["dst"]
-    executable = entry["dst"].startswith(".githooks/")
+    # ST-GIT-07 dogfood: copied hooks and shell scripts must land with
+    # the executable bit or the adopter repo fails its own git gate.
+    executable = entry["dst"].startswith(".githooks/") or (
+        entry["dst"].startswith("scripts/")
+        and entry["dst"].endswith(".sh"))
     if action == "new" or force:
         if dst.is_file():
             _backup(target, entry["dst"])
@@ -2168,6 +3116,28 @@ def _set_adopt_context(target, entries, args):
               "house pins and the house feed stay out (neutral wins)")
 
 
+def _apply_adopt_plan(plan, target, force):
+    conflicts, merge_notes = [], []
+    for entry, action, merged, entry_notes in plan:
+        _apply_entry(entry, action, merged, target, force)
+        if action == "conflict" and not force:
+            conflicts.append({"dst": entry["dst"], "notes": entry_notes})
+        merge_notes += [f"{entry['dst']}: {n}" for n in entry_notes
+                        if action == "merge"]
+    return conflicts, merge_notes
+
+
+def _report_tracked_ignores(target):
+    tracked = _tracked_ignore_commands(target)
+    if not tracked:
+        return []
+    print("Tracked files match the ignore rules - untrack them "
+          "explicitly (adoption never untracks silently):")
+    for command in tracked:
+        print(f"  {command}")
+    return [f"tracked-despite-ignore: {c}" for c in tracked]
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -2177,7 +3147,7 @@ def adopt(args):
     kind = args.kind
     pip_mode = getattr(args, "pip", False)
     force = getattr(args, "force", False)
-    entries, notes = _collect_plan(source, kind, pip_mode)
+    entries, notes = _collect_plan(source, kind, pip_mode, target=target)
     _set_adopt_context(target, entries, args)
     dirty = set() if force else _dirty_paths()
     plan = []
@@ -2188,13 +3158,15 @@ def adopt(args):
     if getattr(args, "plan", False):
         print("Plan only: nothing written. Run without --plan to apply.")
         return 0
-    conflicts, merge_notes = [], []
-    for entry, action, merged, entry_notes in plan:
-        _apply_entry(entry, action, merged, target, force)
-        if action == "conflict" and not force:
-            conflicts.append({"dst": entry["dst"], "notes": entry_notes})
-        merge_notes += [f"{entry['dst']}: {n}" for n in entry_notes
-                        if action == "merge"]
+    conflicts, merge_notes = _apply_adopt_plan(plan, target, force)
+    if _ADOPT_CONTEXT.get("neutral"):
+        merge_notes += _write_git_exclude(
+            target, [".venv-tools/", ".slopthreshold/"])
+    legacy_notes = _legacy_cursor_rule_step(target, force)
+    for note in legacy_notes:
+        print(f"note: {note}")
+    merge_notes += legacy_notes
+    merge_notes += _report_tracked_ignores(target)
     cpm_lines = _adopt_cpm_step(target, args)
     if conflicts or merge_notes or cpm_lines:
         _write_merge_brief(target, conflicts, merge_notes, cpm_lines)
@@ -2496,6 +3468,7 @@ def doctor(args):
     rows.append(result("health", "pass" if find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT) else "skip", ""))
     hook = pathlib.Path(".githooks/pre-commit").is_file()
     rows.append(result("hook", "pass" if hook else "skip", "installed" if hook else "run zh adopt"))
+    rows.append(_doctor_wiring_row())
     rows.append(_doctor_config_row())
     rows.append(_doctor_packages_row())
     rows.append(_doctor_enforcement_row())
@@ -3181,7 +4154,7 @@ def _pack_check_output(root):
 
 def _pack_verify_commands(root):
     commands = []
-    skip_dirs = {".git", "node_modules", "bin", "obj", ".venv"}
+    skip_dirs = {".git", "node_modules", "bin", "obj", VENV_DIR}
     has_csproj = any(
         path.suffix == CSPROJ_SUFFIX
         for path in root.rglob("*")
@@ -3199,7 +4172,7 @@ def _pack_verify_commands(root):
     has_python_tests = any(
         (root / folder).is_dir() and any((root / folder).rglob("test_*.py"))
         for folder in ("tools", "tests", "test"))
-    if has_python_tests or (root / "pyproject.toml").is_file():
+    if has_python_tests or (root / PYPROJECT_TOML).is_file():
         commands.append("the repo's Python test command with its test count "
                         "(an empty discovery run is not evidence)")
     return commands
@@ -3455,7 +4428,7 @@ def review_pack(args):
 
 def _build_parser():
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
-    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "pdf", "skillspector", "review-pack"])
+    ap.add_argument("command", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "hooks", "pdf", "skillspector", "review-pack"])
     ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend), msg file path, or skills root (skillspector)")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
@@ -3511,6 +4484,8 @@ def _dispatch(args):
         return _run_msg(args)
     if args.command == "adopt":
         return _run_adopt(args)
+    if args.command == "hooks":
+        return hooks_cmd(args)
     if args.command == "doctor":
         return doctor(args)
     if args.command == "review-pack":
