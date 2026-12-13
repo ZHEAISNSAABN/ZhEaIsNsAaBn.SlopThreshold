@@ -5184,22 +5184,15 @@ def _purge_block_text(rel, text):
         text, (AGENTS_BLOCK_BEGIN,), (AGENTS_BLOCK_END,))
 
 
-def _purge_contained_path(root, path):
-    """Resolve a purge target and refuse anything outside the repo
-    root (symlinks included): purge deletes, so containment is
-    proven before any unlink/rmtree/write, never assumed."""
-    root_resolved = pathlib.Path(root).resolve()
-    resolved = pathlib.Path(path).resolve()
-    if resolved != root_resolved \
-            and not resolved.is_relative_to(root_resolved):
-        raise ValueError(
-            f"zh purge: refusing path outside repo root: {path}")
-    return resolved
-
-
-def _write_or_delete(root, path, lines):
+def _write_or_delete(root, rel, lines):
     """Write surviving lines; a file left empty was zh's alone."""
-    path = _purge_contained_path(root, path)
+    root_resolved = pathlib.Path(root).resolve()
+    path = (root_resolved / rel).resolve()
+    # Containment proven inline at the sink: purge deletes, so a
+    # target outside the repo root (symlinks included) is refused.
+    if not path.is_relative_to(root_resolved):
+        raise ValueError(
+            f"zh purge: refusing path outside repo root: {rel}")
     body = "\n".join(lines).strip("\n")
     if not body.strip():
         path.unlink()
@@ -5208,8 +5201,14 @@ def _write_or_delete(root, path, lines):
     return "modified"
 
 
-def _purge_json_wiring(root, path):
-    path = _purge_contained_path(root, path)
+def _purge_json_wiring(root, rel):
+    root_resolved = pathlib.Path(root).resolve()
+    path = (root_resolved / rel).resolve()
+    # Containment proven inline at the sink: purge deletes, so a
+    # target outside the repo root (symlinks included) is refused.
+    if not path.is_relative_to(root_resolved):
+        raise ValueError(
+            f"zh purge: refusing path outside repo root: {rel}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -5242,11 +5241,17 @@ def _purge_hook_groups(groups):
     return kept
 
 
-def _purge_git_info(root, path):
+def _purge_git_info(root, rel):
     """Drop the zh adopt block/lines from .git/info/exclude|attributes.
     Adopt appended a headed block to exclude and bare attribute lines;
     both are removed, adopter lines stay."""
-    path = _purge_contained_path(root, path)
+    root_resolved = pathlib.Path(root).resolve()
+    path = (root_resolved / rel).resolve()
+    # Containment proven inline at the sink: purge deletes, so a
+    # target outside the repo root (symlinks included) is refused.
+    if not path.is_relative_to(root_resolved):
+        raise ValueError(
+            f"zh purge: refusing path outside repo root: {rel}")
     text = path.read_text(encoding="utf-8", errors="replace")
     baseline = set(GITATTRIBUTES_BASELINE.splitlines())
     kept, in_zh_block = [], False
@@ -5262,32 +5267,50 @@ def _purge_git_info(root, path):
         kept.append(line)
     if kept == text.splitlines():
         return "unchanged"
-    return _write_or_delete(root, path, kept) \
-        if path.name == "attributes" else _rewrite_info(root, path, kept)
+    return _write_or_delete(root, rel, kept) \
+        if path.name == "attributes" else _rewrite_info(root, rel, kept)
 
 
-def _rewrite_info(root, path, kept):
+def _rewrite_info(root, rel, kept):
     # .git/info/exclude is git's own file: never delete it, only
     # shrink it back to the adopter's lines.
-    path = _purge_contained_path(root, path)
+    root_resolved = pathlib.Path(root).resolve()
+    path = (root_resolved / rel).resolve()
+    # Containment proven inline at the sink: purge deletes, so a
+    # target outside the repo root (symlinks included) is refused.
+    if not path.is_relative_to(root_resolved):
+        raise ValueError(
+            f"zh purge: refusing path outside repo root: {rel}")
     body = "\n".join(kept).strip("\n")
     path.write_text(body + "\n" if body.strip() else "",
                     encoding="utf-8", newline="\n")
     return "modified"
 
 
-def _purge_pin(root, path):
-    path = _purge_contained_path(root, path)
+def _purge_pin(root, rel):
+    root_resolved = pathlib.Path(root).resolve()
+    path = (root_resolved / rel).resolve()
+    # Containment proven inline at the sink: purge deletes, so a
+    # target outside the repo root (symlinks included) is refused.
+    if not path.is_relative_to(root_resolved):
+        raise ValueError(
+            f"zh purge: refusing path outside repo root: {rel}")
     text = path.read_text(encoding="utf-8", errors="replace")
     kept = [ln for ln in text.splitlines()
             if not ln.strip().startswith(("slopthreshold", "--hash"))]
     if kept == text.splitlines():
         return "unchanged"
-    return _write_or_delete(root, path, kept)
+    return _write_or_delete(root, rel, kept)
 
 
-def _purge_adopt_key(root, path):
-    path = _purge_contained_path(root, path)
+def _purge_adopt_key(root, rel):
+    root_resolved = pathlib.Path(root).resolve()
+    path = (root_resolved / rel).resolve()
+    # Containment proven inline at the sink: purge deletes, so a
+    # target outside the repo root (symlinks included) is refused.
+    if not path.is_relative_to(root_resolved):
+        raise ValueError(
+            f"zh purge: refusing path outside repo root: {rel}")
     try:
         config = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -5303,7 +5326,14 @@ def _purge_adopt_key(root, path):
 
 
 def _purge_apply_item(root, item):
-    path = _purge_contained_path(root, root / item["path"])
+    rel = item["path"]
+    root_resolved = pathlib.Path(root).resolve()
+    path = (root_resolved / rel).resolve()
+    # Containment proven inline at the sink: purge deletes, so a
+    # target outside the repo root (symlinks included) is refused.
+    if not path.is_relative_to(root_resolved):
+        raise ValueError(
+            f"zh purge: refusing path outside repo root: {rel}")
     action = item["action"]
     if not path.exists():
         return "already gone"
@@ -5315,25 +5345,25 @@ def _purge_apply_item(root, item):
         return "deleted"
     if action == "block":
         text = path.read_text(encoding="utf-8", errors="replace")
-        return _write_or_delete(root, path, _purge_block_text(item["path"], text))
+        return _write_or_delete(root, rel, _purge_block_text(rel, text))
     if action == "claude-import":
         text = path.read_text(encoding="utf-8", errors="replace")
         kept = [ln for ln in text.splitlines()
                 if ln.strip() != AGENTS_IMPORT]
-        return _write_or_delete(root, path, kept)
+        return _write_or_delete(root, rel, kept)
     if action == "attributes":
         text = path.read_text(encoding="utf-8", errors="replace")
         baseline = set(GITATTRIBUTES_BASELINE.splitlines())
         kept = [ln for ln in text.splitlines()
                 if ln.strip() not in baseline]
-        return _write_or_delete(root, path, kept)
+        return _write_or_delete(root, rel, kept)
     if action == "json-wiring":
-        return _purge_json_wiring(root, path)
+        return _purge_json_wiring(root, rel)
     if action == "git-info":
-        return _purge_git_info(root, path)
+        return _purge_git_info(root, rel)
     if action == "pin":
-        return _purge_pin(root, path)
-    return _purge_adopt_key(root, path)
+        return _purge_pin(root, rel)
+    return _purge_adopt_key(root, rel)
 
 
 def _purge_empty_parents(root, items):
@@ -5342,9 +5372,14 @@ def _purge_empty_parents(root, items):
                      key=len, reverse=True)
     root_resolved = pathlib.Path(root).resolve()
     for rel in parents:
-        folder = _purge_contained_path(root, root / rel)
+        folder = (root_resolved / rel).resolve()
+        # Inline containment, as at every purge sink.
+        if not folder.is_relative_to(root_resolved):
+            continue
         while folder != root_resolved and folder.is_dir() \
                 and not any(folder.iterdir()):
+            if not folder.is_relative_to(root_resolved):
+                break
             folder.rmdir()
             folder = folder.parent
 
