@@ -2800,7 +2800,7 @@ def _group_on(enabled, selection, gid, notes):
     return True
 
 
-def _collect_install_entries(source, kind, pip_mode, enabled, entries,
+def _collect_install_entries(source, pip_mode, enabled, entries,
                              notes, on):
     """Pip pin or vendored tools entries, per install mode."""
     if pip_mode:
@@ -2832,7 +2832,7 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None):
     if on("style-guide"):
         _plan_starter(source, kind, entries)
     entries = _collect_install_entries(
-        source, kind, pip_mode, enabled, entries, notes, on)
+        source, pip_mode, enabled, entries, notes, on)
     if on("hooks-wiring"):
         _plan_wiring(source, entries)
     if on("skill-install"):
