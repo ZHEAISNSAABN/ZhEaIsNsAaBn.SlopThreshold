@@ -35,6 +35,9 @@ Composite commands (one per moment; humans and hooks run these):
   zh self-uninstall  remove the wrapper (--purge also removes ~/.zh)
   zh update      update the global fallback; --local [--to X.Y.Z]
                  explicitly moves this repo's pin (never automatic)
+  zh purge       remove this repo's adoption (plan by default;
+                 --yes local machinery, --tracked stages committed
+                 artifacts for your commit, --commit "msg" commits)
   zh --version   version + which zh answered (repo pin or global)
 
 Every command is a thin wrapper: the real work stays in the existing
@@ -5017,6 +5020,390 @@ def _ensure_global_zh(home=None, upgrade=False):
     return True, version or "installed"
 
 
+# --- zh purge: remove a local adoption ---------------------------------
+#
+# The inverse of adopt, driven by the recorded preferences and the
+# feature-group registry: anything not in the registry is untouchable.
+# Local machinery goes with --yes; tracked artifacts (the committed
+# contract) only under --tracked, staged for the user's own commit -
+# purge never commits unless --commit "message" says so explicitly.
+
+_PURGE_BLOCK_FILES = {
+    GITIGNORE_NAME: "gitignore",
+    CODEOWNERS_REL: "codeowners",
+    AGENTS_MD_NAME: "skill-install",
+}
+_PURGE_JSON_WIRING = (CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL)
+
+
+def _purge_item(items, seen, group, rel, action, tracked):
+    key = (rel, action)
+    if key in seen:
+        return
+    seen.add(key)
+    items.append({"group": group, "path": rel, "action": action,
+                  "tracked": tracked})
+
+
+def _purge_expand(root, pattern):
+    """Registry file pattern -> existing repo-relative paths."""
+    if "*" in pattern:
+        return sorted(
+            p.relative_to(root).as_posix()
+            for p in root.glob(pattern)
+            if p.is_file() or p.is_dir())
+    return [pattern] if (root / pattern).exists() else []
+
+
+def _purge_registry_items(root, prefs, tracked_paths):
+    items, seen = [], set()
+    decisions = _recorded_decisions(prefs) if prefs else \
+        dict.fromkeys(FEATURE_GROUP_IDS, True)
+    for group in FEATURE_GROUPS:
+        if not decisions.get(group["id"]):
+            continue
+        for pattern in group["files"]:
+            for rel in _purge_expand(root, pattern):
+                _purge_registry_file(items, seen, group["id"], rel,
+                                     tracked_paths)
+    return items, seen
+
+
+def _purge_registry_file(items, seen, gid, rel, tracked_paths):
+    tracked = rel in tracked_paths
+    if rel in _PURGE_BLOCK_FILES:
+        _purge_item(items, seen, gid, rel, "block", tracked)
+    elif rel in _PURGE_JSON_WIRING:
+        _purge_item(items, seen, gid, rel, "json-wiring", tracked)
+    elif rel == CLAUDE_MD_NAME:
+        _purge_item(items, seen, gid, rel, "claude-import", tracked)
+    elif rel == GITATTRIBUTES_NAME:
+        _purge_item(items, seen, gid, rel, "attributes", tracked)
+    elif rel == REQ_TOOLS_NAME:
+        _purge_item(items, seen, gid, rel, "pin", tracked)
+    else:
+        _purge_item(items, seen, gid, rel, "delete", tracked)
+
+
+def _purge_items(root):
+    """Every adoption artifact purge may touch, grouped by feature."""
+    prefs, _error = _read_adopt_prefs(root)
+    smell = (prefs or {}).get("smell") or "smelly"
+    tracked_paths = _tracked_paths(root)
+    items, seen = _purge_registry_items(root, prefs, tracked_paths)
+    for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
+                     (".slopthreshold", "baseline")):
+        if (root / rel).exists():
+            _purge_item(items, seen, gid, rel, "delete",
+                        rel in tracked_paths)
+    for rel in (".git/info/exclude", ".git/info/attributes"):
+        if (root / rel).is_file():
+            _purge_item(items, seen, "gitignore", rel, "git-info", False)
+    if (root / ZH_JSON_NAME).is_file():
+        action = "delete" if smell == "non-smelly" else "adopt-key"
+        _purge_item(items, seen, "preferences", ZH_JSON_NAME, action,
+                    ZH_JSON_NAME in tracked_paths)
+    return items, smell
+
+
+_PURGE_VERBS = {
+    "delete": "delete",
+    "block": "remove zh block from",
+    "json-wiring": "remove zh hook entries from",
+    "claude-import": "remove @AGENTS.md import from",
+    "attributes": "remove zh attribute lines from",
+    "pin": "remove slopthreshold pin from",
+    "git-info": "remove zh lines from",
+    "adopt-key": "remove adopt decisions from",
+}
+
+
+def _print_purge_plan(items, smell, tracked_flag):
+    print(f"zh purge plan (smell {smell}):")
+    current = None
+    for item in sorted(items, key=lambda i: (i["group"], i["path"])):
+        if item["group"] != current:
+            current = item["group"]
+            print(f"  {current}:")
+        tag = " [tracked]" if item["tracked"] else ""
+        held = " (held: needs --tracked)" \
+            if item["tracked"] and not tracked_flag else ""
+        print(f"    {_PURGE_VERBS[item['action']]} {item['path']}"
+              f"{tag}{held}")
+    if not items:
+        print("  nothing to purge - no adoption artifacts found")
+
+
+def _purge_dirty_paths(root, items):
+    """Tracked affected paths with uncommitted user edits: purge
+    refuses rather than eating work it cannot tell apart from its
+    own deletions."""
+    paths = sorted({i["path"] for i in items if i["tracked"]})
+    if not paths:
+        return []
+    code, out = run(["git", "status", "--porcelain", "--", *paths],
+                    cwd=root)
+    if code != 0:
+        return []
+    return [ln[3:].strip().strip('"') for ln in out.splitlines()
+            if ln.strip() and not ln.startswith("??")]
+
+
+def _strip_marker_blocks(text, begins, ends):
+    kept, depth = [], 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if any(stripped.startswith(b) for b in begins):
+            depth += 1
+            continue
+        if depth and any(stripped.startswith(e) for e in ends):
+            depth -= 1
+            continue
+        if not depth:
+            kept.append(line)
+    return kept
+
+
+def _purge_block_text(rel, text):
+    if rel == GITIGNORE_NAME:
+        kept = _strip_marker_blocks(
+            text, (GITIGNORE_BLOCK_BEGIN,), (GITIGNORE_BLOCK_END,))
+        kept = [ln for ln in kept
+                if not ln.strip().startswith(GITIGNORE_PROFILE_MARKER)]
+        return kept
+    if rel == CODEOWNERS_REL:
+        return _strip_codeowners_block(text)
+    return _strip_marker_blocks(
+        text, (AGENTS_BLOCK_BEGIN,), (AGENTS_BLOCK_END,))
+
+
+def _write_or_delete(path, lines):
+    """Write surviving lines; a file left empty was zh's alone."""
+    body = "\n".join(lines).strip("\n")
+    if not body.strip():
+        path.unlink()
+        return "deleted"
+    path.write_text(body + "\n", encoding="utf-8", newline="\n")
+    return "modified"
+
+
+def _purge_json_wiring(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "skipped (JSON does not parse)"
+    hooks = data.get("hooks") or {}
+    for event in list(hooks):
+        hooks[event] = _purge_hook_groups(hooks[event])
+        if not hooks[event]:
+            del hooks[event]
+    if hooks:
+        data["hooks"] = hooks
+    else:
+        data.pop("hooks", None)
+    if not data:
+        path.unlink()
+        return "deleted"
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return "modified"
+
+
+def _purge_hook_groups(groups):
+    kept = []
+    for group in groups or []:
+        entries = [h for h in group.get("hooks") or []
+                   if "zh.sh" not in (h.get("command") or "")
+                   and "zh hook" not in (h.get("command") or "")]
+        if entries:
+            group = dict(group, hooks=entries)
+            kept.append(group)
+    return kept
+
+
+def _purge_git_info(path):
+    """Drop the zh adopt block/lines from .git/info/exclude|attributes.
+    Adopt appended a headed block to exclude and bare attribute lines;
+    both are removed, adopter lines stay."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    baseline = set(GITATTRIBUTES_BASELINE.splitlines())
+    kept, in_zh_block = [], False
+    for line in text.splitlines():
+        if line.startswith("# zh adopt:"):
+            in_zh_block = True
+            continue
+        if in_zh_block and line.strip() and not line.startswith("#"):
+            continue
+        in_zh_block = False
+        if line.strip() in baseline:
+            continue
+        kept.append(line)
+    if kept == text.splitlines():
+        return "unchanged"
+    return _write_or_delete(path, kept) \
+        if path.name == "attributes" else _rewrite_info(path, kept)
+
+
+def _rewrite_info(path, kept):
+    # .git/info/exclude is git's own file: never delete it, only
+    # shrink it back to the adopter's lines.
+    body = "\n".join(kept).strip("\n")
+    path.write_text(body + "\n" if body.strip() else "",
+                    encoding="utf-8", newline="\n")
+    return "modified"
+
+
+def _purge_pin(path):
+    text = path.read_text(encoding="utf-8", errors="replace")
+    kept = [ln for ln in text.splitlines()
+            if not ln.strip().startswith(("slopthreshold", "--hash"))]
+    if kept == text.splitlines():
+        return "unchanged"
+    return _write_or_delete(path, kept)
+
+
+def _purge_adopt_key(path):
+    try:
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return "skipped (zh.json does not parse)"
+    if not isinstance(config, dict) or "adopt" not in config:
+        return "unchanged"
+    del config["adopt"]
+    if not config:
+        path.unlink()
+        return "deleted"
+    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    return "modified"
+
+
+def _purge_apply_item(root, item):
+    path = root / item["path"]
+    action = item["action"]
+    if not path.exists():
+        return "already gone"
+    if action == "delete":
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+        return "deleted"
+    if action == "block":
+        text = path.read_text(encoding="utf-8", errors="replace")
+        return _write_or_delete(path, _purge_block_text(item["path"], text))
+    if action == "claude-import":
+        text = path.read_text(encoding="utf-8", errors="replace")
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() != "@AGENTS.md"]
+        return _write_or_delete(path, kept)
+    if action == "attributes":
+        text = path.read_text(encoding="utf-8", errors="replace")
+        baseline = set(GITATTRIBUTES_BASELINE.splitlines())
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() not in baseline]
+        return _write_or_delete(path, kept)
+    if action == "json-wiring":
+        return _purge_json_wiring(path)
+    if action == "git-info":
+        return _purge_git_info(path)
+    if action == "pin":
+        return _purge_pin(path)
+    return _purge_adopt_key(path)
+
+
+def _purge_empty_parents(root, items):
+    parents = sorted({str(pathlib.PurePosixPath(i["path"]).parent)
+                      for i in items if "/" in i["path"]},
+                     key=len, reverse=True)
+    for rel in parents:
+        folder = root / rel
+        while folder != root and folder.is_dir() \
+                and not any(folder.iterdir()):
+            folder.rmdir()
+            folder = folder.parent
+
+
+def _purge_stage(root, paths):
+    if not paths:
+        return ""
+    code, out = run(["git", "add", "-A", "--", *paths], cwd=root)
+    if code != 0:
+        return f"git add failed: {out}"
+    _code, stat = run(["git", "diff", "--cached", "--stat", "--",
+                       *paths], cwd=root)
+    return stat
+
+
+def cmd_purge(args):
+    """Remove this repo's adoption. Plan by default; --yes executes
+    local machinery; tracked artifacts need --tracked and are staged,
+    never committed, unless --commit "message" is explicit."""
+    code, out = run(["git", "rev-parse", "--show-toplevel"])
+    root = pathlib.Path(out.strip()) if code == 0 and out.strip() \
+        else pathlib.Path.cwd()
+    commit_msg = getattr(args, "commit", None)
+    tracked_flag = getattr(args, "tracked", False) or bool(commit_msg)
+    execute = getattr(args, "yes", False) or bool(commit_msg)
+    items, smell = _purge_items(root)
+    _print_purge_plan(items, smell, tracked_flag)
+    if getattr(args, "plan", False) or not execute:
+        print("Plan only: nothing removed. zh purge --yes removes "
+              "local machinery; add --tracked for committed "
+              "artifacts (staged for your commit).")
+        return 0
+    dirty = _purge_dirty_paths(root, items)
+    if dirty:
+        print("zh purge: refusing - uncommitted edits in affected "
+              f"tracked paths: {', '.join(dirty)}; commit or stash "
+              "them first", file=sys.stderr)
+        return 2
+    held = [i for i in items if i["tracked"] and not tracked_flag]
+    staged_paths = []
+    for item in items:
+        if item["tracked"] and not tracked_flag:
+            continue
+        outcome = _purge_apply_item(root, item)
+        print(f"  {item['path']}: {outcome}")
+        if item["tracked"] and outcome in ("deleted", "modified"):
+            staged_paths.append(item["path"])
+    _purge_empty_parents(root, items)
+    stat = _purge_stage(root, staged_paths)
+    if stat:
+        print("staged for your commit:\n" + stat)
+    if commit_msg:
+        return _purge_commit(root, staged_paths, commit_msg, held)
+    _purge_verify(root, held)
+    return 0
+
+
+def _purge_commit(root, staged_paths, message, held):
+    if not staged_paths:
+        print("zh purge: nothing staged; no commit made")
+        _purge_verify(root, held)
+        return 0
+    code, out = run(["git", "commit", "-m", message, "--only", "--",
+                     *staged_paths], cwd=root)
+    if code != 0:
+        print(f"zh purge: commit failed: {out}", file=sys.stderr)
+        return 2
+    print(f"committed purge deletions: {message}")
+    _purge_verify(root, held)
+    return 0
+
+
+def _purge_verify(root, held):
+    if held:
+        print(f"verify: {len(held)} tracked artifact(s) remain "
+              "(zh purge --tracked stages their removal)")
+        return
+    code, out = run(["git", "status", "--porcelain"], cwd=root)
+    if code == 0 and not out.strip():
+        print("verify: repo clean - no adoption artifacts remain")
+    else:
+        print("verify: adoption artifacts removed; git status shows "
+              "only your own changes")
+
+
+
 def cmd_self_install(args):
     home = _global_zh_home()
     ok, detail = _ensure_global_zh(home)
@@ -5946,7 +6333,7 @@ def review_pack(args):
 
 def _build_parser():
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
-    ap.add_argument("command", nargs="?", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "hooks", "pdf", "skillspector", "review-pack", "self-install", "self-uninstall", "update", "version"])
+    ap.add_argument("command", nargs="?", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "hooks", "pdf", "skillspector", "review-pack", "self-install", "self-uninstall", "update", "version", "purge"])
     ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend), msg file path, or skills root (skillspector)")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
@@ -5966,6 +6353,9 @@ def _build_parser():
     ap.add_argument("--interactive", action="store_true", help="adopt: open the checkbox feature editor (TTY)")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written); self-install: overwrite a non-wrapper zh on PATH")
     ap.add_argument("--purge", action="store_true", help="self-uninstall: also remove the ~/.zh global fallback")
+    ap.add_argument("--yes", action="store_true", help="purge: execute local machinery removal (default is plan only)")
+    ap.add_argument("--tracked", action="store_true", help="purge: also remove tracked adoption artifacts, staged for your commit")
+    ap.add_argument("--commit", metavar="MESSAGE", help="purge: commit the staged purge deletions with this message (implies --yes --tracked)")
     ap.add_argument("--local", action="store_true", help="update: move this repo's requirements-tools.txt pin to the global version and reinstall .venv-tools")
     ap.add_argument("--to", dest="to_version", help="update --local: explicit target version instead of the global one")
     ap.add_argument("--version", action="store_true", help="print zh version and which zh answered (repo pin or global)")
@@ -5998,15 +6388,17 @@ def _composite_names(args):
     return names
 
 
+_SELF_COMMANDS = {"self-install": cmd_self_install,
+                  "self-uninstall": cmd_self_uninstall,
+                  "update": cmd_update, "purge": cmd_purge}
+
+
 def _dispatch(args):
     if getattr(args, "version", False) or args.command == "version":
         return cmd_version(args)
-    if args.command == "self-install":
-        return cmd_self_install(args)
-    if args.command == "self-uninstall":
-        return cmd_self_uninstall(args)
-    if args.command == "update":
-        return cmd_update(args)
+    handler = _SELF_COMMANDS.get(args.command)
+    if handler:
+        return handler(args)
     if args.command is None:
         _build_parser().print_help()
         return 2
