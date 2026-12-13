@@ -296,7 +296,7 @@ class CheckboxTests(unittest.TestCase):
         self.assertEqual(zh._checkbox_key(state, "enter"), "confirm")
         self.assertEqual(zh._checkbox_key(state, "q"), "cancel")
         self.assertEqual(zh._checkbox_key(state, "esc"), "cancel")
-        self.assertEqual(zh._checkbox_key(state, "x"), None)
+        self.assertIsNone(zh._checkbox_key(state, "x"))
 
 
 class AdoptIntegrationTests(unittest.TestCase):
