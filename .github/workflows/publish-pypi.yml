@@ -32,7 +32,7 @@ jobs:
   # Build + attest isolated in the reusable workflow (SLSA L3 pattern,
   # ST-CI-11); this caller holds no signing permission.
   build:
-    uses: ./.github/workflows/build-dist.yml
+    uses: $/.github/workflows/build-dist.yml
     permissions:
       contents: read
       id-token: write
