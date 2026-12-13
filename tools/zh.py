@@ -1609,6 +1609,144 @@ def _plan_wiring(source, entries):
                 entries.append(_adopt_entry(script, f"scripts/{script.name}"))
 
 
+CODEOWNERS_REL = ".github/CODEOWNERS"
+DEPENDABOT_REL = ".github/dependabot.yml"
+CODEOWNERS_BEGIN = "# >>> zh adopt codeowners (SlopThreshold) >>>"
+CODEOWNERS_END = "# <<< zh adopt codeowners <<<"
+# ST-CI-06: workflow files are code. The gate's own wiring (hooks, the
+# zh pin, zh config) gets the same owner review.
+CODEOWNERS_PATHS = ("/.github/workflows/", "/.githooks/",
+                    "/requirements-tools.txt", "/zh.json")
+DEPENDABOT_COOLDOWN_DAYS = 5
+
+
+def _git_remote_owner(target):
+    """GitHub owner from the origin remote, or None."""
+    if target is None:
+        return None
+    code, out = run(["git", "remote", "get-url", "origin"], cwd=target)
+    if code != 0:
+        return None
+    match = re.search(r"github\.com[:/]([^/]+)/", out.strip())
+    return match.group(1) if match else None
+
+
+def _codeowners_block(owner, covered=()):
+    lines = [CODEOWNERS_BEGIN,
+             "# Added by zh adopt (ST-CI-06): workflow files are code and",
+             "# are reviewed like code; the gate wiring gets the same",
+             "# owner review. Existing lines were not modified."]
+    for path in CODEOWNERS_PATHS:
+        if path not in covered:
+            lines.append(f"{path} @{owner}")
+    lines.append(CODEOWNERS_END)
+    return lines
+
+
+def _merge_codeowners(existing, incoming):
+    """Append-only marker-block merge; adopter lines preserved.
+
+    Paths the adopter already covers with any owner are not duplicated.
+    """
+    text = existing.decode("utf-8", "replace")
+    owner_match = re.search(r"@([\w-]+)\s*$", incoming.decode(
+        "utf-8", "replace"), re.MULTILINE)
+    if not owner_match:
+        return None, ["codeowners: no owner in incoming block"]
+    owner = owner_match.group(1)
+    kept, in_block = [], False
+    for line in text.splitlines():
+        if line.strip() == CODEOWNERS_BEGIN:
+            in_block = True
+            continue
+        if line.strip() == CODEOWNERS_END:
+            in_block = False
+            continue
+        if not in_block:
+            kept.append(line)
+    covered = set()
+    for line in kept:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        pattern = stripped.split()[0]
+        for path in CODEOWNERS_PATHS:
+            if pattern in (path, path.rstrip("/"), path.lstrip("/"),
+                           path.strip("/")):
+                covered.add(path)
+    notes = []
+    if covered:
+        notes.append("codeowners: adopter already covers "
+                     + ", ".join(sorted(covered)) + "; not duplicated")
+    block = _codeowners_block(owner, covered)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    out_lines = kept + block
+    out = ("\n".join(out_lines) + "\n").encode()
+    if out == existing:
+        return existing, notes
+    notes.append("codeowners: zh adopt block written (ST-CI-06)")
+    return out, notes
+
+
+def _dependabot_ecosystems(target):
+    ecosystems = ["github-actions"]
+    if target is not None:
+        names = {p.name for p in target.iterdir()} if target.is_dir() else set()
+        if any(n.endswith(".csproj") or n.endswith(".sln")
+               for n in names) or "Directory.Packages.props" in names:
+            ecosystems.append("nuget")
+        if "package.json" in names:
+            ecosystems.append("npm")
+        if any(n.startswith("requirements") and n.endswith(".txt")
+               for n in names) or "pyproject.toml" in names:
+            ecosystems.append("pip")
+    return ecosystems
+
+
+def _dependabot_content(ecosystems):
+    lines = ["# Added by zh adopt: dependency updates wait out a release-age",
+             "# cooldown so compromised or broken releases are yanked",
+             "# before a bot PR proposes them. Security updates bypass it.",
+             "version: 2",
+             "updates:"]
+    for ecosystem in ecosystems:
+        lines += [f"  - package-ecosystem: {ecosystem}",
+                  "    directory: /",
+                  "    schedule:",
+                  "      interval: weekly",
+                  "    cooldown:",
+                  f"      default-days: {DEPENDABOT_COOLDOWN_DAYS}",
+                  "    open-pull-requests-limit: 5"]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _merge_dependabot(existing, incoming):
+    """Never rewrite adopter YAML: report the cooldown snippet instead."""
+    text = existing.decode("utf-8", "replace")
+    if "cooldown:" in text:
+        return existing, ["dependabot: cooldown already configured"]
+    return existing, [
+        "dependabot: existing dependabot.yml kept untouched; add a "
+        f"release-age cooldown to each updates entry: cooldown: "
+        f"{{default-days: {DEPENDABOT_COOLDOWN_DAYS}}}"]
+
+
+def _plan_security_files(entries, target=None, notes=None):
+    """Tier 2: CODEOWNERS for workflows (ST-CI-06) + Dependabot cooldown."""
+    owner = _git_remote_owner(target)
+    if owner:
+        content = ("\n".join(_codeowners_block(owner)) + "\n").encode()
+        entries.append(_adopt_entry(None, CODEOWNERS_REL, content=content))
+    elif notes is not None:
+        notes.append("codeowners: skipped - no GitHub origin remote to "
+                     "derive the owner from; add .github/CODEOWNERS "
+                     "covering /.github/workflows/ manually (ST-CI-06)")
+    entries.append(_adopt_entry(
+        None, DEPENDABOT_REL,
+        content=_dependabot_content(_dependabot_ecosystems(target))))
+
+
 def _plan_ai_pack(entries):
     root = pack_source()
     if not root:
@@ -1945,6 +2083,7 @@ def _collect_plan(source, kind, pip_mode, target=None):
     _plan_wiring(source, entries)
     _plan_ai_pack(entries)
     _plan_git_files(entries, target=target, notes=notes)
+    _plan_security_files(entries, target=target, notes=notes)
     return entries, notes
 
 
@@ -2470,6 +2609,10 @@ def _merger_for(dst_rel):
         return _merge_agents_block
     if name == CLAUDE_MD_NAME:
         return _merge_claude_md
+    if dst_rel == CODEOWNERS_REL:
+        return _merge_codeowners
+    if dst_rel == DEPENDABOT_REL:
+        return _merge_dependabot
     if name == REQ_TOOLS_NAME:
         return _merge_requirements
     if name == DIRECTORY_PACKAGES_PROPS:

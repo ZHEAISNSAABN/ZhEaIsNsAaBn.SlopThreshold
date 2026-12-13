@@ -11,16 +11,22 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 5
   - package-ecosystem: pip
     directory: /pypi
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 3
   - package-ecosystem: pip
     directory: /pypi-prefix
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 3
