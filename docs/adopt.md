@@ -120,6 +120,35 @@ warns when the committed contract and the local machinery drift
 apart. Repos adopted before preferences existed keep their exact
 install on the next adopt; their decisions are recorded then.
 
+
+### Removing an adoption: `zh purge`
+
+`zh purge` is adopt's inverse, driven by the recorded decisions and
+the feature-group registry — anything not in the registry is
+untouchable, and your code is never a purge target.
+
+```bash
+zh purge                    # plan only: grouped file list, tracked flagged
+zh purge --yes              # remove local machinery (.venv-tools,
+                            # wiring, baseline, exclude blocks)
+zh purge --yes --tracked    # also remove committed artifacts
+                            # (zh.json decisions, style guide,
+                            # .editorconfig, CODEOWNERS, CI workflow,
+                            # pin), staged for your commit
+zh purge --commit "remove slopthreshold"   # explicit: commit them
+```
+
+Tracked files are never committed away silently: `--tracked` deletes
+or surgically un-blocks them (zh blocks leave shared files like
+`.gitignore` and `AGENTS.md` intact otherwise), stages the result,
+and prints the staged diff summary — the commit is yours, with your
+message, unless `--commit` says otherwise. Purge refuses when an
+affected tracked path has uncommitted edits, naming the paths, so it
+cannot eat work it cannot tell apart from its own deletions. In a
+non-smelly repo `zh purge --yes` returns the repo to its
+pre-adoption state with a clean `git status`. The global wrapper is
+a separate, per-user thing: `zh self-uninstall [--purge]`.
+
 ## 3. Make the project guide yours
 
 The starter guide adopts the generalized guide and leaves room for
