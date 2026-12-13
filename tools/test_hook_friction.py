@@ -120,7 +120,7 @@ class TestStderrDiagnosability(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             code = zh.emit(rows, False)
         self.assertEqual(code, 1)
-        self.assertTrue("FAIL chars: 551 CRLF" in err.getvalue())
+        self.assertIn("FAIL chars: 551 CRLF", err.getvalue())
 
 
 
@@ -153,7 +153,7 @@ class TestStagedRelevanceMore(TempCwd):
                 mock.patch.object(zh, "find_tool", return_value=None):
             row = zh.check_tags(args)
         self.assertEqual(row["status"], "skip")
-        self.assertTrue("validator" in row["detail"])
+        self.assertIn("validator", row["detail"])
 
     def test_ci_relevant_dockerfile_and_github(self):
         self.assertTrue(zh._ci_relevant("Dockerfile"))
@@ -260,7 +260,7 @@ class TestEmitMore(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["verdict"], "fail")
 
     def test_restart_warning_text(self):
-        self.assertTrue("session start" in zh.RESTART_WARNING)
+        self.assertIn("session start", zh.RESTART_WARNING)
 
 
 if __name__ == "__main__":
