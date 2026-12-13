@@ -7,11 +7,21 @@ only judges what is left.
 ## 1. Install the tools
 
 ```bash
-pip install slopthreshold
+pipx run slopthreshold self-install
+# or: py -m pip install --user slopthreshold && zh self-install
 zh doctor
 ```
 
-`zh doctor` checks your environment and tells you what is missing.
+`zh self-install` puts the delegating `zh` wrapper on PATH with a
+global fallback in `~/.zh`; inside a pinned repo the repo's
+`.venv-tools` version answers, so plain `zh` is all you type.
+`zh adopt` installs the wrapper too if it is missing (per-user,
+never committed, safe for non-smelly adoption). `zh update`
+refreshes the global fallback only; the local version never moves
+on its own — `zh update --local` (optionally `--to X.Y.Z`) moves
+the repo pin explicitly and reinstalls `.venv-tools`. `zh doctor` checks your
+environment, including wrapper presence and global-vs-pin drift,
+and tells you what is missing.
 
 ## 2. Adopt
 
