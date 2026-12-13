@@ -67,10 +67,13 @@ Inside a repo that pins zh in `.venv-tools`, the wrapper runs the
 repo's pinned version — no more `\.venv-tools\Scripts\zh.exe`.
 Outside a pinned repo it runs the global fallback and says so, with
 its version, so drift is never silent. `zh --version` shows which
-zh answered. `zh update` refreshes only the global fallback; a
-repo's local version moves only when its `requirements-tools.txt`
-pin moves (then rerun `scripts/install-tools.sh`). The wrapper
-never mutates a repo venv. `zh self-uninstall` removes the wrapper
+zh answered. `zh update` refreshes only the global fallback. A repo's
+local version never updates automatically: run `zh update --local`
+inside the repo to move its `requirements-tools.txt` pin to the
+global version (`--to X.Y.Z` for an explicit one) and reinstall
+`.venv-tools`; hash-pinned files get fresh PyPI hashes or the
+update stops. In non-smelly repos that stays invisible; otherwise
+commit the pin diff. `zh self-uninstall` removes the wrapper
 (`--purge` also removes `~/.zh`). `zh adopt` also installs the
 wrapper if missing — it is per-user, never a repo artifact, so
 non-smelly adoption stays invisible in git.

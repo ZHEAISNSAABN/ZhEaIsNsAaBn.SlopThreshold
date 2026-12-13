@@ -17,8 +17,9 @@ global fallback in `~/.zh`; inside a pinned repo the repo's
 `.venv-tools` version answers, so plain `zh` is all you type.
 `zh adopt` installs the wrapper too if it is missing (per-user,
 never committed, safe for non-smelly adoption). `zh update`
-refreshes the global fallback only — the local version follows the
-repo pin in `requirements-tools.txt`. `zh doctor` checks your
+refreshes the global fallback only; the local version never moves
+on its own — `zh update --local` (optionally `--to X.Y.Z`) moves
+the repo pin explicitly and reinstalls `.venv-tools`. `zh doctor` checks your
 environment, including wrapper presence and global-vs-pin drift,
 and tells you what is missing.
 

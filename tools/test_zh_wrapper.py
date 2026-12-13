@@ -20,6 +20,8 @@ import zh  # noqa: E402
 class _Args:
     force = False
     purge = False
+    local = False
+    to_version = None
 
 
 def _fake_exe(path, text):
@@ -169,7 +171,7 @@ class SelfInstallTests(unittest.TestCase):
                         self.assertEqual(zh.cmd_update(_Args()), 0)
             finally:
                 os.chdir(old_cwd)
-            self.assertIn("never changes a repo venv", out.getvalue())
+            self.assertIn("zh update --local", out.getvalue())
             self.assertIn("2.3.2", out.getvalue())
             for call in calls:
                 self.assertNotIn(".venv-tools", " ".join(call))
@@ -269,6 +271,135 @@ class DoctorAndVersionTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(zh.main(["--version"]), 0)
         self.assertIn("zh ", out.getvalue())
+
+
+class UpdateLocalTests(unittest.TestCase):
+    def _repo(self, tmp, pin_text, smell=None, global_version="2.4.0"):
+        root = pathlib.Path(tmp)
+        repo = root / "repo"
+        repo.mkdir()
+        (repo / "requirements-tools.txt").write_text(pin_text,
+                                                     encoding="utf-8")
+        if smell:
+            (repo / "zh.json").write_text(
+                '{"adopt": {"template": "stealth", "smell": "'
+                + smell + '", "features": {}}}', encoding="utf-8")
+        home = root / "zh-home"
+        home.mkdir()
+        if global_version:
+            (home / "version").write_text(global_version + "\n",
+                                          encoding="utf-8")
+        env = {"ZH_HOME": str(home),
+               "ZH_WRAPPER_DIR": str(root / "bin")}
+        return repo, env
+
+    def _run_local(self, repo, env, args, tracked=(), hashes=None):
+        calls = []
+
+        def fake_run(cmd, cwd=None):
+            calls.append([str(c) for c in cmd])
+            if cmd[:2] == ["git", "rev-parse"]:
+                return 0, str(repo)
+            return 0, ""
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(zh, "run", fake_run), \
+                mock.patch.object(zh, "_tracked_paths",
+                                  return_value=set(tracked)), \
+                mock.patch.object(zh, "_fetch_pypi_hashes",
+                                  return_value=hashes), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = zh.cmd_update(args)
+        return code, out.getvalue(), err.getvalue(), calls
+
+    def test_local_updates_pin_to_global_and_reinstalls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = self._repo(tmp, "slopthreshold==2.3.2\n",
+                                   smell="smelly")
+            args = _Args()
+            args.local = True
+            code, out, _err, calls = self._run_local(
+                repo, env, args, tracked={"requirements-tools.txt"})
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                (repo / "requirements-tools.txt").read_text(
+                    encoding="utf-8"),
+                "slopthreshold==2.4.0\n")
+            self.assertIn("2.3.2 -> 2.4.0", out)
+            self.assertIn("commit the pin diff", out)
+            self.assertTrue(any("pip" in " ".join(c) for c in calls))
+
+    def test_local_explicit_to_and_non_smelly_invisible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = self._repo(tmp, "slopthreshold==2.3.2\n",
+                                   smell="non-smelly")
+            args = _Args()
+            args.local = True
+            args.to_version = "2.3.1"
+            code, out, _err, _calls = self._run_local(repo, env, args)
+            self.assertEqual(code, 0)
+            self.assertIn("2.3.2 -> 2.3.1", out)
+            self.assertIn("stays invisible in git", out)
+
+    def test_local_same_version_noop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = self._repo(tmp, "slopthreshold==2.4.0\n")
+            args = _Args()
+            args.local = True
+            code, out, _err, calls = self._run_local(repo, env, args)
+            self.assertEqual(code, 0)
+            self.assertIn("already", out)
+            self.assertEqual(
+                [c for c in calls if "pip" in " ".join(c)], [])
+
+    def test_local_hashed_pin_rewrites_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pin = ("slopthreshold==2.3.2 \\\n"
+                   "    --hash=sha256:aaaa \\\n"
+                   "    --hash=sha256:bbbb\n"
+                   "other==1.0\n")
+            repo, env = self._repo(tmp, pin, smell="semi-smelly")
+            args = _Args()
+            args.local = True
+            code, out, _err, _calls = self._run_local(
+                repo, env, args, tracked={"requirements-tools.txt"},
+                hashes=["cccc", "dddd"])
+            self.assertEqual(code, 0)
+            text = (repo / "requirements-tools.txt").read_text(
+                encoding="utf-8")
+            self.assertIn("slopthreshold==2.4.0", text)
+            self.assertIn("--hash=sha256:cccc", text)
+            self.assertIn("--hash=sha256:dddd", text)
+            self.assertNotIn("aaaa", text)
+            self.assertIn("other==1.0", text)
+            self.assertIn("commit the pin diff", out)
+
+    def test_local_hashed_pin_stops_when_hashes_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pin = ("slopthreshold==2.3.2 \\\n"
+                   "    --hash=sha256:aaaa\n")
+            repo, env = self._repo(tmp, pin)
+            args = _Args()
+            args.local = True
+            code, _out, err, _calls = self._run_local(
+                repo, env, args, hashes=None)
+            self.assertEqual(code, 2)
+            self.assertIn("unhashed pin", err)
+            self.assertEqual(
+                (repo / "requirements-tools.txt").read_text(
+                    encoding="utf-8"), pin)
+
+    def test_local_without_global_version_or_to_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, env = self._repo(tmp, "slopthreshold==2.3.2\n",
+                                   global_version=None)
+            args = _Args()
+            args.local = True
+            code, _out, err, _calls = self._run_local(repo, env, args)
+            self.assertEqual(code, 2)
+            self.assertIn("--to", err)
 
 
 if __name__ == "__main__":

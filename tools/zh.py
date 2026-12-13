@@ -33,8 +33,8 @@ Composite commands (one per moment; humans and hooks run these):
   zh self-install  put the delegating zh wrapper on PATH (per-user;
                  repo .venv-tools pin wins, else ~/.zh global fallback)
   zh self-uninstall  remove the wrapper (--purge also removes ~/.zh)
-  zh update      update the global fallback; repo pins update via
-                 requirements-tools.txt, never through the wrapper
+  zh update      update the global fallback; --local [--to X.Y.Z]
+                 explicitly moves this repo's pin (never automatic)
   zh --version   version + which zh answered (repo pin or global)
 
 Every command is a thin wrapper: the real work stays in the existing
@@ -5020,8 +5020,166 @@ def cmd_self_uninstall(args):
     return 0
 
 
+_VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.!+_-]*$")
+
+
+def _fetch_pypi_hashes(version):
+    """sha256 hashes of slopthreshold==version dists from PyPI, or None.
+
+    Used only when the repo pin is hash-pinned: writing an unhashed
+    pin into a hashed file would silently drop the supply-chain
+    guarantee, so failure here stops the update instead."""
+    # Single audited https site (http_util, S310); vendored and pip
+    # layouts both keep it beside zh.py or under tools/.
+    http_util_path = find_tool("http_util.py")
+    if http_util_path is None:
+        return None
+    spec = importlib.util.spec_from_file_location(
+        "zh_http_util", http_util_path)
+    http_util = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(http_util)
+    url = f"https://pypi.org/pypi/slopthreshold/{version}/json"
+    try:
+        with http_util.open_https(
+                url, headers={"User-Agent": "zh (slopthreshold)"},
+                timeout=30) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    hashes = []
+    for dist in payload.get("urls", []):
+        digest = (dist.get("digests") or {}).get("sha256")
+        if digest:
+            hashes.append(digest)
+    return hashes or None
+
+
+def _pin_is_hashed(text):
+    return "--hash" in text or "--require-hashes" in text
+
+
+def _rewrite_pin(text, version, hashes):
+    """Replace the slopthreshold requirement (and its continuation
+    hash lines) with the new pin; every other line is preserved.
+    Returns the new text, or None when no slopthreshold line exists."""
+    lines = text.splitlines()
+    out = []
+    replaced = False
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.strip()
+        if not replaced and (stripped.startswith("slopthreshold==")
+                             or stripped == "slopthreshold"
+                             or stripped.startswith("slopthreshold ")):
+            if hashes:
+                out.append(f"slopthreshold=={version} \\")
+                for position, digest in enumerate(hashes):
+                    suffix = " \\" if position < len(hashes) - 1 else ""
+                    out.append(f"    --hash=sha256:{digest}{suffix}")
+            else:
+                out.append(f"slopthreshold=={version}")
+            replaced = True
+            index += 1
+            # Skip the old requirement's continuation lines.
+            while index < len(lines) and (
+                    lines[index].strip().startswith("--hash")
+                    or lines[index - 1].rstrip().endswith("\\")
+                    and lines[index].startswith((" ", "\t"))):
+                index += 1
+            continue
+        out.append(line)
+        index += 1
+    if not replaced:
+        return None
+    return "\n".join(out) + "\n"
+
+
+def _reinstall_local(root):
+    """Reinstall .venv-tools from the pin (install-tools path)."""
+    script = root / "scripts" / "install-tools.sh"
+    if script.is_file() and shutil.which("bash"):
+        return run(["bash", str(script)], cwd=root)
+    venv_dir = root / VENV_TOOLS_DIR
+    python = venv_dir / ("Scripts/python.exe" if _is_windows()
+                         else "bin/python")
+    if not python.is_file():
+        code, out = run([sys.executable, "-m", "venv", str(venv_dir)])
+        if code != 0:
+            return code, out
+    return run([str(python), "-m", "pip", "install", "--quiet",
+                "-r", str(root / REQ_TOOLS_NAME)], cwd=root)
+
+
+def cmd_update_local(args):
+    """Explicit local pin update: never automatic, never from the
+    wrapper/adopt/doctor. Target is --to, else the global version."""
+    code, out = run(["git", "rev-parse", "--show-toplevel"])
+    root = pathlib.Path(out.strip()) if code == 0 and out.strip() \
+        else pathlib.Path.cwd()
+    req = root / REQ_TOOLS_NAME
+    if not req.is_file():
+        print(f"zh update --local: no {REQ_TOOLS_NAME} at {root} "
+              "(vendored tools update by re-adopting)", file=sys.stderr)
+        return 2
+    target = getattr(args, "to_version", None) or _global_zh_version()
+    if not target:
+        print("zh update --local: no global zh version known - run "
+              "zh self-install / zh update first, or pass --to X.Y.Z",
+              file=sys.stderr)
+        return 2
+    if not _VERSION_RE.match(target):
+        print(f"zh update --local: not a version: {target}",
+              file=sys.stderr)
+        return 2
+    old = _pinned_zh_version(root)
+    if old == target:
+        print(f"local pin already slopthreshold=={target}; "
+              "nothing to do")
+        return 0
+    text = req.read_text(encoding="utf-8")
+    hashes = None
+    if _pin_is_hashed(text):
+        hashes = _fetch_pypi_hashes(target)
+        if not hashes:
+            print(f"zh update --local: {REQ_TOOLS_NAME} is "
+                  f"hash-pinned and hashes for slopthreshold=="
+                  f"{target} could not be fetched from PyPI; "
+                  "stopping rather than writing an unhashed pin",
+                  file=sys.stderr)
+            return 2
+    rewritten = _rewrite_pin(text, target, hashes)
+    if rewritten is None:
+        print(f"zh update --local: no slopthreshold line in {req}",
+              file=sys.stderr)
+        return 2
+    req.write_text(rewritten, encoding="utf-8", newline="\n")
+    code, out = _reinstall_local(root)
+    if code != 0:
+        print(f"zh update --local: pin updated {old or 'unpinned'}"
+              f" -> {target} but reinstall failed: "
+              f"{out.splitlines()[-1] if out else code}; rerun "
+              "scripts/install-tools.sh", file=sys.stderr)
+        return 2
+    print(f"local pin updated: slopthreshold "
+          f"{old or 'unpinned'} -> {target}; .venv-tools reinstalled")
+    prefs, _error = _read_adopt_prefs(root)
+    smell = (prefs or {}).get("smell")
+    tracked = REQ_TOOLS_NAME in _tracked_paths(root)
+    if smell == "non-smelly" or not tracked:
+        print(f"{REQ_TOOLS_NAME} is local-only here; the update "
+              "stays invisible in git")
+    else:
+        print(f"{REQ_TOOLS_NAME} changed - commit the pin diff "
+              "with your next change")
+    return 0
+
+
 def cmd_update(args):
-    """Update the global fallback only; repo pins are repo contracts."""
+    """Update the global fallback; --local explicitly moves the repo
+    pin to the global (or --to) version. Nothing here is automatic."""
+    if getattr(args, "local", False):
+        return cmd_update_local(args)
     home = _global_zh_home()
     ok, detail = _ensure_global_zh(home, upgrade=True)
     if not ok:
@@ -5036,10 +5194,9 @@ def cmd_update(args):
           f"wrapper refreshed at {target}")
     pin = _pinned_zh_version()
     if pin:
-        print(f"this repo pins slopthreshold=={pin}; the wrapper "
-              "never changes a repo venv - update the pin in "
-              "requirements-tools.txt and rerun "
-              "scripts/install-tools.sh to move the local version.")
+        print(f"this repo pins slopthreshold=={pin}; local never "
+              "updates automatically - run zh update --local to "
+              "move the pin to the global version.")
     return 0
 
 
@@ -5767,6 +5924,8 @@ def _build_parser():
     ap.add_argument("--interactive", action="store_true", help="adopt: open the checkbox feature editor (TTY)")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written); self-install: overwrite a non-wrapper zh on PATH")
     ap.add_argument("--purge", action="store_true", help="self-uninstall: also remove the ~/.zh global fallback")
+    ap.add_argument("--local", action="store_true", help="update: move this repo's requirements-tools.txt pin to the global version and reinstall .venv-tools")
+    ap.add_argument("--to", dest="to_version", help="update --local: explicit target version instead of the global one")
     ap.add_argument("--version", action="store_true", help="print zh version and which zh answered (repo pin or global)")
     ap.add_argument("--with-house-packages", action="store_true", help="adopt: include ZhEaIsNsAaBn.* pins and the house feed (house mode)")
     ap.add_argument("--migrate-cpm", action="store_true", help="adopt: move inline PackageReference versions into Directory.Packages.props")
