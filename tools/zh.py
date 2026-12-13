@@ -77,6 +77,7 @@ CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
 PYPROJECT_TOML = "pyproject.toml"
 JSON_SUFFIX = ".json"
+YAML_SUFFIX = ".yaml"
 PROPS_SUFFIX = ".props"
 ZH_JSON_NAME = "zh.json"
 CLAUDE_SETTINGS_REL = ".claude/settings.json"
@@ -210,7 +211,23 @@ def result(name, status, detail=""):
     return {"check": name, "status": status, "detail": detail}
 
 
+def _staged_relevant(args, predicate):
+    """True when staged mode should run a repo-level check: whole-repo
+    mode always runs; staged mode only when a staged file can change
+    the verdict (judge the change, not the repo history)."""
+    if not getattr(args, "staged", False):
+        return True
+    return any(predicate(name.replace("\\", "/"))
+               for name in staged_files())
+
+
 def check_tags(args):
+    if not _staged_relevant(
+            args, lambda n: n.endswith(STYLE_GUIDE_MD)
+            or n.endswith("/" + ZH_JSON_NAME) or n == ZH_JSON_NAME):
+        return result("tags", "skip",
+                      "no guide or zh.json staged (whole-repo zh check "
+                      "still grades tags)")
     script = find_tool(VALIDATE_GUIDE_TAGS_PY, BYPASS_TAG_VALIDATOR_SCRIPT)
     guide = args.guide or find_guide()
     if not script:
@@ -588,8 +605,22 @@ def _not_checked_detail(tool, workflow_needle, what):
     return f"{tool} not installed and no workflow step found - {what} not checked"
 
 
+_CI_RELEVANT_SUFFIXES = (".yml", YAML_SUFFIX)
+
+
+def _ci_relevant(name):
+    return (name.startswith(".github/") or "/.github/" in name
+            or name.endswith(_CI_RELEVANT_SUFFIXES)
+            or pathlib.Path(name).name in ("Dockerfile",)
+            or name.startswith("Dockerfile."))
+
+
 def check_ci(args):
     """ST-CI-01..05/08/09 + ST-DEP-06 checker, plus zizmor (ST-CI-12)."""
+    if not _staged_relevant(args, _ci_relevant):
+        return result("ci", "skip",
+                      "no workflow/pipeline file staged (whole-repo "
+                      "zh check still grades CI config)")
     base = check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT])
     zizmor = _zizmor_result()
     if zizmor is None:
@@ -705,17 +736,26 @@ def _add_untracked_files(changed):
 
 
 def _materialize_index(changed):
-    """Write staged (index) versions of changed files to a temp dir."""
+    """Write staged (index) versions of changed files to a temp dir.
+
+    Bytes end to end: text mode would strip the final newline, decode
+    with the locale codec (cp1256 on Arabic Windows), and re-encode
+    with CRLF translation, so every staged file failed chars."""
     import tempfile
     root = tempfile.mkdtemp(prefix="zh-index-")
     kept = {}
     for name, lines in changed.items():
-        code, text = run(["git", "show", f":{name}"])
-        if code != 0:
+        try:
+            proc = subprocess.run(
+                _resolve_cmd(["git", "show", f":{name}"]),
+                capture_output=True)
+        except OSError:
+            continue
+        if proc.returncode != 0:
             continue
         dest = pathlib.Path(root) / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8")
+        dest.write_bytes(proc.stdout)
         kept[name] = lines
     return root, kept
 
@@ -736,6 +776,20 @@ def check_chars(args):
     targets = staged_files() if args.staged else ["."]
     if args.staged and not targets:
         return result("chars", "skip", "nothing staged")
+    cmd, tmp, index_dir = _chars_cmd(args, script, targets)
+    try:
+        code, out = run(cmd)
+    finally:
+        if tmp:
+            pathlib.Path(tmp).unlink(missing_ok=True)
+        if index_dir:
+            shutil.rmtree(index_dir, ignore_errors=True)
+    return _chars_verdict(args, code, out)
+
+
+def _chars_cmd(args, script, targets):
+    """(cmd, temp_json, index_dir) for the chars checker, diff-scoped
+    to changed lines when hook scoping is active."""
     cmd = [sys.executable, str(script), *targets,
            *_chars_allow_args(), *_chars_language_args()]
     tmp = None
@@ -754,14 +808,18 @@ def check_chars(args):
         if changed:
             tmp = _write_temp_json({p: sorted(ls) for p, ls in changed.items()})
             cmd += ["--changed-lines-file", tmp]
-    try:
-        code, out = run(cmd)
-    finally:
-        if tmp:
-            pathlib.Path(tmp).unlink(missing_ok=True)
-        if index_dir:
-            shutil.rmtree(index_dir, ignore_errors=True)
+    return cmd, tmp, index_dir
+
+
+def _chars_verdict(args, code, out):
     detail = _chars_detail(out)
+    if code != 0 and not _diff_scope_active(args):
+        count = _chars_error_count(out)
+        if count and _baseline_covers("chars", count):
+            print(f"chars: {count} error(s) at/under the adopt-time "
+                  f"baseline ({BASELINE_REL}), not blocking")
+            return result("chars", "pass",
+                          detail + "; grandfathered by baseline")
     return result("chars", "pass" if code == 0 else "fail", detail)
 
 
@@ -778,6 +836,38 @@ def _chars_detail(out):
     if parts:
         return "; ".join(parts)
     return lines[0] if lines else ""
+
+
+BASELINE_REL = ".slopthreshold/baseline.json"
+
+
+def _load_baseline():
+    """Adoption grandfathering counts, or {} when no baseline recorded."""
+    path = pathlib.Path(BASELINE_REL)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    counts = data.get("counts") if isinstance(data, dict) else None
+    return counts if isinstance(counts, dict) else {}
+
+
+def _baseline_covers(name, count):
+    """True when a whole-repo violation count is at/under the adopt-time
+    baseline: pre-existing debt is grandfathered, growth still fails."""
+    base = _load_baseline().get(name)
+    return isinstance(base, int) and count <= base
+
+
+def _chars_error_count(out):
+    total = 0
+    for line in out.splitlines():
+        match = re.match(r"ERROR .*: (\d+) (?:in|file)", line)
+        if match:
+            total += int(match.group(1))
+    return total
 
 
 def _pass_fail_result(name, ran):
@@ -804,7 +894,7 @@ def _dotnet_format_cmd(args):
 def _write_temp_json(payload):
     import tempfile
     with tempfile.NamedTemporaryFile(
-            "w", suffix=".json", delete=False, encoding="utf-8") as handle:
+            "w", suffix=JSON_SUFFIX, delete=False, encoding="utf-8") as handle:
         json.dump(payload, handle)
         return handle.name
 
@@ -841,6 +931,13 @@ def _format_dotnet(args):
     if not _has_dotnet_project():
         return None
     code, out = run(_dotnet_format_cmd(args))
+    if code != 0 and not args.fix and not _diff_scope_active(args):
+        blocking, pre_existing = _classify_format_diagnostics(out, {})
+        count = blocking + pre_existing
+        if count and _baseline_covers("format", count):
+            print(f"format: {count} diagnostic(s) at/under the "
+                  f"adopt-time baseline ({BASELINE_REL}), not blocking")
+            return ("dotnet-format", 0)
     if code != 0 and not args.fix and _diff_scope_active(args):
         changed = _changed_lines(args.staged)
         blocking, pre_existing = _classify_format_diagnostics(out, changed)
@@ -1274,15 +1371,24 @@ def emit(results, as_json):
             payload["hint"] = "no project guide found - run zh adopt first"
         print(json.dumps(payload, indent=1))
     else:
-        if first_run:
-            print("First run: no project guide found - run zh adopt "
-                  "app|library|frontend, then zh doctor.")
-        for r in results:
-            mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}[r["status"]]
-            print(f"{mark:4} {r['check']:8} {r['detail']}")
-        failed = [r["check"] for r in results if r["status"] == "fail"]
-        print("FAILED: " + ", ".join(failed) if failed else "All checks passed.")
+        _emit_text(results, first_run)
     return 1 if any(r["status"] == "fail" for r in results) else 0
+
+
+def _emit_text(results, first_run):
+    if first_run:
+        print("First run: no project guide found - run zh adopt "
+              "app|library|frontend, then zh doctor.")
+    for r in results:
+        mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}[r["status"]]
+        print(f"{mark:4} {r['check']:8} {r['detail']}")
+    failed = [r["check"] for r in results if r["status"] == "fail"]
+    print("FAILED: " + ", ".join(failed) if failed else "All checks passed.")
+    # Hook runners (Claude Code Stop) surface stderr, not stdout:
+    # a silent non-zero exit is undiagnosable.
+    for r in results:
+        if r["status"] == "fail":
+            print(f"FAIL {r['check']}: {r['detail']}", file=sys.stderr)
 
 
 def pack_source():
@@ -2022,6 +2128,13 @@ def hooks_install(target=None):
               "to delete")
     print("Wiring is recreatable: the paths are covered by the "
           "agent-wiring section of the zh adopt .gitignore catalog.")
+    script_state, script_detail = _hook_script_state(root)
+    if script_state in ("missing", "fail"):
+        print(f"WARNING: {script_detail} - the hook settings just "
+              "written reference it, so edit hooks will fail until "
+              "it exists.", file=sys.stderr)
+        ok = False
+    print(RESTART_WARNING)
     return 0 if ok else 1
 
 
@@ -2057,6 +2170,30 @@ def hooks_cmd(args):
     return 2
 
 
+HOOK_SCRIPT_REL = "scripts/zh.sh"
+RESTART_WARNING = ("Restart your agent session now: Claude Code / Codex "
+                   "load hooks only at session start, so this wiring "
+                   "has no effect until you do.")
+
+
+def _hook_script_state(root):
+    """(state, detail) for the script every hook command invokes.
+
+    Settings referencing a missing scripts/zh.sh fail every edit hook;
+    doctor must catch that, not just template drift."""
+    script = root / HOOK_SCRIPT_REL
+    if not script.is_file():
+        return "missing", f"{HOOK_SCRIPT_REL} missing - run zh adopt"
+    bash = shutil.which("bash")
+    if not bash:
+        return "skip", (f"{HOOK_SCRIPT_REL} present; bash not found "
+                        "(Git Bash on Windows) - cannot probe")
+    code, out = run([bash, "-n", str(script)])
+    if code != 0:
+        return "fail", f"{HOOK_SCRIPT_REL} does not parse: {out[:120]}"
+    return "current", f"{HOOK_SCRIPT_REL} present and parses"
+
+
 def _doctor_wiring_row():
     templates = _load_wiring_templates()
     if templates is None:
@@ -2068,9 +2205,16 @@ def _doctor_wiring_row():
     legacy = (root / LEGACY_CURSOR_RULE).is_file()
     legacy_note = ("; legacy .cursor/rules/slopthreshold.mdc superseded "
                    "by the AGENTS.md block - safe to delete") if legacy else ""
+    script_state, script_detail = _hook_script_state(root)
+    if script_state in ("missing", "fail") and any(
+            state == "current" for state, _d in states.values()):
+        return result("wiring", "fail",
+                      script_detail + " (hook settings reference it; "
+                      "every edit hook would fail)" + legacy_note)
     if all(state == "current" for state, _d in states.values()):
         return result("wiring", "pass",
-                      "agent hooks + AGENTS.md block current" + legacy_note)
+                      "agent hooks + AGENTS.md block current; "
+                      + script_detail + legacy_note)
     adopted = any((root / marker).exists() for marker in
                   (".githooks", ZH_JSON_NAME, REQ_TOOLS_NAME, "tools/zh.py"))
     detail = "; ".join(f"{name} {state}" for name, (state, _d)
@@ -3168,6 +3312,8 @@ def adopt(args):
     merge_notes += legacy_notes
     merge_notes += _report_tracked_ignores(target)
     cpm_lines = _adopt_cpm_step(target, args)
+    _adopt_language_step(target)
+    _adopt_baseline_step(target, force)
     if conflicts or merge_notes or cpm_lines:
         _write_merge_brief(target, conflicts, merge_notes, cpm_lines)
     if conflicts:
@@ -3176,8 +3322,97 @@ def adopt(args):
         print("Next: bash scripts/install-tools.sh && git config core.hooksPath .githooks && scripts/zh.sh doctor")
     else:
         print("Next: git config core.hooksPath .githooks && python3 tools/zh.py doctor")
+    print(RESTART_WARNING)
     return 0
 
+
+
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
+_LANGUAGE_SCAN_SUFFIXES = {
+    ".cs", ".ts", ".tsx", ".js", ".jsx", ".py", ".md", JSON_SUFFIX,
+    ".html", ".cshtml", ".razor", ".resx", ".xml", ".yml", YAML_SUFFIX,
+}
+_LANGUAGE_SCAN_MAX_FILES = 2000
+
+
+def _detect_arabic(target):
+    """Bounded scan for Arabic content in repo text files."""
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DISCOVERY_SKIP_DIRS
+                       and d != ".slopthreshold"]
+        for name in filenames:
+            if pathlib.Path(name).suffix.lower() not in _LANGUAGE_SCAN_SUFFIXES:
+                continue
+            seen += 1
+            if seen > _LANGUAGE_SCAN_MAX_FILES:
+                return False
+            if _file_has_arabic(pathlib.Path(dirpath) / name):
+                return True
+    return False
+
+
+def _file_has_arabic(path):
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return bool(_ARABIC_RE.search(text))
+
+
+def _adopt_language_step(target):
+    """Declare languages:["ar"] when the repo already contains Arabic,
+    so ST-FMT-15 stops warning on every Arabic string. Append-only:
+    an existing languages declaration is never touched."""
+    if not _detect_arabic(target):
+        return
+    path = target / ZH_JSON_NAME
+    config = {}
+    if path.is_file():
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            print("note: Arabic content detected but zh.json does not "
+                  "parse - declare \"languages\": [\"ar\"] manually")
+            return
+        if not isinstance(config, dict) or "languages" in config:
+            return
+    config["languages"] = ["ar"]
+    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    print("Arabic content detected: declared \"languages\": [\"ar\"] "
+          "in zh.json (ST-FMT-15 profile)")
+
+
+def _adopt_baseline_step(target, force):
+    """Record adopt-time chars/format violation counts so pre-existing
+    debt is grandfathered and only growth fails. --force re-baselines."""
+    path = target / BASELINE_REL
+    if path.is_file() and not force:
+        print(f"baseline: keeping existing {BASELINE_REL} "
+              "(zh adopt --force re-baselines)")
+        return
+    counts = {}
+    script = find_tool(CHECK_CHARACTERS_PY, HUMAN_CHARACTERS_SCRIPT)
+    if script:
+        _code, out = run([sys.executable, str(script), ".",
+                          *_chars_allow_args(),
+                          *_chars_language_args()], cwd=target)
+        counts["chars"] = _chars_error_count(out)
+    if shutil.which("dotnet") and _has_dotnet_project():
+        _code, out = run(["dotnet", "format", "--verify-no-changes"],
+                         cwd=target)
+        blocking, pre_existing = _classify_format_diagnostics(out, {})
+        counts["format"] = blocking + pre_existing
+    if not counts:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(
+        {"version": 1, "counts": counts}, indent=2) + "\n",
+        encoding="utf-8")
+    detail = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+    print(f"baseline: grandfathered pre-existing violations ({detail}) "
+          f"in {BASELINE_REL}; checks fail only on growth")
 
 
 RULE_CONTEXT = {
@@ -3185,7 +3420,7 @@ RULE_CONTEXT = {
     ".ts": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only; OnPush + signals per guide frontend section",
     ".tsx": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only",
     ".yml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
-    ".yaml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
+    YAML_SUFFIX: "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
     PROPS_SUFFIX: "ST-DEP-02/03 package health gate; ST-DEP-04 pin evidence comments",
     JSON_SUFFIX: "ST-DEP-02/03 package health gate for dependency files; ST-FMT-13 ASCII only",
     ".md": "ST-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
@@ -3278,14 +3513,44 @@ def _chars_language_args():
     return [a for code in ZH_CONFIG.get("languages", []) for a in ("--language", str(code))]
 
 
+def _hook_changed_lines(files):
+    """Changed-line map for edited files, or None for whole-file scope
+    (zh.json hook_scope whole-file, or no git diff available)."""
+    if ZH_CONFIG.get("hook_scope") == "whole-file":
+        return None
+    changed = _changed_lines(False)
+    if not changed:
+        return None
+    scoped = {}
+    for f in files:
+        rel = pathlib.Path(f).as_posix()
+        for key, lines in changed.items():
+            if rel == key or rel.endswith("/" + key):
+                scoped[f] = sorted(lines)
+    return scoped or None
+
+
 def _hook_chars_finding(files):
     script = find_tool(CHECK_CHARACTERS_PY, HUMAN_CHARACTERS_SCRIPT)
     if not script:
         return None
+    cmd = [sys.executable, str(script), "--strict", *files,
+           *_chars_allow_args(), *_chars_language_args()]
+    # Judge the edit, not the file history: pre-existing violations on
+    # unchanged lines (551 CRLF errors in a touched legacy file) must
+    # not block an unrelated edit.
+    scoped = _hook_changed_lines(files)
+    tmp = None
+    if scoped:
+        tmp = _write_temp_json(scoped)
+        cmd += ["--changed-lines-file", tmp]
     # Edit-time guard: WARN buckets (language inline in code) also stop
     # the edit, so the agent hears about them while it can still fix them.
-    code, out = run([sys.executable, str(script), "--strict", *files,
-                     *_chars_allow_args(), *_chars_language_args()])
+    try:
+        code, out = run(cmd)
+    finally:
+        if tmp:
+            pathlib.Path(tmp).unlink(missing_ok=True)
     if code == 0:
         return None
     return "ST-FMT-13/14/15 human characters:\n" + out
@@ -3362,6 +3627,16 @@ def _hook_format_finding(cs_files):
     code, out = run(["dotnet", "format", "--verify-no-changes", "--include", *scoped])
     if code == 0:
         return None
+    changed = _hook_changed_lines(scoped)
+    if changed:
+        blocking, pre_existing = _classify_format_diagnostics(
+            out, {pathlib.Path(k).as_posix(): set(v)
+                  for k, v in changed.items()})
+        if blocking == 0 and pre_existing:
+            print(f"format: {pre_existing} pre-existing diagnostic(s) "
+                  "on unchanged lines counted, not blocking",
+                  file=sys.stderr)
+            return None
     return "format (dotnet format):\n" + out[-2000:]
 
 
@@ -3443,7 +3718,12 @@ def hook(args):
         return 0
     if not files:
         return 0
-    findings = _collect_hook_findings(files)
+    try:
+        findings = _collect_hook_findings(files)
+    except Exception as exc:  # never fail silently inside a hook
+        print(f"SlopThreshold hook: check crashed ({exc!r}); "
+              "run zh doctor to diagnose.", file=sys.stderr)
+        return 2
     if not findings:
         return 0
     _report_hook_findings(findings)
@@ -3469,6 +3749,7 @@ def doctor(args):
     hook = pathlib.Path(".githooks/pre-commit").is_file()
     rows.append(result("hook", "pass" if hook else "skip", "installed" if hook else "run zh adopt"))
     rows.append(_doctor_wiring_row())
+    rows.append(_doctor_baseline_row())
     rows.append(_doctor_config_row())
     rows.append(_doctor_packages_row())
     rows.append(_doctor_enforcement_row())
@@ -3478,6 +3759,18 @@ def doctor(args):
 
 
 STARTER_MARKERS = ("<Project>", "<one or two sentences>")
+
+
+def _doctor_baseline_row():
+    counts = _load_baseline()
+    if not counts:
+        return result("baseline", "skip",
+                      "no adoption baseline (zh adopt records one; "
+                      "--force re-baselines)")
+    detail = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+    return result("baseline", "pass",
+                  f"grandfathered at adopt time: {detail} "
+                  f"({BASELINE_REL})")
 
 
 def _doctor_guide_row():
@@ -3819,7 +4112,7 @@ def _hook_args_from_argv(argv):
 REVIEW_PACK_DEFAULT = ".slopthreshold/review-pack.md"
 REVIEW_PACK_MAX_BYTES = 60000
 _CODE_SUFFIXES = {".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
-                  ".java", ".sql", ".yml", ".yaml", JSON_SUFFIX,
+                  ".java", ".sql", ".yml", YAML_SUFFIX, JSON_SUFFIX,
                   CSPROJ_SUFFIX, PROPS_SUFFIX, ".targets", ".sh"}
 _LOCKFILE_NAMES = {"package-lock.json", "packages.lock.json", "uv.lock",
                    "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock"}

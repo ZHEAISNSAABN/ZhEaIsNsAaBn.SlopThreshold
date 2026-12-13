@@ -13,4 +13,5 @@ if [ "$rc" = "127" ]; then
   echo "pre-push: zh not installed; run bash scripts/install-tools.sh. Skipping local checks (CI enforces)."
   exit 0
 fi
+[ "$rc" != "0" ] && echo "pre-push: zh check failed (exit $rc) - see FAIL lines above; ZH_HOOKS=off bypasses locally, CI still enforces." >&2
 exit "$rc"

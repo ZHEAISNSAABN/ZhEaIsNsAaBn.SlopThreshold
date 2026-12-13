@@ -551,7 +551,7 @@ class HookPayloadTests(ZhTestCase):
         self.assertEqual(zh._hook_cs_findings(["README.md"]), [])
         self.write("App.csproj")
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/dotnet"), \
-             mock.patch.object(zh, "run", side_effect=[(1, "format diff"), (1, "build error")]), \
+             mock.patch.object(zh, "run", side_effect=[(1, "format diff"), (1, ""), (1, "build error")]), \
              mock.patch.dict(os.environ, {"ZH_HOOK_BUILD": "1"}):
             findings = zh._hook_cs_findings(["A.cs"])
             self.assertEqual(len(findings), 2)
@@ -582,6 +582,7 @@ class DispatchTests(ZhTestCase):
             with contextlib.redirect_stdout(buf):
                 self.assertEqual(zh.doctor(args()), 0)
         self.write(".githooks/pre-commit")
+        self.write("scripts/zh.sh", "#!/usr/bin/env bash\nexit 0\n")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(zh.hooks_install(), 0)
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/x"), \
@@ -653,18 +654,33 @@ class DiffScopeTests(ZhTestCase):
         self.assertEqual(changed["new.cs"], {1, 2})
 
     def test_materialize_index_skips_unreadable(self):
-        def fake_run(cmd, **kw):
+        def fake_proc(cmd, **kw):
             if cmd[-1] == ":good.cs":
-                return 0, "content\n"
-            return 1, ""
+                return mock.Mock(returncode=0, stdout=b"content\n")
+            return mock.Mock(returncode=1, stdout=b"")
 
-        with mock.patch.object(zh, "run", side_effect=fake_run):
+        with mock.patch.object(zh.subprocess, "run",
+                               side_effect=fake_proc):
             root, kept = zh._materialize_index(
                 {"good.cs": {1}, "gone.cs": {2}})
         self.assertEqual(kept, {"good.cs": {1}})
         self.assertEqual(
-            (pathlib.Path(root) / "good.cs").read_text(
-                encoding="utf-8"), "content\n")
+            (pathlib.Path(root) / "good.cs").read_bytes(), b"content\n")
+
+    def test_materialize_index_preserves_bytes(self):
+        # Regression: text-mode export stripped the final newline,
+        # locale-decoded UTF-8 Arabic, and CRLF-translated on Windows,
+        # so staged chars failed every commit there.
+        raw = "line one\n\u0633\u0644\u0627\u0645\n".encode("utf-8")
+
+        def fake_proc(cmd, **kw):
+            return mock.Mock(returncode=0, stdout=raw)
+
+        with mock.patch.object(zh.subprocess, "run",
+                               side_effect=fake_proc):
+            root, kept = zh._materialize_index({"a.cs": {1, 2}})
+        self.assertEqual(kept, {"a.cs": {1, 2}})
+        self.assertEqual((pathlib.Path(root) / "a.cs").read_bytes(), raw)
 
     def test_write_temp_json_roundtrip(self):
         name = zh._write_temp_json({"a.cs": [1, 2]})
