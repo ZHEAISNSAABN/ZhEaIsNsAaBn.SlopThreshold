@@ -74,6 +74,8 @@ VENV_DIR = ".venv"
 GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
 CSPROJ_SUFFIX = ".csproj"
+SLN_SUFFIX = ".sln"
+PYPROJECT_TOML = "pyproject.toml"
 JSON_SUFFIX = ".json"
 PROPS_SUFFIX = ".props"
 ZH_JSON_NAME = "zh.json"
@@ -1474,13 +1476,13 @@ def _scan_profile_markers(target):
 
 def _mark_profile_file(markers, name):
     lower = name.lower()
-    if lower.endswith((".sln", ".csproj", ".fsproj")) or lower == "directory.packages.props":
+    if lower.endswith((SLN_SUFFIX, CSPROJ_SUFFIX, ".fsproj")) or lower == "directory.packages.props":
         markers["dotnet"] = True
     elif lower == "angular.json":
         markers["angular"] = True
-    elif lower == "package.json":
+    elif lower == PACKAGE_JSON:
         markers["node"] = True
-    elif lower == "pyproject.toml" or lower.startswith("requirements"):
+    elif lower == PYPROJECT_TOML or lower.startswith("requirements"):
         markers["python"] = True
     elif lower.endswith(".nuspec"):
         markers["packages"] = True
@@ -1643,6 +1645,32 @@ def _codeowners_block(owner, covered=()):
     return lines
 
 
+def _strip_codeowners_block(text):
+    kept, in_block = [], False
+    for line in text.splitlines():
+        if line.strip() == CODEOWNERS_BEGIN:
+            in_block = True
+        elif line.strip() == CODEOWNERS_END:
+            in_block = False
+        elif not in_block:
+            kept.append(line)
+    return kept
+
+
+def _codeowners_covered(kept):
+    covered = set()
+    for line in kept:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        pattern = stripped.split()[0]
+        for path in CODEOWNERS_PATHS:
+            if pattern in (path, path.rstrip("/"), path.lstrip("/"),
+                           path.strip("/")):
+                covered.add(path)
+    return covered
+
+
 def _merge_codeowners(existing, incoming):
     """Append-only marker-block merge; adopter lines preserved.
 
@@ -1654,26 +1682,8 @@ def _merge_codeowners(existing, incoming):
     if not owner_match:
         return None, ["codeowners: no owner in incoming block"]
     owner = owner_match.group(1)
-    kept, in_block = [], False
-    for line in text.splitlines():
-        if line.strip() == CODEOWNERS_BEGIN:
-            in_block = True
-            continue
-        if line.strip() == CODEOWNERS_END:
-            in_block = False
-            continue
-        if not in_block:
-            kept.append(line)
-    covered = set()
-    for line in kept:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        pattern = stripped.split()[0]
-        for path in CODEOWNERS_PATHS:
-            if pattern in (path, path.rstrip("/"), path.lstrip("/"),
-                           path.strip("/")):
-                covered.add(path)
+    kept = _strip_codeowners_block(text)
+    covered = _codeowners_covered(kept)
     notes = []
     if covered:
         notes.append("codeowners: adopter already covers "
@@ -1693,13 +1703,13 @@ def _dependabot_ecosystems(target):
     ecosystems = ["github-actions"]
     if target is not None:
         names = {p.name for p in target.iterdir()} if target.is_dir() else set()
-        if any(n.endswith(".csproj") or n.endswith(".sln")
+        if any(n.endswith((CSPROJ_SUFFIX, SLN_SUFFIX))
                for n in names) or "Directory.Packages.props" in names:
             ecosystems.append("nuget")
-        if "package.json" in names:
+        if PACKAGE_JSON in names:
             ecosystems.append("npm")
         if any(n.startswith("requirements") and n.endswith(".txt")
-               for n in names) or "pyproject.toml" in names:
+               for n in names) or PYPROJECT_TOML in names:
             ecosystems.append("pip")
     return ecosystems
 
@@ -4162,7 +4172,7 @@ def _pack_verify_commands(root):
     has_python_tests = any(
         (root / folder).is_dir() and any((root / folder).rglob("test_*.py"))
         for folder in ("tools", "tests", "test"))
-    if has_python_tests or (root / "pyproject.toml").is_file():
+    if has_python_tests or (root / PYPROJECT_TOML).is_file():
         commands.append("the repo's Python test command with its test count "
                         "(an empty discovery run is not evidence)")
     return commands
