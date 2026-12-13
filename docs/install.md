@@ -57,7 +57,11 @@ pip install slopthreshold
 zh doctor
 ```
 
-Then see [Adopt SlopThreshold in a repo](adopt.md).
+Then see [Adopt SlopThreshold in a repo](adopt.md). Adopting into an
+employer or client repo? Use the non-smelly form so nothing visible
+lands in their tree: `zh adopt app --template stealth --smell
+non-smelly` records your feature decisions locally and keeps every
+artifact out of git.
 
 ## Next
 

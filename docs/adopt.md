@@ -67,6 +67,49 @@ The frontend pack installs only when a Node/Angular app is detected
 (or with `zh adopt frontend`). `--force` restores overwrite behavior
 for fresh repos; backups are still written.
 
+### Templates, smelliness and recorded decisions
+
+Adoption is a recorded decision, never a surprise. Two independent
+choices decide what adopt writes and where it lives:
+
+- **Template** — which feature groups are on: `stealth`, `minimal`
+  or `full`. Groups: gitignore catalog, editorconfig, hooks wiring,
+  CI workflows, CODEOWNERS, dependabot, baseline, lockfiles, docs,
+  style guide, skill install.
+- **Smelliness** — where the artifacts live. `smelly` commits
+  everything (your own repos). `semi-smelly` commits only the
+  contract — `zh.json`, the project style guide and `.editorconfig` —
+  and keeps the machinery (hooks, baseline, tool pin, agent wiring)
+  local; the committed `zh.json` is the onboarding path, because a
+  teammate's `zh adopt` reads it and reproduces your exact feature
+  set. `non-smelly` commits nothing and touches nothing shared:
+  ignore patterns go to `.git/info/exclude`, attributes to
+  `.git/info/attributes`, and even `zh.json` stays local (employer
+  and client repos).
+
+In a terminal, `zh adopt` opens a checkbox editor: templates
+pre-select the groups, you adjust with arrow keys and space, `t`
+cycles the template and `s` cycles the smell. Agents and scripts use
+the non-interactive form, which records identical decisions:
+
+```bash
+zh adopt app --template stealth --smell non-smelly   # employer repo
+zh adopt app --template minimal --smell semi-smelly  # team contract
+zh adopt app --template full --smell smelly          # your own repo
+zh adopt app --plan                                  # groups + files, writes nothing
+```
+
+Decisions are stored in `zh.json` under `adopt` (template, smell,
+the version that decided, and every group's on/off) and respected on
+every later adopt. A feature group added in a newer SlopThreshold
+version appears as a **pending decision**, default off, until you
+agree to it (`zh adopt --interactive` or `--template`); updates never
+add anything you did not agree to. `zh doctor` shows the recorded
+preferences, nags about pending decisions, and in semi-smelly repos
+warns when the committed contract and the local machinery drift
+apart. Repos adopted before preferences existed keep their exact
+install on the next adopt; their decisions are recorded then.
+
 ## 3. Make the project guide yours
 
 The starter guide adopts the generalized guide and leaves room for
