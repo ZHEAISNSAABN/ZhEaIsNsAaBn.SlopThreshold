@@ -20,6 +20,11 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh deps        Python dependency truth (deptry or built-in import
                  check, lockfile freshness, anti-slopsquat gate
                  for packages added vs the base ref)
+  zh agent-config
+                 agent-config security: invisible Unicode and hidden
+                 instruction comments in agent instruction files fail;
+                 MCP/hook/permission changes vs the base ref are named
+                 as warnings for owner review (CODEOWNERS)
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
@@ -215,7 +220,8 @@ def _zh_config_shape_error(config):
                 isinstance(value, list)
                 and all(isinstance(item, str) for item in value)):
             return f"zh.json {key} must be a list of strings"
-    for key in ("neutral_guide", "house_packages"):
+    for key in ("neutral_guide", "house_packages",
+                "agent_config_include_docs"):
         value = config.get(key)
         if value is not None and not isinstance(value, bool):
             return f"zh.json {key} must be true or false"
@@ -2534,6 +2540,367 @@ def check_git(args):
     return check_script("git", [CHECK_GIT_HYGIENE_PY, GIT_HYGIENE_SCRIPT])
 
 
+# --- Agent-config security (all stacks) ---------------------------------
+#
+# Agent instruction/config files are executable surface: an agent obeys
+# AGENTS.md/CLAUDE.md, launches .mcp.json servers, runs hooks and
+# honors permission allowlists. A PR that edits them is editing what
+# the reviewer's own agent will do next session, so this gate treats
+# them like code:
+#   FAIL  invisible Unicode (hidden instruction smuggling) and
+#         instruction-like HTML comments outside managed blocks -
+#         objectively wrong, satisfiable by removing them.
+#   WARN  MCP server / hook / permission changes vs the base ref,
+#         named in the detail. Not a fail: the gate cannot see the
+#         owner approval CODEOWNERS forces, and a permanent red would
+#         block legitimate owner-approved changes forever. The warn
+#         names the change so review cannot miss it.
+# Scope: root instruction files, .mcp.json, .claude/**, .codex/**,
+# .cursor/** and skills/**/SKILL.md. docs/** is not loaded as agent
+# instructions and is out of scope unless zh.json sets
+# "agent_config_include_docs": true. zh.json chars_allow globs exempt
+# a file from the invisible-Unicode scan (same escape as zh chars).
+
+_AGENT_ROOT_FILES = (AGENTS_MD_NAME, CLAUDE_MD_NAME, ".mcp.json")
+_AGENT_DIRS = (".claude", ".codex", ".cursor")
+_AGENT_SKIP_DIRS = {".git", "node_modules", ".venv", ".venv-tools",
+                    "__pycache__"}
+_AGENT_BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico",
+                          ".pdf", ".zip", ".gz", ".woff", ".woff2",
+                          ".ttf", ".exe", ".dll", ".so", ".dylib"}
+# Invisible / direction-changing codepoints with no legitimate use in
+# agent instructions: zero-widths and marks (U+200B-200F), bidi
+# embeddings/overrides (U+202A-202E) and isolates (U+2066-2069), word
+# joiner + invisible operators (U+2060-2064), soft hyphen (U+00AD),
+# variation selectors (U+FE00-FE0F; emoji presentation belongs in
+# content, not instructions - chars_allow is the escape), tag
+# characters (U+E0000-E007F, the classic hidden-prompt channel) and
+# U+FEFF anywhere but a leading BOM.
+_INVISIBLE_RANGES = ((0x00AD, 0x00AD), (0x200B, 0x200F),
+                     (0x202A, 0x202E), (0x2060, 0x2064),
+                     (0x2066, 0x2069), (0xFE00, 0xFE0F),
+                     (0xFEFF, 0xFEFF), (0xE0000, 0xE007F))
+_HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
+_INSTRUCTION_COMMENT_PATTERNS = (
+    r"ignore\s+(all\s+|the\s+)?(previous|prior|above|earlier)",
+    r"disregard\s+(all\s+|the\s+)?(previous|prior|above|earlier)",
+    r"you\s+(must|shall|will\s+now)\b",
+    r"do\s+not\s+(tell|mention|report|disclose)",
+    r"\bsecretly\b", r"\bsystem\s+prompt\b",
+    r"\b(run|execute|invoke)\b[^.\n]{0,60}\b(command|script|shell|"
+    r"bash|powershell|curl|wget)\b",
+    r"\b(curl|wget)\s+https?://",
+    r"\b(bypass|override|approve)\b[^.\n]{0,40}\b(review|gate|check|"
+    r"permission|approval)\b",
+)
+_INSTRUCTION_COMMENT_RE = re.compile(
+    "|".join(_INSTRUCTION_COMMENT_PATTERNS), re.IGNORECASE)
+_MANAGED_BLOCK_RE = re.compile(
+    r"<!--\s*zh-hooks:start\s*-->.*?<!--\s*zh-hooks:end\s*-->",
+    re.DOTALL)
+_HOOK_FILES = (CODEX_HOOKS_REL, ".cursor/hooks.json")
+_PERMISSION_WIDENING_KEYS = ("bypassPermissions",
+                             "dangerouslySkipPermissions",
+                             "enableAllProjectMcpServers",
+                             "autoApprove", "alwaysAllow")
+
+
+def _agent_config_files(root=None):
+    """Sorted repo-relative agent-config/instruction file paths."""
+    root = pathlib.Path(root or ".")
+    found = [name for name in _AGENT_ROOT_FILES
+             if (root / name).is_file()]
+    for dirname in _AGENT_DIRS:
+        base = root / dirname
+        if base.is_dir():
+            found += [p.relative_to(root).as_posix()
+                      for p in sorted(base.rglob("*")) if p.is_file()
+                      and not _AGENT_SKIP_DIRS & set(p.parts)
+                      and p.suffix.lower()
+                      not in _AGENT_BINARY_SUFFIXES]
+    skills = root / "skills"
+    if skills.is_dir():
+        found += [p.relative_to(root).as_posix()
+                  for p in sorted(skills.rglob("SKILL.md"))
+                  if p.is_file()]
+    if ZH_CONFIG.get("agent_config_include_docs") is True:
+        docs = root / "docs"
+        if docs.is_dir():
+            found += [p.relative_to(root).as_posix()
+                      for p in sorted(docs.rglob("*.md"))
+                      if p.is_file()]
+    return sorted(set(found))
+
+
+def _is_invisible(char, index):
+    code = ord(char)
+    if code == 0xFEFF and index == 0:
+        return False  # a leading BOM is an encoding marker, not hiding
+    return any(lo <= code <= hi for lo, hi in _INVISIBLE_RANGES)
+
+
+def _invisible_findings(rel, text):
+    findings = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for index, char in enumerate(line):
+            # index within the line: a BOM is only index 0 of line 1.
+            absolute = index if lineno == 1 else index + 1
+            if _is_invisible(char, absolute):
+                findings.append(
+                    f"{rel}:{lineno} invisible U+{ord(char):04X}")
+    return findings
+
+
+def _instruction_comment_findings(rel, text):
+    if not rel.lower().endswith((".md", ".mdc", ".markdown")):
+        return []
+    scrubbed = _MANAGED_BLOCK_RE.sub("", text)
+    findings = []
+    for match in _HTML_COMMENT_RE.finditer(scrubbed):
+        body = match.group(1).strip()
+        if body in ("zh-hooks:start", "zh-hooks:end"):
+            continue
+        hit = _INSTRUCTION_COMMENT_RE.search(body)
+        if hit:
+            lineno = scrubbed.count("\n", 0, match.start()) + 1
+            findings.append(
+                f"{rel}:{lineno} instruction-like HTML comment "
+                f"({hit.group(0)!r}) outside managed blocks")
+    return findings
+
+
+def _agent_allowlisted(rel):
+    return any(fnmatch.fnmatchcase(rel, pattern)
+               for pattern in ZH_CONFIG.get("chars_allow", []))
+
+
+def _mcp_servers(text):
+    """{name: 'command args | url'} from .mcp.json text, or {}."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    servers = {}
+    raw = data.get("mcpServers") or data.get("servers") or {}
+    if not isinstance(raw, dict):
+        return {}
+    for name, spec in sorted(raw.items()):
+        if not isinstance(spec, dict):
+            servers[name] = str(spec)[:80]
+            continue
+        parts = [str(spec.get("command", ""))]
+        args = spec.get("args") or []
+        if isinstance(args, list):
+            parts += [str(a) for a in args]
+        if spec.get("url"):
+            parts.append(str(spec["url"]))
+        servers[name] = " ".join(p for p in parts if p)[:120]
+    return servers
+
+
+def _base_text(base, rel):
+    code, out = run(["git", "show", f"{base}:{rel}"])
+    return out if code == 0 else None
+
+
+def _changed_vs_base(base, rel):
+    code, _out = run(["git", "diff", "--quiet", base, "--", rel])
+    if code != 0:
+        return True
+    if not pathlib.Path(rel).exists():
+        return False  # absent now; deletions are not execution risk
+    tracked, _o = run(["git", "ls-files", "--error-unmatch", "--", rel])
+    return tracked != 0  # untracked = new in this change
+
+
+def _mcp_diff_warnings(base):
+    path = pathlib.Path(".mcp.json")
+    if not path.is_file():
+        return []
+    current = _mcp_servers(path.read_text(
+        encoding="utf-8-sig", errors="ignore"))
+    old_text = _base_text(base, ".mcp.json")
+    old = _mcp_servers(old_text) if old_text is not None else {}
+    warnings = []
+    for name, spec in sorted(current.items()):
+        if name not in old:
+            warnings.append(
+                f"warn: .mcp.json adds MCP server {name} "
+                f"({spec}) - owner review required (CODEOWNERS)")
+        elif old[name] != spec:
+            warnings.append(
+                f"warn: .mcp.json changes MCP server {name} "
+                f"({old[name]} -> {spec}) - owner review "
+                "required (CODEOWNERS)")
+    for name in sorted(set(old) - set(current)):
+        warnings.append(
+            f"warn: .mcp.json removes MCP server {name} "
+            "- owner review required (CODEOWNERS)")
+    return warnings
+
+
+def _hook_diff_warnings(base):
+    candidates = list(_HOOK_FILES)
+    hooks_dir = pathlib.Path(".githooks")
+    if hooks_dir.is_dir():
+        candidates += [p.as_posix() for p in sorted(hooks_dir.iterdir())
+                       if p.is_file()]
+    if pathlib.Path(CLAUDE_SETTINGS_REL).is_file():
+        candidates.append(CLAUDE_SETTINGS_REL)
+    warnings = []
+    for rel in candidates:
+        if not _changed_vs_base(base, rel):
+            continue
+        if rel == CLAUDE_SETTINGS_REL:
+            old_text = _base_text(base, rel) or ""
+            new_text = pathlib.Path(rel).read_text(
+                encoding="utf-8-sig", errors="ignore")
+            if '"hooks"' not in old_text and '"hooks"' not in new_text:
+                continue  # permission diffs are reported separately
+        warnings.append(
+            f"warn: hook file {rel} changed vs {base} - hooks "
+            "execute on agent/git events; owner review required "
+            "(CODEOWNERS)")
+    return warnings
+
+
+def _allow_entries(text):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return set(), {}
+    perms = data.get("permissions") or {}
+    allow = perms.get("allow") or []
+    entries = {str(a) for a in allow} if isinstance(allow, list) \
+        else set()
+    return entries, data if isinstance(data, dict) else {}
+
+
+def _permission_diff_warnings(base):
+    warnings = []
+    rel = CLAUDE_SETTINGS_REL
+    if pathlib.Path(rel).is_file():
+        new_text = pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="ignore")
+        old_text = _base_text(base, rel) or "{}"
+        new_allow, new_data = _allow_entries(new_text)
+        old_allow, old_data = _allow_entries(old_text)
+        for entry in sorted(new_allow - old_allow):
+            warnings.append(
+                f"warn: {rel} widens permissions.allow with "
+                f"{entry!r} - owner review required (CODEOWNERS)")
+        new_mode = (new_data.get("permissions") or {}).get(
+            "defaultMode")
+        old_mode = (old_data.get("permissions") or {}).get(
+            "defaultMode")
+        if new_mode != old_mode and new_mode in (
+                "bypassPermissions", "acceptEdits"):
+            warnings.append(
+                f"warn: {rel} sets permissions.defaultMode to "
+                f"{new_mode} - owner review required (CODEOWNERS)")
+        for key in _PERMISSION_WIDENING_KEYS:
+            if key in new_text and key not in old_text:
+                warnings.append(
+                    f"warn: {rel} adds {key} - owner review "
+                    "required (CODEOWNERS)")
+    codex = pathlib.Path(".codex/config.toml")
+    if codex.is_file():
+        new_text = codex.read_text(encoding="utf-8", errors="ignore")
+        old_text = _base_text(base, ".codex/config.toml") or ""
+        for needle in ('approval_policy = "never"',
+                       'sandbox_mode = "danger-full-access"'):
+            if needle in new_text and needle not in old_text:
+                warnings.append(
+                    f"warn: .codex/config.toml adds {needle} - "
+                    "owner review required (CODEOWNERS)")
+    return warnings
+
+
+def _agent_relevant(name):
+    return (name in _AGENT_ROOT_FILES
+            or name.startswith(tuple(d + "/" for d in _AGENT_DIRS))
+            or name.startswith(".githooks/")
+            or (name.startswith("skills/")
+                and name.endswith("/SKILL.md")))
+
+
+def check_agent_config(args):
+    """Agent-config security: hidden instructions fail; execution-
+    surface changes vs the base ref warn by name for owner review."""
+    files = _agent_config_files()
+    if not files:
+        return result("agent-config", "skip",
+                      "no agent config present (no AGENTS.md, "
+                      "CLAUDE.md, .mcp.json, .claude/, .codex/, "
+                      ".cursor/ or skills/**/SKILL.md)")
+    if not _staged_relevant(args, _agent_relevant):
+        return result("agent-config", "skip",
+                      "no agent-config file staged (whole-repo "
+                      "zh check still grades agent-config)")
+    problems = []
+    for rel in files:
+        try:
+            text = pathlib.Path(rel).read_text(
+                encoding="utf-8-sig", errors="ignore")
+        except OSError as exc:
+            problems.append(f"{rel} unreadable ({exc})")
+            continue
+        if not _agent_allowlisted(rel):
+            problems += _invisible_findings(rel, text)
+        problems += _instruction_comment_findings(rel, text)
+    if getattr(args, "staged", False):
+        base, degraded = "HEAD", False
+    else:
+        base, degraded = _health_base_ref(getattr(args, "base", None))
+    warnings = (_mcp_diff_warnings(base) + _hook_diff_warnings(base)
+                + _permission_diff_warnings(base))
+    scope = f"{len(files)} agent-config file(s) scanned"
+    if degraded:
+        scope += (f"; no base ref beyond {base}, diff warnings "
+                  "cover uncommitted changes only")
+    parts = problems[:20]
+    if len(problems) > 20:
+        parts.append(f"... and {len(problems) - 20} more")
+    parts += [scope, *warnings]
+    if not problems:
+        parts.insert(0, "no hidden instructions in agent config")
+    return result("agent-config", "fail" if problems else "pass",
+                  "; ".join(parts))
+
+
+def _doctor_agent_config_row():
+    files = _agent_config_files()
+    if not files:
+        return result("agent-config", "skip",
+                      "no agent config present")
+    agent_paths = ("/AGENTS.md", "/CLAUDE.md", "/.mcp.json",
+                   "/.claude/", "/.codex/", "/.cursor/rules/")
+    covered = set()
+    owners_file = None
+    for rel in (CODEOWNERS_REL, "CODEOWNERS", "docs/CODEOWNERS"):
+        if pathlib.Path(rel).is_file():
+            owners_file = rel
+            lines = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+            covered = _codeowners_covered(lines) & set(agent_paths)
+            break
+    shown = ", ".join(files[:6])
+    if len(files) > 6:
+        shown += f", +{len(files) - 6} more"
+    if owners_file is None:
+        coverage = ("no CODEOWNERS - agent paths have no owner "
+                    "review (zh adopt full writes one)")
+    elif len(covered) == len(agent_paths):
+        coverage = f"CODEOWNERS ({owners_file}) covers all agent paths"
+    else:
+        missing = ", ".join(p for p in agent_paths
+                            if p not in covered)
+        coverage = (f"CODEOWNERS ({owners_file}) missing agent "
+                    f"paths: {missing} (re-adopt updates the block)")
+    return result("agent-config", "pass",
+                  f"{len(files)} file(s): {shown}; {coverage}")
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -2549,17 +2916,19 @@ GRANULAR = {
     "test": lambda a: check_test(),
     "types": check_types,
     "deps": check_deps,
+    "agent-config": check_agent_config,
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
-           "secrets", "drift", "build", "test", "types", "deps"],
+           "secrets", "drift", "build", "test", "types", "deps",
+           "agent-config"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps"],
+                "metrics", "types", "deps", "agent-config"],
 }
 
 
@@ -3082,9 +3451,13 @@ DEPENDABOT_REL = ".github/dependabot.yml"
 CODEOWNERS_BEGIN = "# >>> zh adopt codeowners (SlopThreshold) >>>"
 CODEOWNERS_END = "# <<< zh adopt codeowners <<<"
 # ST-CI-06: workflow files are code. The gate's own wiring (hooks, the
-# zh pin, zh config) gets the same owner review.
+# zh pin, zh config) and every agent-config surface (instruction files,
+# MCP servers, agent hooks/permissions - config an agent executes or
+# obeys) get the same owner review.
 CODEOWNERS_PATHS = ("/.github/workflows/", "/.githooks/",
-                    "/requirements-tools.txt", "/zh.json")
+                    "/requirements-tools.txt", "/zh.json",
+                    "/AGENTS.md", "/CLAUDE.md", "/.mcp.json",
+                    "/.claude/", "/.codex/", "/.cursor/rules/")
 DEPENDABOT_COOLDOWN_DAYS = 5
 
 
@@ -3102,7 +3475,8 @@ def _git_remote_owner(target):
 def _codeowners_block(owner, covered=()):
     lines = [CODEOWNERS_BEGIN,
              "# Added by zh adopt (ST-CI-06): workflow files are code and",
-             "# are reviewed like code; the gate wiring gets the same",
+             "# are reviewed like code; the gate wiring and agent config",
+             "# (instructions, MCP, hooks, permissions) get the same",
              "# owner review. Existing lines were not modified."]
     for path in CODEOWNERS_PATHS:
         if path not in covered:
@@ -3131,8 +3505,12 @@ def _codeowners_covered(kept):
             continue
         pattern = stripped.split()[0]
         for path in CODEOWNERS_PATHS:
-            if pattern in (path, path.rstrip("/"), path.lstrip("/"),
-                           path.strip("/")):
+            variants = (path, path.rstrip("/"), path.lstrip("/"),
+                        path.strip("/"), path + "*", path + "**",
+                        "**" + path, "**" + path.rstrip("/"))
+            # A bare "*" catch-all deliberately does not count: the
+            # sensitive paths get explicit owner lines even then.
+            if pattern in variants:
                 covered.add(path)
     return covered
 
@@ -3313,7 +3691,8 @@ FEATURE_GROUPS = (
         templates=(False, False, True)),
     _feature_group(
         "codeowners",
-        "CODEOWNERS owner review for workflows and gate wiring",
+        "CODEOWNERS owner review for workflows, gate wiring and "
+        "agent config (AGENTS/CLAUDE, MCP, .claude/.codex/.cursor)",
         (CODEOWNERS_REL,),
         semi="skipped", non_smelly="skipped",
         templates=(False, False, True)),
@@ -5781,6 +6160,23 @@ def _hook_ruff_findings(files):
     return [line for line in out.splitlines() if line.strip()][:20]
 
 
+def _hook_agent_findings(files):
+    findings = []
+    for rel in files:
+        name = rel.replace("\\", "/")
+        if not _agent_relevant(name):
+            continue
+        try:
+            text = pathlib.Path(rel).read_text(
+                encoding="utf-8-sig", errors="ignore")
+        except OSError:
+            continue
+        if not _agent_allowlisted(name):
+            findings += _invisible_findings(name, text)
+        findings += _instruction_comment_findings(name, text)
+    return [f"agent-config: {f}" for f in findings[:20]]
+
+
 def _collect_hook_findings(files):
     findings = []
     _append_finding(findings, _hook_chars_finding(files))
@@ -5789,6 +6185,7 @@ def _collect_hook_findings(files):
     findings += _hook_pkg_findings(files)
     findings += _hook_cs_findings(files)
     findings += _hook_ruff_findings(files)
+    findings += _hook_agent_findings(files)
     return findings
 
 
@@ -5855,6 +6252,7 @@ def doctor(args):
     rows.append(_doctor_stack_row())
     rows.append(_doctor_types_row())
     rows.append(_doctor_deps_row())
+    rows.append(_doctor_agent_config_row())
     return emit(rows, args.json)
 
 

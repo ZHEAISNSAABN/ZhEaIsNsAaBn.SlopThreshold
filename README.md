@@ -85,7 +85,14 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    (near-name of a popular package or a missing purpose comment
    fails; PyPI existence only with `--online`). The generated
    Python CI runs pip-audit pinned, plus a weekly scheduled
-   deps-audit workflow.
+   deps-audit workflow. `zh agent-config` (all stacks, in
+   `check`/`pr`/`release`) guards the agent surface itself:
+   invisible Unicode and instruction-like HTML comments in
+   instruction/config files fail, while MCP server, hook and
+   permission changes vs the base ref warn by name for the owner
+   review CODEOWNERS forces — adopt's `codeowners` group covers
+   `AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.claude/`, `.codex/`
+   and `.cursor/rules/` beside workflows and gate wiring.
    A feature group added in a newer version arrives as a pending
    decision, default off — updates never add anything you did not
    agree to.
