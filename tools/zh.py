@@ -377,7 +377,8 @@ def _props_pins(text):
     an unparsable staged pin file must fail health loudly, never
     read as "pins unchanged"."""
     try:
-        root = ET.fromstring(text.encode("utf-8"))  # noqa: S314 - parses local repo XML (csproj/props/config), not untrusted input
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        root = ET.fromstring(text.encode("utf-8"))  # noqa: S314
     except ET.ParseError as exc:
         raise ValueError(f"unparsable Directory.Packages.props: {exc}") from exc
     pins = {}
@@ -3795,7 +3796,8 @@ def _nuget_sources(text):
     attribute order or quoting (XML-parsed, regex fallback)."""
     import xml.etree.ElementTree as ET
     try:
-        root = ET.fromstring(text.encode())  # noqa: S314 - parses local repo XML (csproj/props/config), not untrusted input
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        root = ET.fromstring(text.encode())  # noqa: S314
         sources = []
         for elem in root.iter():
             if elem.tag.rsplit("}", 1)[-1] == "add" and \
