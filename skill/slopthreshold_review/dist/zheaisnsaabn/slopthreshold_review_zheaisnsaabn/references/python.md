@@ -27,12 +27,48 @@ targets without flagging the upgrade.
   where the builtin is later needed.
 
 ## Error handling
+Generated code fails here more than anywhere else: the happy path is
+written, the failure path is hand-waved. Review every `except` as a
+claim that the failure is understood.
 - **No bare `except:`** and no broad `except Exception` that swallows:
-  catch the narrowest type, and either recover, wrap with context
-  (`raise ... from exc`), or let it propagate. A swallowed exception
-  with no log and no metric is silent failure.
-- **`except` + `pass`/`return None`** needs a comment naming why the
-  failure is expected and safe; otherwise it hides defects.
+  catch the narrowest type that names the expected failure, and either
+  recover, wrap with context, or let it propagate. A broad catch
+  around a whole block also catches the bugs in that block.
+- **Never swallow**: `except` + `pass`, `return None`, or a default
+  value (`[]`, `{}`, `0`, a fallback config) masks the failure as a
+  legitimate result downstream. It needs a comment naming why the
+  failure is expected and why the substitute is safe; otherwise it
+  hides defects and corrupts state quietly.
+- **Cancellation is not an error to handle**: `CancelledError` (and
+  `KeyboardInterrupt`/`SystemExit`) must propagate after cleanup.
+  A broad handler that converts cancellation into a return value
+  breaks shutdown, timeouts and task supervision (see Async).
+- **Partial failure leaves no partial state**: multi-step writes
+  (DB rows, files, temp files, external calls) need a rollback or
+  cleanup story: transaction around the unit of work, write-then-
+  rename for files, delete temp state in `finally`. Ask what the
+  world looks like if step 3 of 5 raises.
+- **Chain, don't replace**: wrap with `raise NewError(...) from exc`
+  so the cause survives; a bare `raise` inside the handler re-raises
+  the original. Raising a fresh exception with no chain (or
+  `from None` without a reason) destroys the evidence.
+- **Retry only what is safe to repeat**: idempotent operations only
+  (or an idempotency key the other side honours), bounded attempts,
+  backoff with jitter, and only on transient failures. Retrying a
+  permanent failure (auth, validation, 4xx) just multiplies load;
+  retrying a non-idempotent write can double-charge/double-create.
+- **Timeout on every external call**: HTTP, DB, subprocess, queue,
+  lock acquisition. No timeout means one hung peer hangs the caller;
+  a timeout with no handling is only half a fix.
+- **Transient vs permanent** is a decision, not a guess: name which
+  failures retry, which fail fast, and which degrade to a stated
+  fallback. Catching both the same way is a finding.
+- **Log once, at the boundary** where the failure is handled or
+  crosses to the caller, not at every layer it passes through.
+  Log-and-rethrow at each level produces N copies and no owner.
+- **No secrets/PII in logs or exception messages**: exception text,
+  `repr` of payloads and request/response dumps end up in log
+  aggregators. Name the identifier needed to act, redact the rest.
 - Don't use exceptions for expected control flow across module
   boundaries; return a result/`None` per the repo's error model.
 - Cleanup in `finally` or context managers, never duplicated on both
@@ -46,6 +82,41 @@ targets without flagging the upgrade.
   a half-consumed generator must not leak the handle.
 - Subprocess/HTTP clients: timeouts always set; a missing timeout is
   a hang waiting for a network event.
+
+## Excessive I/O and resource bounds
+The other recurring generated-code failure: correct per item,
+catastrophic per thousand items. Count the calls and bound the
+memory before approving the logic.
+- **N+1 queries**: a query (or API call) inside a loop over rows is
+  the classic. Batch with one query (`IN`, join, `select_related`/
+  eager load), or prove the loop is small and bounded.
+- **Per-item network/file calls in loops**: batch or paginate the
+  request; one round trip per item multiplies latency and rate-limit
+  exposure. Same for per-item commits/flushes: one transaction for
+  the unit of work.
+- **Unbounded reads**: whole-file `read()`, `fetchall()`, loading an
+  entire response/list into memory, or `gather` over an unbounded
+  collection. Stream/chunk (`iter_content`, cursors, generators),
+  paginate, or cap with a stated limit. Input size is attacker- or
+  data-controlled until proven otherwise.
+- **Missing pagination/streaming** on list endpoints and exports:
+  page size has a maximum the server enforces, not just a default
+  the client picks.
+- **Repeated open/parse in a loop**: re-reading config, re-parsing
+  the same file/template/regex per item. Hoist it, or cache it with
+  an invalidation story (below).
+- **Sync I/O in the async path** (see Async): one blocking call
+  stalls every task on the loop, not just its own.
+- **Connection/session reuse**: a new client/connection per request
+  pays handshake + pool churn per call. Reuse the session/pool the
+  library provides; create it once, close it once.
+- **Cache needs an invalidation story**: what makes an entry stale,
+  what bounds its size, and who else writes the underlying data.
+  An unbounded cache is a memory leak with good intentions.
+- **Size caps on uploads and responses**: enforce a maximum before
+  reading the body into memory, and a timeout while reading it
+  (slow-drip responses). Decompression counts: bound the expanded
+  size, not just the wire size.
 
 ## Security
 - **Subprocess list form, never `shell=True`** with interpolated
