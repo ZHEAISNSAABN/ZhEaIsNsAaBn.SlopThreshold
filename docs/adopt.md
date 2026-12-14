@@ -39,11 +39,39 @@ With no kind, adopt detects: a repo with `pyproject.toml` /
 `.sln`/`.csproj` adopts as **python**. Python adoption writes a
 universal+Python `.editorconfig` (no .NET analyzer severities),
 `ruff.toml`, the Python style-guide starter and a Python quality
-workflow (ruff + unittest) — never `Directory.*`, `global.json` or
-`nuget.config`. Templates and smell levels work the same. In a
-Python repo `zh check` grades CI on ruff+tests presence, `drift`
-skips with a reason when Sonar is absent, and `zh doctor` reports
-the detected stack.
+workflow (ruff + mypy + unittest) — never `Directory.*`,
+`global.json` or `nuget.config`. Templates and smell levels work
+the same. In a Python repo `zh check` grades CI on ruff+tests
+presence, `drift` skips with a reason when Sonar is absent, and
+`zh doctor` reports the detected stack.
+
+Python repos also get a type gate, `zh types` (in `check`, `pr`
+and `release`; it skips with a reason when no Python project is
+detected, including in a monorepo where it targets the Python
+subroot). The default checker is **mypy**: zh ships pip-only, and
+mypy installs from PyPI beside it, supports `warn_unused_ignores`
+and per-invocation strict flags, and takes plugins — pyright's
+distribution needs Node, which a pip-only tool cannot assume. A
+project that already configures pyright (`pyrightconfig.json` or
+`[tool.pyright]`) and has it installed gets pyright instead; an
+existing mypy config (`mypy.ini`, `.mypy.ini`, `[tool.mypy]`) is
+respected as-is. The whole Python root runs under the project
+config, and `.py` files changed vs the base ref additionally run
+strict (`mypy --strict`, unused ignores included). A bare
+`# type: ignore` without an error code on a changed line fails.
+Legacy modules can be exempted from the strict pass only via
+`.slopthreshold/type-exemptions.txt` (one path per line, a
+`# reason` comment required); the list is a ratchet — growth vs
+the base ref fails, shrinking passes. A publishable package
+missing `py.typed` is a note, and a failure only for a declared
+library (`"kind": "library"` in `zh.json` or a
+`[tool.slopthreshold]` marker). Adopt writes `mypy.ini` only when
+no checker config exists, plus the exemptions starter, under the
+`python-types` feature group (minimal/full templates; existing
+adopters get it as a pending decision, default off; semi-smelly
+commits both files because CI and the ratchet need them tracked,
+non-smelly keeps them local). The generated Python workflow
+installs mypy pinned and runs the gate against the PR base.
 
 The adopted `ruff.toml` pins an **explicit rule selection** (E/F
 basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
@@ -117,7 +145,7 @@ choices decide what adopt writes and where it lives:
 - **Template** — which feature groups are on: `stealth`, `minimal`
   or `full`. Groups: gitignore catalog, editorconfig, hooks wiring,
   CI workflows, CODEOWNERS, dependabot, baseline, lockfiles, docs,
-  style guide, skill install.
+  style guide, skill install, python-types.
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
   contract — `zh.json`, the project style guide and `.editorconfig` —

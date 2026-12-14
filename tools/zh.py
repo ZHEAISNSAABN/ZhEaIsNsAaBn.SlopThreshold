@@ -15,6 +15,8 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh secrets     gitleaks scan
   zh build       build what the repo contains
   zh test        run the repo's tests
+  zh types       Python type gate (mypy default; pyright when the
+                 project configures it and it is installed)
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
@@ -106,6 +108,11 @@ CLAUDE_MD_NAME = "CLAUDE.md"
 AGENTS_IMPORT = "@AGENTS.md"
 SLOPTHRESHOLD_DIR = ".slopthreshold"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
+MYPY_INI = "mypy.ini"
+TYPE_EXEMPTIONS_REL = ".slopthreshold/type-exemptions.txt"
+# Pin parity (like ruff.toml): the generated Python CI template
+# installs exactly this mypy; bump both together.
+MYPY_PIN = "mypy==2.4.1"
 
 
 def find_tool(*relative_candidates):
@@ -1228,6 +1235,315 @@ def check_test():
     return result("test", "skip", "no test runner detected")
 
 
+# --- Python type gate (zh types) -------------------------------------
+#
+# Checker choice: mypy is the default because zh ships pip-only -
+# mypy installs from PyPI beside zh, supports warn_unused_ignores
+# and per-invocation strict flags, and takes plugins. Pyright is
+# the stronger inference engine but its distribution needs Node,
+# which a pip-only tool cannot assume. A project that already
+# configures pyright (pyrightconfig.json / [tool.pyright]) and has
+# it installed gets pyright; otherwise mypy runs and the project's
+# own mypy config is respected.
+#
+# Two scopes, judge-the-change like the other gates: the whole
+# Python root runs under the project config, and .py files changed
+# vs the base ref additionally run strict (mypy --strict, which
+# includes warn_unused_ignores). Legacy modules can be exempted
+# from the strict pass only, via .slopthreshold/type-exemptions.txt
+# (one path per line, "# reason" required); the list is a ratchet -
+# growth vs the base ref fails, shrinking passes. Bare
+# "# type: ignore" without an error code on a changed line fails:
+# an uncoded ignore silences every future error on that line.
+
+_BARE_TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore(?!\s*\[)")
+
+
+def _python_root(target=None):
+    """Python subproject root ("." = repo root), or None."""
+    return _stack_roots(target or pathlib.Path.cwd())["python"]
+
+
+def _pyproject_text(root):
+    path = pathlib.Path(root) / PYPROJECT_TOML
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _has_toml_section(text, section):
+    return bool(re.search(rf"^\[{re.escape(section)}\]\s*$", text,
+                          re.MULTILINE))
+
+
+def _type_config(root):
+    """Existing checker config under the Python root, respected as-is.
+
+    Returns {"mypy": label|None, "pyright": label|None}."""
+    base = pathlib.Path(root)
+    pyproject = _pyproject_text(root)
+    mypy = None
+    for name in (MYPY_INI, ".mypy.ini"):
+        if (base / name).is_file():
+            mypy = name
+            break
+    if mypy is None and _has_toml_section(pyproject, "tool.mypy"):
+        mypy = "pyproject.toml [tool.mypy]"
+    pyright = None
+    if (base / "pyrightconfig.json").is_file():
+        pyright = "pyrightconfig.json"
+    elif _has_toml_section(pyproject, "tool.pyright"):
+        pyright = "pyproject.toml [tool.pyright]"
+    return {"mypy": mypy, "pyright": pyright}
+
+
+def _checker_available(name):
+    return bool(shutil.which(name) or _module_available(name))
+
+
+def _type_checker(root):
+    """(checker|None, config): pyright only when the project
+    configures it AND it is installed; else mypy when installed."""
+    config = _type_config(root)
+    if config["pyright"] and _checker_available("pyright"):
+        return "pyright", config
+    if _checker_available("mypy"):
+        return "mypy", config
+    return None, config
+
+
+def _parse_type_exemptions(text):
+    """({path: reason}, problems): one path per line, reason required."""
+    entries, problems = {}, []
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        path, _, reason = line.partition("#")
+        path, reason = path.strip(), reason.strip()
+        if not path:
+            continue
+        if path in entries:
+            problems.append(f"{TYPE_EXEMPTIONS_REL}:{lineno} duplicate "
+                            f"exemption {path}")
+        if not reason:
+            problems.append(f"{TYPE_EXEMPTIONS_REL}:{lineno} exemption "
+                            f"{path} has no reason comment")
+        entries[path] = reason
+    return entries, problems
+
+
+def _type_exemptions():
+    path = pathlib.Path(TYPE_EXEMPTIONS_REL)
+    if not path.is_file():
+        return {}, []
+    try:
+        return _parse_type_exemptions(
+            path.read_text(encoding="utf-8", errors="ignore"))
+    except OSError as exc:
+        return {}, [f"{TYPE_EXEMPTIONS_REL} unreadable ({exc})"]
+
+
+def _exemption_ratchet_problems(current, base_arg):
+    """Growth vs the base ref fails; shrinking (or same) passes."""
+    if not current:
+        return []
+    base, _degraded = _health_base_ref(base_arg)
+    code, old_text = run(["git", "show", f"{base}:{TYPE_EXEMPTIONS_REL}"])
+    old, _problems = _parse_type_exemptions(old_text if code == 0 else "")
+    grown = sorted(set(current) - set(old))
+    if not grown:
+        return []
+    return [f"type exemptions grew vs {base}: {', '.join(grown)} "
+            f"(ratchet: exemptions may only shrink; fix the types or "
+            f"split the exemption into its own reviewed change)"]
+
+
+def _is_type_exempt(path, exemptions):
+    return any(path == entry or path.startswith(entry.rstrip("/") + "/")
+               or fnmatch.fnmatchcase(path, entry)
+               for entry in exemptions)
+
+
+def _changed_py_lines(args):
+    """{path: {lines}} for changed .py files: staged index in
+    --staged mode, else vs the base ref (working tree included)."""
+    if getattr(args, "staged", False):
+        changed = _changed_lines(True)
+    else:
+        base, _degraded = _health_base_ref(getattr(args, "base", None))
+        code, out = run(["git", "-c", "core.quotepath=false", "diff",
+                         "-U0", "--no-color", base, "--", "*.py"])
+        changed = _parse_diff_hunks(out) if code == 0 else {}
+        _add_untracked_files(changed)
+    return {p: lines for p, lines in changed.items()
+            if p.endswith(".py") and pathlib.Path(p).is_file()}
+
+
+# Vendored zh tooling is zh's code, not the adopter's: adopt writes
+# it under tools/, so the strict pass and the adopt mypy.ini exclude
+# exactly these names instead of failing adopters on zh itself.
+_VENDORED_TOOL_FILES = {
+    "tools/zh.py", "tools/check_characters.py",
+    "tools/check_ci_config.py", "tools/check_git_hygiene.py",
+    "tools/check_package_health.py", "tools/validate_guide_tags.py",
+}
+
+
+def _comment_text_by_line(path):
+    """{lineno: comment text} via tokenize, so '# type: ignore'
+    inside a string or docstring is not flagged as a real ignore."""
+    import io
+    import tokenize
+    try:
+        text = pathlib.Path(path).read_text(
+            encoding="utf-8", errors="ignore")
+    except OSError:
+        return {}
+    comments = {}
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                comments[tok.start[0]] = tok.string
+    except (tokenize.TokenError, SyntaxError):
+        return comments
+    return comments
+
+
+def _bare_type_ignore_problems(changed):
+    problems = []
+    for path, lines in sorted(changed.items()):
+        if path in _VENDORED_TOOL_FILES:
+            continue
+        comments = _comment_text_by_line(path)
+        for lineno in sorted(lines):
+            if _BARE_TYPE_IGNORE_RE.search(comments.get(lineno, "")):
+                problems.append(
+                    f"{path}:{lineno} bare '# type: ignore' without an "
+                    f"error code (write '# type: ignore[code]')")
+    return problems
+
+
+def _package_dirs(root):
+    """Importable package dirs under the Python root (or src/)."""
+    base = pathlib.Path(root)
+    found = []
+    for parent in (base, base / "src"):
+        if not parent.is_dir():
+            continue
+        for child in sorted(parent.iterdir()):
+            if (child.is_dir() and (child / "__init__.py").is_file()
+                    and child.name not in _PROFILE_SKIP_DIRS
+                    and not child.name.startswith(("test", "."))):
+                found.append(child)
+    return found
+
+
+def _py_typed_findings(root):
+    """(problems, notes) for a missing py.typed marker.
+
+    A publishable package ([project] in pyproject) without
+    py.typed ships untyped to consumers. That fails only for a
+    declared library (zh.json "kind": "library" or a
+    [tool.slopthreshold] marker in pyproject); otherwise it is a
+    note in the detail, never a surprise failure for apps."""
+    pyproject = _pyproject_text(root)
+    if not _has_toml_section(pyproject, "project"):
+        return [], []
+    missing = [str(d) for d in _package_dirs(root)
+               if not (d / "py.typed").is_file()]
+    if not missing:
+        return [], []
+    declared_library = (
+        ZH_CONFIG.get("kind") == "library"
+        or _has_toml_section(pyproject, "tool.slopthreshold"))
+    message = ("publishable package(s) missing py.typed: "
+               + ", ".join(missing))
+    if declared_library:
+        return [message + " (declared library: consumers get no types)"], []
+    return [], [message + " (note only; declare kind library in "
+                "zh.json to make it a failure)"]
+
+
+def _types_relevant(name):
+    return (name.endswith(".py") or name == TYPE_EXEMPTIONS_REL
+            or pathlib.Path(name).name in (MYPY_INI, ".mypy.ini",
+                                           "pyrightconfig.json",
+                                           PYPROJECT_TOML))
+
+
+def _type_checker_cmd(checker, root, strict_files):
+    """Whole-root project-config run, then strict-on-changed (mypy).
+    Pyright has no strict CLI flag: its config's typeCheckingMode
+    governs, so changed files rerun under that config."""
+    if checker == "pyright":
+        cmds = [["pyright", root]]
+        if strict_files:
+            cmds.append(["pyright", *strict_files])
+        return cmds
+    cmds = [[sys.executable, "-m", "mypy", root]]
+    if strict_files:
+        cmds.append([sys.executable, "-m", "mypy", "--strict",
+                     "--warn-unused-ignores",
+                     "--follow-imports=silent", *strict_files])
+    return cmds
+
+
+def check_types(args):
+    """Python type gate: project config whole-root + strict changed."""
+    root = _python_root()
+    if root is None:
+        return result("types", "skip",
+                      "no Python project detected (no pyproject.toml, "
+                      "requirements*.txt or setup.py)")
+    if not _staged_relevant(args, _types_relevant):
+        return result("types", "skip",
+                      "no Python file staged (whole-repo zh check "
+                      "still grades types)")
+    exemptions, problems = _type_exemptions()
+    problems += _exemption_ratchet_problems(
+        exemptions, getattr(args, "base", None))
+    changed = _changed_py_lines(args)
+    problems += _bare_type_ignore_problems(changed)
+    typed_problems, notes = _py_typed_findings(root)
+    problems += typed_problems
+    checker, config = _type_checker(root)
+    config_label = config[checker] if checker else (
+        config["pyright"] or config["mypy"])
+    scope = (f"python root {root}, config {config_label or 'none'}, "
+             f"{len(exemptions)} exemption(s)")
+    if checker is None:
+        if problems:
+            return result("types", "fail",
+                          "; ".join([*problems, scope]))
+        wanted = "pyright" if config["pyright"] else "mypy"
+        return result("types", "skip", "; ".join([
+            _not_checked_detail(wanted, wanted, "type checking"),
+            scope, *notes]))
+    strict_files = sorted(
+        p for p in changed
+        if p not in _VENDORED_TOOL_FILES
+        and not _is_type_exempt(p, exemptions))
+    checker_failed = False
+    for cmd in _type_checker_cmd(checker, root, strict_files):
+        code, out = run(cmd)
+        if code != 0:
+            if out:
+                print(out)
+            checker_failed = True
+            break
+    if checker_failed:
+        problems.append(f"{checker} findings (see above)")
+    parts = [*problems, scope, *notes]
+    if not checker_failed:
+        parts.insert(len(problems), f"{checker} clean")
+    detail = "; ".join(parts)
+    return result("types", "fail" if problems else "pass", detail)
+
+
 _MSG_SUBJECT_RE = re.compile(r"^(feat|fix|refactor|docs|test|chore|perf|build|ci|style|revert)(\([a-z0-9._/-]+\))?(!)?: (.+)$")
 _MSG_EXEMPT_PREFIXES = ("Merge ", "Revert ", "fixup!", "squash!")
 
@@ -1438,14 +1754,15 @@ GRANULAR = {
     "secrets": check_secrets,
     "build": lambda a: check_build(),
     "test": lambda a: check_test(),
+    "types": check_types,
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift"],
-    "pr": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test"],
-    "release": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types"],
+    "pr": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "types"],
+    "release": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics", "types"],
 }
 
 
@@ -2141,7 +2458,7 @@ ADOPT_SMELLS = ("smelly", "semi-smelly", "non-smelly")
 
 
 def _feature_group(gid, description, files, semi, non_smelly, templates,
-                   smelly="committed"):
+                   **overrides):
     """One adoptable feature group.
 
     Placement per smell level: "committed" (tracked in git), "local"
@@ -2149,14 +2466,21 @@ def _feature_group(gid, description, files, semi, non_smelly, templates,
     (only works committed - GitHub reads it - so semi/non-smelly
     adoption does not write it at all).
     templates: (stealth, minimal, full) default on/off.
+    overrides: smelly placement (default "committed") and since
+    version (default "2.4.0", when feature groups were introduced).
     """
+    smelly = overrides.pop("smelly", "committed")
+    since = overrides.pop("since", "2.4.0")
+    if overrides:
+        raise TypeError(f"unknown feature-group override(s): "
+                        f"{', '.join(sorted(overrides))}")
     return {
         "id": gid, "description": description, "files": tuple(files),
         "placement": {"smelly": smelly, "semi-smelly": semi,
                       "non-smelly": non_smelly},
         "templates": dict(zip(ADOPT_TEMPLATES, templates,
                               strict=True)),
-        "since": "2.4.0",
+        "since": since,
     }
 
 
@@ -2234,6 +2558,16 @@ FEATURE_GROUPS = (
          CLAUDE_MD_NAME, ".agents/skills/*", "skills-lock.json"),
         semi="local", non_smelly="local",
         templates=(True, False, True)),
+    # Semi-smelly commits this group: mypy.ini + the exemptions
+    # ratchet are contract, not machinery - CI and the base-ref
+    # comparison need them tracked. Non-smelly keeps both local.
+    _feature_group(
+        "python-types",
+        "Python type gate: mypy config + strict-exemptions ratchet "
+        "(zh types)",
+        (MYPY_INI, f"*/{MYPY_INI}", TYPE_EXEMPTIONS_REL),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.5.0"),
 )
 FEATURE_GROUP_IDS = tuple(g["id"] for g in FEATURE_GROUPS)
 
@@ -2255,6 +2589,9 @@ def _legacy_decisions():
     behavior is preserved and nothing new appears unagreed."""
     decisions = _template_decisions("full")
     decisions["ci-workflows"] = False
+    # Added after 2.4.0: a legacy first adopt must not gain the type
+    # gate unagreed; it arrives as a pending decision instead.
+    decisions["python-types"] = False
     return decisions
 
 
@@ -2637,6 +2974,60 @@ def _plan_ci_workflows(source, entries, kind=None):
             entries.append(_adopt_entry(
                 workflow, f"{WORKFLOWS_DIR}/{workflow.name}",
                 group="ci-workflows"))
+
+
+_MYPY_INI_CONTENT = f"""# SlopThreshold Python type gate (zh types).
+# mypy is the default checker: zh ships pip-only, and mypy installs
+# from PyPI beside it (pyright needs Node). Pin parity: CI installs
+# {MYPY_PIN}; bump the pin and this file's expectations together.
+# Whole-root runs use this config (annotated code is checked;
+# untyped legacy defs are grandfathered here and forced strict
+# only when changed). Files changed vs the base ref additionally
+# run mypy --strict. Legacy modules exempt from the strict pass
+# only are listed in {TYPE_EXEMPTIONS_REL}. The exclude drops
+# vendored zh tooling under tools/ - zh's code, not yours.
+[mypy]
+warn_unused_ignores = True
+warn_redundant_casts = True
+warn_unused_configs = True
+strict_optional = True
+no_implicit_optional = True
+exclude = (?x)(^|/)(\\.venv|\\.venv-tools|build|dist)/.*|tools/(zh|check_characters|check_ci_config|check_git_hygiene|check_package_health|validate_guide_tags)\\.py$
+"""
+
+_TYPE_EXEMPTIONS_STARTER = """# Python modules exempt from the zh types strict-on-changed pass
+# (the whole-root project-config run still covers them).
+# One path per line, reason comment required:
+#   legacy/module.py  # untyped vendor shim, tracked in issue 123
+# Ratchet: this list may only shrink. Growth vs the base ref fails
+# zh types; removing an entry always passes.
+"""
+
+
+def _plan_python_types(entries, target=None, notes=None):
+    """mypy.ini (only when no checker config exists - an existing
+    mypy/pyright config is respected, never merged into) plus the
+    exemptions starter, at the Python root in a monorepo."""
+    notes = notes if notes is not None else []
+    base = target or pathlib.Path.cwd()
+    root = _python_root(base)
+    if root is None:
+        notes.append("python-types skipped: no Python project detected")
+        return
+    config = _type_config(base / root)
+    existing = config["pyright"] or config["mypy"]
+    if existing:
+        notes.append(f"python-types: existing {existing} respected; "
+                     f"no {MYPY_INI} written")
+    else:
+        entries.append(_adopt_entry(
+            None, _placed(root, MYPY_INI),
+            content=_MYPY_INI_CONTENT.encode(), group="python-types"))
+    if not (base / TYPE_EXEMPTIONS_REL).is_file():
+        entries.append(_adopt_entry(
+            None, TYPE_EXEMPTIONS_REL,
+            content=_TYPE_EXEMPTIONS_STARTER.encode(),
+            group="python-types"))
 
 
 def _wiring_template_dir():
@@ -3042,6 +3433,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None):
         _plan_ai_pack(entries)
     if on("ci-workflows"):
         _plan_ci_workflows(source, entries, kind=kind)
+    if on("python-types"):
+        _plan_python_types(entries, target=target, notes=notes)
     if on("gitignore"):
         _plan_git_files(entries, target=target, notes=notes)
     security_enabled = None if enabled is None else {
@@ -4654,6 +5047,7 @@ def doctor(args):
     rows.append(_doctor_contract_row())
     rows.append(_doctor_adopt_row())
     rows.append(_doctor_stack_row())
+    rows.append(_doctor_types_row())
     return emit(rows, args.json)
 
 
@@ -4665,9 +5059,27 @@ def _doctor_stack_row():
         return result("stack", "skip", "no stack markers detected")
     detail = ", ".join(stacks)
     if _is_python_repo(markers):
-        detail += (" (python gates: ruff + unittest; drift skips "
-                   "without Sonar)")
+        detail += (" (python gates: ruff + unittest + types; drift "
+                   "skips without Sonar)")
     return result("stack", "pass", detail)
+
+
+def _doctor_types_row():
+    root = _python_root()
+    if root is None:
+        return result("types", "skip", "no Python project detected")
+    checker, config = _type_checker(root)
+    exemptions, _problems = _type_exemptions()
+    config_label = config[checker] if checker else (
+        config["pyright"] or config["mypy"] or "none")
+    detail = (f"python root {root}, config {config_label}, "
+              f"{len(exemptions)} exemption(s)")
+    if checker is None:
+        wanted = "pyright" if config["pyright"] else "mypy"
+        return result("types", "skip", "; ".join([
+            _not_checked_detail(wanted, wanted, "type checking"),
+            detail]))
+    return result("types", "pass", f"{checker} available; {detail}")
 
 
 STARTER_MARKERS = ("<Project>", "<one or two sentences>")

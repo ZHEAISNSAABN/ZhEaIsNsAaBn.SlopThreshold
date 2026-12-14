@@ -21,6 +21,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history: zh types compares changed files and the
+          # exemptions ratchet against the PR base ref.
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -40,6 +43,20 @@ jobs:
           fi
       - name: Ruff (layer 1 Python lint)
         run: python3 -m ruff check .
+      # Type gate: mypy is zh's default checker (pip-only; pyright
+      # needs Node). Pin parity with zh MYPY_PIN - bump together.
+      # Pyright-configured repos: zh types runs pyright instead when
+      # it is installed; add its install here if you use it.
+      - name: Types (mypy, pinned)
+        run: |
+          python3 -m pip install --quiet mypy==2.4.1
+          if [ -f tools/zh.py ] && [ -n "$GITHUB_BASE_REF" ]; then
+            python3 tools/zh.py types --base "origin/$GITHUB_BASE_REF"
+          elif [ -f tools/zh.py ]; then
+            python3 tools/zh.py types
+          else
+            python3 -m mypy .
+          fi
       - name: Test
         run: python3 -m unittest discover -q
       - name: Validate style-guide tags
