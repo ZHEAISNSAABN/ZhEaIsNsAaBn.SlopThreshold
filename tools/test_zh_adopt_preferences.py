@@ -75,7 +75,8 @@ class RegistryTests(unittest.TestCase):
             set(zh.FEATURE_GROUP_IDS),
             {"gitignore", "editorconfig", "hooks-wiring", "ci-workflows",
              "codeowners", "dependabot", "baseline", "lockfiles", "docs",
-             "style-guide", "skill-install", "python-types", "legacy-warn"})
+             "style-guide", "skill-install", "python-types", "legacy-warn",
+             "package-profile"})
 
     def test_every_group_declares_files_placement_templates(self):
         for group in zh.FEATURE_GROUPS:
@@ -121,6 +122,7 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(decisions["skill-install"])
         # Post-2.4.0 group: legacy adopt must not gain it unagreed.
         self.assertFalse(decisions["python-types"])
+        self.assertFalse(decisions["package-profile"])
 
     def test_semi_editorconfig_pack_machinery_stays_local(self):
         entry = zh._adopt_entry(None, "Directory.Build.props",
@@ -260,7 +262,7 @@ class CheckboxTests(unittest.TestCase):
         lines = zh._checkbox_render(self._state())
         text = "\n".join(lines)
         self.assertIn("> [x] gitignore", text)
-        self.assertIn("showing 1-4 of 13", text)
+        self.assertIn("showing 1-4 of 14", text)
         self.assertIn("template: full", text)
         self.assertIn("smell: smelly", text)
 
@@ -275,9 +277,9 @@ class CheckboxTests(unittest.TestCase):
         zh._checkbox_key(state, "pgdn")
         self.assertEqual(state["cursor"], 9)
         zh._checkbox_key(state, "pgdn")
-        self.assertEqual(state["cursor"], 12)
+        self.assertEqual(state["cursor"], 13)
         zh._checkbox_key(state, "pgup")
-        self.assertEqual(state["cursor"], 8)
+        self.assertEqual(state["cursor"], 9)
 
     def test_space_toggles_and_clears_pending(self):
         state = zh._checkbox_new({}, "legacy", "smelly",

@@ -215,7 +215,9 @@ choices decide what adopt writes and where it lives:
   or `full`. Groups: gitignore catalog, editorconfig, hooks wiring,
   CI workflows, CODEOWNERS, dependabot, baseline, lockfiles, docs,
   style guide, skill install, python-types, legacy-warn
-  (stealth only: health/format stop-hook failures warn, not block).
+  (stealth only: health/format stop-hook failures warn, not block),
+  package-profile (minimal/full: preferred packages + usage rules
+  copied whole; see [Package profiles](profiles.md)).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
   contract — `zh.json`, the project style guide and `.editorconfig` —

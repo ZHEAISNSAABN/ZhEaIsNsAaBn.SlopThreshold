@@ -29,6 +29,16 @@ alternative used.
 5. Package health still applies: house packages are exempt from the
    third-party health gate, but their third-party dependencies are not.
 
+## Package profile
+
+The built-in `zheaisnsaabn` package profile ships with this edition:
+`zh adopt --profile zheaisnsaabn` copies the ZhEaIsNsAaBn package set
+(preferred versions, purposes, usage rules) into the project. When a
+repository carries that copy, its `usage.md` sections are the usage
+rules for those packages, loaded on touch per the profile section of
+the main skill. Core and Sonar editions do not ship the built-in
+profile; their users bring their own profiles.
+
 ## Severity
 
 - Available package bypassed without a valid BYPASS-LIB tag: HIGH.
