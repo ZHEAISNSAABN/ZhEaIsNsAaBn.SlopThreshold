@@ -134,6 +134,7 @@ PROFILE_JSON_NAME = "profile.json"
 PROFILE_USAGE_NAME = "usage.md"
 BUILTIN_PROFILE_NAME = "zheaisnsaabn"
 PROFILES_DIR_REL = ".slopthreshold/profiles"
+PROFILE_WIRING_ROW = "profile wiring"
 PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -242,14 +243,18 @@ def _zh_config_shape_error(config):
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
-    profiles = config.get("profiles")
-    if profiles is not None and not (
-            isinstance(profiles, list) and all(
-                isinstance(item, dict)
-                and isinstance(item.get("name"), str)
-                for item in profiles)):
-        return "zh.json profiles must be a list of {name, ...} objects"
-    return _adopt_prefs_shape_error(config.get("adopt"))
+    return _profiles_shape_error(config.get("profiles")) or \
+        _adopt_prefs_shape_error(config.get("adopt"))
+
+
+def _profiles_shape_error(profiles):
+    """Shape error for the zh.json profile stamp list, or ""."""
+    if profiles is None or (isinstance(profiles, list) and all(
+            isinstance(item, dict)
+            and isinstance(item.get("name"), str)
+            for item in profiles)):
+        return ""
+    return "zh.json profiles must be a list of {name, ...} objects"
 
 
 def _adopt_prefs_shape_error(adopt_prefs):
@@ -4270,7 +4275,7 @@ def _doctor_profile_rows():
                   else "not adopted (zh adopt --profile <name>)")
         return [result("profile", "skip", detail),
                 result("profile packages", "skip", "no profile adopted"),
-                result("profile wiring", "skip", "no profile adopted")]
+                result(PROFILE_WIRING_ROW, "skip", "no profile adopted")]
     return [_doctor_profile_row(target, copied),
             _doctor_profile_packages_row(target, copied),
             _doctor_profile_wiring_row(copied)]
@@ -4353,8 +4358,8 @@ def _doctor_profile_wiring_row(copied):
             problems.append(f"{profile['name']}: usage section "
                             f"{heading} has no profile entry")
     if problems:
-        return result("profile wiring", "warn", "; ".join(problems))
-    return result("profile wiring", "pass",
+        return result(PROFILE_WIRING_ROW, "warn", "; ".join(problems))
+    return result(PROFILE_WIRING_ROW, "pass",
                   "on-touch detection armed; usage sections match "
                   "profile entries")
 
@@ -7637,24 +7642,29 @@ def _purge_registry_file(items, seen, gid, rel, tracked_paths):
         _purge_item(items, seen, gid, rel, "delete", tracked)
 
 
+def _purge_profile_items(root, items, seen, tracked_paths):
+    """Profile copies purge even when the group decision is off: an
+    explicit --profile opt-in (stealth) still adopted them. Global
+    ~/.zh/profiles is never touched - only project copies."""
+    profiles_root = root / PROFILES_DIR_REL
+    if not profiles_root.is_dir():
+        return
+    for child in sorted(profiles_root.iterdir()):
+        if child.is_dir():
+            rel = child.relative_to(root).as_posix()
+            tracked = any(path.startswith(rel + "/")
+                          for path in tracked_paths)
+            _purge_item(items, seen, "package-profile", rel,
+                        "delete", tracked)
+
+
 def _purge_items(root):
     """Every adoption artifact purge may touch, grouped by feature."""
     prefs, _error = _read_adopt_prefs(root)
     smell = (prefs or {}).get("smell") or "smelly"
     tracked_paths = _tracked_paths(root)
     items, seen = _purge_registry_items(root, prefs, tracked_paths)
-    # Profile copies purge even when the group decision is off: an
-    # explicit --profile opt-in (stealth) still adopted them. Global
-    # ~/.zh/profiles is never touched - only project copies.
-    profiles_root = root / PROFILES_DIR_REL
-    if profiles_root.is_dir():
-        for child in sorted(profiles_root.iterdir()):
-            if child.is_dir():
-                rel = child.relative_to(root).as_posix()
-                tracked = any(path.startswith(rel + "/")
-                              for path in tracked_paths)
-                _purge_item(items, seen, "package-profile", rel,
-                            "delete", tracked)
+    _purge_profile_items(root, items, seen, tracked_paths)
     for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
                      (SLOPTHRESHOLD_DIR, "baseline")):
         if (root / rel).exists():
