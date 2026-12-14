@@ -69,7 +69,7 @@ def parse_sarif(path):
 
 def summary_line(summary):
     parts = [f"{summary['by_level'][lvl]} {lvl}" for lvl in
-             sorted(summary["by_level"], key=lambda l: LEVEL_ORDER.get(l, 9))]
+             sorted(summary["by_level"], key=lambda lvl: LEVEL_ORDER.get(lvl, 9))]
     return f"{summary['total']} result(s)" + (f" ({', '.join(parts)})" if parts else "")
 
 

@@ -734,7 +734,7 @@ class FreshReviewFixTests(unittest.TestCase):
         (root / "Directory.Packages.props").write_text(
             '<Project><ItemGroup><PackageVersion Include="Serilog" '
             'Version="3.0.0" /></ItemGroup></Project>\n', encoding="utf-8")
-        migrated, drifted, conflicts, aborted = zh._migrate_cpm(root)
+        migrated, _drifted, conflicts, aborted = zh._migrate_cpm(root)
         self.assertEqual(migrated, [])
         self.assertEqual(conflicts, {"Serilog": ("4.0.0", "3.0.0")})
         self.assertEqual(aborted, "")
@@ -1094,7 +1094,7 @@ class FreshReviewFixTests(unittest.TestCase):
             '<Project><ItemGroup>'
             '<PackageVersion Include="Serilog" Version="4.0.0" />'
             '</ItemGroup></Project>\n', encoding="utf-8")
-        changed, total, base, _degraded, errors, _drift = zh._changed_pins_vs_base("HEAD")
+        changed, total, _base, _degraded, errors, _drift = zh._changed_pins_vs_base("HEAD")
         self.assertEqual(errors, [])
         self.assertEqual(changed, [("Serilog", "4.0.0")])
         self.assertEqual(total, 1)
@@ -1483,7 +1483,7 @@ class FreshReviewFixTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("not a regular file", text)
         try:
-            os.symlink("app.py", root / "link.py")
+            (root / "link.py").symlink_to("app.py")
         except OSError:
             self.skipTest("symlinks unavailable")
         text, ok = zh._pack_untracked_diff(root, "link.py", 100)
@@ -1494,7 +1494,7 @@ class FreshReviewFixTests(unittest.TestCase):
         root = self._git_repo()
         with mock.patch.object(zh, "_pack_git", return_value=(1, "")):
             self.assertIsNone(zh._pack_numstat(root, "HEAD"))
-            text, ok = zh._pack_file_diff(root, "HEAD", "app.py", "1")
+            _text, ok = zh._pack_file_diff(root, "HEAD", "app.py", "1")
             self.assertFalse(ok)
             self.assertIsNone(zh._pack_resolve_base(root, "main"))
             self.assertIsNone(

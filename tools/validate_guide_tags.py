@@ -38,11 +38,11 @@ Exit code 2 on usage problems (guide not found, bad --repo-root).
 """
 import argparse
 import datetime
-from dataclasses import dataclass
 import json
 import pathlib
 import re
 import sys
+from dataclasses import dataclass
 
 RULE_RE = re.compile(r"\*\*((?:ST|SG)-[A-Z0-9-]+-\d+) \[(REQUIRED|DEFAULT)\]\*\*")
 LEGACY_PREFIX = "SG-"
@@ -863,7 +863,7 @@ def find_generalized(arg):
         # It outranks the legacy workspace copy (last candidate) so a
         # migrated repo validates against its pinned guide.
         packaged = pathlib.Path(__file__).resolve().parent.parent / "guide" / "STYLE_GUIDE.md"
-        candidates = candidates[:-1] + [str(packaged), candidates[-1]]
+        candidates = [*candidates[:-1], str(packaged), candidates[-1]]
     for c in candidates:
         if not c:
             continue
@@ -920,7 +920,7 @@ def _resolve_today(today_arg):
     """Return the --today override date, or today's date."""
     if today_arg:
         return datetime.date.fromisoformat(today_arg)
-    return datetime.date.today()
+    return datetime.datetime.now(tz=datetime.timezone.utc).date()
 
 
 def _findings_at_level(findings, level):
@@ -941,7 +941,7 @@ def _emit_text_findings(findings, rules, packages):
 def _emit_findings(findings, rules, packages, as_json):
     """Print findings as JSON or as text, per the --json flag."""
     if as_json:
-        print(json.dumps([{"level": l, "line": n, "message": m} for l, n, m in findings], indent=1))
+        print(json.dumps([{"level": lvl, "line": n, "message": m} for lvl, n, m in findings], indent=1))
         return
     _emit_text_findings(findings, rules, packages)
 

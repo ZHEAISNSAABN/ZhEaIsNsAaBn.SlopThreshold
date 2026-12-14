@@ -26,7 +26,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from http_util import open_https  # noqa: E402
+from http_util import open_https
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "artifacts" / "reports-input"

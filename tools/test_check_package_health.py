@@ -21,7 +21,7 @@ def entry(version, published, licence="MIT", tfms=("net8.0",), vulns=None, depre
 
 class TestNuGetGrading(unittest.TestCase):
     def test_healthy_passes(self):
-        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], GH_OK, TODAY, vulns=[])
+        v, _r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z")], GH_OK, TODAY, vulns=[])
         self.assertEqual("PASS", v)
 
     def test_old_release_fails(self):
@@ -30,7 +30,7 @@ class TestNuGetGrading(unittest.TestCase):
         self.assertTrue(any("ST-DEP-02" in x for x in r))
 
     def test_warn_band(self):
-        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2025-08-01T00:00:00Z")], GH_OK, TODAY)
+        v, _r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2025-08-01T00:00:00Z")], GH_OK, TODAY)
         self.assertEqual("WARN", v)
 
     def test_prerelease_only_fails(self):
@@ -95,8 +95,9 @@ class TestNuGetGrading(unittest.TestCase):
         self.assertTrue(any("unchecked" in x for x in r))
 
     def test_github_403_is_unknown_not_fail(self):
-        import check_package_health as health
         import urllib.error
+
+        import check_package_health as health
         err = urllib.error.HTTPError("u", 403, "rate", {}, None)
         with mock.patch.object(health, "http_json", side_effect=err), \
                 mock.patch.object(health, "_github_cache", return_value={}):
@@ -107,7 +108,7 @@ class TestNuGetGrading(unittest.TestCase):
         self.assertNotEqual("FAIL", v)
 
     def test_compat_only_tfm_warns(self):
-        v, r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("netstandard2.0",))], GH_OK, TODAY)
+        v, _r, _ = grade_nuget("1.0.0", [entry("1.0.0", "2026-10-01T00:00:00Z", tfms=("netstandard2.0",))], GH_OK, TODAY)
         self.assertEqual("WARN", v)
 
     def test_deprecated_fails(self):
@@ -137,7 +138,7 @@ class TestBypass(unittest.TestCase):
     def test_valid_bypass_downgrades_fail(self):
         from check_package_health import apply_bypass
         ex = {"rxjs": {"bypass": {"approved": "A", "review": "2027-06-01"}}}
-        v, r = apply_bypass("rxjs", "FAIL", ["old release"], ex, TODAY)
+        v, _r = apply_bypass("rxjs", "FAIL", ["old release"], ex, TODAY)
         self.assertEqual("WARN", v)
 
     def test_expired_bypass_keeps_fail(self):
@@ -201,10 +202,11 @@ class Health404Tests(unittest.TestCase):
     """GC gate 2026-12-08: a nuget.org 404 classifies, never crashes."""
 
     def _check(self, exc, nuget_config=None):
-        import check_package_health as health
         import os
         import pathlib
         import tempfile
+
+        import check_package_health as health
         old = os.getcwd()
         with tempfile.TemporaryDirectory() as tmp:
             os.chdir(tmp)
@@ -277,8 +279,9 @@ class Health404Tests(unittest.TestCase):
         self.assertIn("no versions", reasons[0])
 
     def test_paged_404_is_lookup_failed_not_not_found(self):
-        import check_package_health as health
         import urllib.error
+
+        import check_package_health as health
         index = {"items": [{"@id": "https://api.nuget.org/page2"}]}
         err = urllib.error.HTTPError("u", 404, "nf", {}, None)
         with (mock.patch.object(health, "http_json",
@@ -296,15 +299,17 @@ class Health404Tests(unittest.TestCase):
         self.assertEqual("WARN", verdict)
 
     def test_fetch_nuget_maps_http_404(self):
-        import check_package_health as health
         import urllib.error
+
+        import check_package_health as health
         err = urllib.error.HTTPError("u", 404, "nf", {}, None)
         with mock.patch.object(health, "http_json", side_effect=err), self.assertRaises(health.PackageNotFound):
             health.fetch_nuget("Nope.Package")
 
     def test_fetch_nuget_paged_failure_is_lookup_failed(self):
-        import check_package_health as health
         import urllib.error
+
+        import check_package_health as health
         index = {"items": [{"@id": "https://api.nuget.org/page2"}]}
         err = urllib.error.HTTPError("u", 503, "down", {}, None)
         with mock.patch.object(health, "http_json",
@@ -319,15 +324,17 @@ class Health404Tests(unittest.TestCase):
         self.assertIn("unknown", reasons[0])
 
     def test_fetch_nuget_http_500_is_lookup_failed(self):
-        import check_package_health as health
         import urllib.error
+
+        import check_package_health as health
         err = urllib.error.HTTPError("u", 500, "boom", {}, None)
         with mock.patch.object(health, "http_json", side_effect=err), self.assertRaises(health.LookupFailed):
             health.fetch_nuget("Down.Package")
 
     def test_fetch_nuget_network_failure_is_lookup_failed(self):
-        import check_package_health as health
         import urllib.error
+
+        import check_package_health as health
         with mock.patch.object(health, "http_json",
                                side_effect=urllib.error.URLError("down")), self.assertRaises(health.LookupFailed):
             health.fetch_nuget("Down.Package")
@@ -368,8 +375,9 @@ class Health404Tests(unittest.TestCase):
         self.assertEqual("SKIP", verdict)
 
     def test_npm_404_warns_not_found(self):
-        import check_package_health as health
         import urllib.error
+
+        import check_package_health as health
         err = urllib.error.HTTPError("u", 404, "nf", {}, None)
         with mock.patch.object(health, "http_json", side_effect=err):
             _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
@@ -378,8 +386,9 @@ class Health404Tests(unittest.TestCase):
         self.assertIn("not found on npm", reasons[0])
 
     def test_npm_http_500_warns_unknown(self):
-        import check_package_health as health
         import urllib.error
+
+        import check_package_health as health
         err = urllib.error.HTTPError("u", 500, "boom", {}, None)
         with mock.patch.object(health, "http_json", side_effect=err):
             _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(
@@ -388,8 +397,9 @@ class Health404Tests(unittest.TestCase):
         self.assertIn("HTTP 500", reasons[0])
 
     def test_npm_network_failure_warns_unknown(self):
-        import check_package_health as health
         import urllib.error
+
+        import check_package_health as health
         with mock.patch.object(health, "http_json",
                                side_effect=urllib.error.URLError("down")):
             _name, _ver, verdict, reasons, _facts = health._check_npm_dependency(

@@ -183,6 +183,47 @@ class PythonSkillReferenceTests(unittest.TestCase):
         self.assertIn('"python.md"', builder)
 
 
+class RuffExplicitSelectTests(unittest.TestCase):
+    """Adopt ruff template: explicit pinned selection, root/pack parity."""
+
+    def _pack_text(self):
+        return (ROOT / "packs/editorconfig-pack/ruff.toml") \
+            .read_text(encoding="utf-8")
+
+    def _selected(self, text):
+        import re
+        block = re.search(r"^select = \[(.*?)\]", text, re.S | re.M).group(1)
+        return re.findall(r'"([A-Z]+[0-9]*)"', block)
+
+    def test_select_names_every_family_explicitly(self):
+        selected = self._selected(self._pack_text())
+        for family in ("E4", "E7", "E9", "F", "C901", "PLR0913",
+                       "PLR0912", "PLR0915", "B", "SIM", "S", "ASYNC",
+                       "DTZ", "PTH", "TC", "PT", "UP", "RUF", "I"):
+            self.assertIn(family, selected)
+
+    def test_no_all_or_extend_select(self):
+        text = self._pack_text()
+        self.assertNotIn("ALL", self._selected(text))
+        self.assertNotIn("extend-select =", text)
+
+    def test_pin_parity_and_default_change_documented(self):
+        text = self._pack_text()
+        for needle in ("EXPLICIT PINNED SELECTION", "PIN PARITY",
+                       "59", "413", "S603"):
+            self.assertIn(needle, text)
+
+    def test_unittest_conflicts_ignored_for_tests_only(self):
+        text = self._pack_text()
+        self.assertIn('"tools/test_*.py"', text)
+        for code in ("PT009", "PT027"):
+            self.assertIn(code, text)
+
+    def test_root_and_pack_ruff_toml_identical(self):
+        root_text = (ROOT / "ruff.toml").read_text(encoding="utf-8")
+        self.assertEqual(root_text, self._pack_text())
+
+
 class StackPlacementTests(unittest.TestCase):
     """Monorepo adopt: each stack's files at its own root."""
 

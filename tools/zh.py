@@ -47,7 +47,6 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
-from collections import Counter
 import contextlib
 import fnmatch
 import importlib.util
@@ -59,6 +58,7 @@ import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -323,7 +323,7 @@ def _node_app_roots():
 
 def _has_csproj():
     return any(not any(part in CSPROJ_SKIP_DIRS for part in p.parts)
-               for p in pathlib.Path(".").rglob(CSPROJ_GLOB))
+               for p in pathlib.Path().rglob(CSPROJ_GLOB))
 
 
 def _health_targets(staged_mode, staged):
@@ -370,7 +370,8 @@ def _props_pins(text):
     an unparsable staged pin file must fail health loudly, never
     read as "pins unchanged"."""
     try:
-        root = ET.fromstring(text.encode("utf-8"))
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        root = ET.fromstring(text.encode("utf-8"))  # noqa: S314
     except ET.ParseError as exc:
         raise ValueError(f"unparsable Directory.Packages.props: {exc}") from exc
     pins = {}
@@ -586,7 +587,7 @@ def _changed_pins_vs_base(base_arg):
     files are errors, never silently "unchanged"."""
     base, degraded = _health_base_ref(base_arg)
     pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
-    pin_files += [str(p) for p in pathlib.Path(".").rglob(CSPROJ_GLOB)
+    pin_files += [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
                   if not any(part in _DISCOVERY_SKIP_DIRS
                              for part in p.parts)]
     if not pin_files:
@@ -962,7 +963,7 @@ def _pass_fail_result(name, ran):
 
 
 def _has_dotnet_project():
-    return bool(list(pathlib.Path(".").glob(SLN_GLOB)) + list(pathlib.Path(".").glob(CSPROJ_GLOB)))
+    return bool(list(pathlib.Path().glob(SLN_GLOB)) + list(pathlib.Path().glob(CSPROJ_GLOB)))
 
 
 def _dotnet_format_cmd(args):
@@ -1129,7 +1130,7 @@ def _lint_actionlint():
 def _lint_hadolint():
     if not shutil.which("hadolint"):
         return None
-    dockerfiles = [str(p) for p in pathlib.Path(".").rglob("Dockerfile*") if "node_modules" not in str(p)]
+    dockerfiles = [str(p) for p in pathlib.Path().rglob("Dockerfile*") if "node_modules" not in str(p)]
     if not dockerfiles:
         return None
     code, _ = run(["hadolint", "--config", ".hadolint.yaml", *dockerfiles])
@@ -1207,7 +1208,7 @@ def _npm_build_result(roots):
 
 
 def check_build():
-    if shutil.which("dotnet") and (list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").glob(CSPROJ_GLOB))):
+    if shutil.which("dotnet") and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "build"])
         return result("build", "pass" if code == 0 else "fail", "dotnet build")
     roots = _node_app_roots()
@@ -1217,10 +1218,10 @@ def check_build():
 
 
 def check_test():
-    if shutil.which("dotnet") and (list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").glob(CSPROJ_GLOB))):
+    if shutil.which("dotnet") and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "test"])
         return result("test", "pass" if code == 0 else "fail", "dotnet test")
-    if _is_python_repo() and any(pathlib.Path(".").rglob("test_*.py")):
+    if _is_python_repo() and any(pathlib.Path().rglob("test_*.py")):
         code, _out = run([sys.executable, "-m", "unittest",
                           "discover", "-q"])
         return result("test", "pass" if code == 0 else "fail",
@@ -1294,10 +1295,8 @@ def check_codeql():
         return result("codeql", "skip", "codeql CLI not installed (CI runs it on UAT/Prod PRs)")
     lang = os.environ.get("ZH_CODEQL_LANGUAGE")
     if not lang:
-        if list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").rglob(CSPROJ_GLOB)):
-            lang = "csharp"
-        else:
-            lang = "python"
+        lang = ("csharp" if list(pathlib.Path().glob(SLN_GLOB))
+                or list(pathlib.Path().rglob(CSPROJ_GLOB)) else "python")
     db = pathlib.Path("artifacts/codeql-db")
     sarif = pathlib.Path("artifacts/codeql.sarif")
     db.parent.mkdir(parents=True, exist_ok=True)
@@ -3404,7 +3403,8 @@ def _nuget_sources(text):
     attribute order or quoting (XML-parsed, regex fallback)."""
     import xml.etree.ElementTree as ET
     try:
-        root = ET.fromstring(text.encode())
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        root = ET.fromstring(text.encode())  # noqa: S314
         sources = []
         for elem in root.iter():
             if elem.tag.rsplit("}", 1)[-1] == "add" and \
@@ -3448,7 +3448,7 @@ def _merge_nuget_config(existing, incoming):
     marker = "</packageSources>"
     idx = text.find(marker)
     if idx == -1:
-        return None, notes + ["no <packageSources> section to merge into"]
+        return None, [*notes, "no <packageSources> section to merge into"]
     merged = text[:idx] + "\n".join(additions) + "\n  " + text[idx:]
     return merged.encode(), notes
 
@@ -3832,7 +3832,7 @@ def _central_versions(props_bytes):
 
 def _dirty_among(target, relpaths):
     """Relpaths (posix) with uncommitted changes, per git porcelain."""
-    code, out = run(["git", "status", "--porcelain", "--"] + list(relpaths),
+    code, out = run(["git", "status", "--porcelain", "--", *relpaths],
                     cwd=str(target))
     if code != 0:
         return []
@@ -3880,7 +3880,7 @@ def _migrate_cpm(target):
         return migrated, drifted, conflicts, ""
     migrated_ids = {name for name, _ in migrated}
     touched = sorted({rel for name in migrated_ids for rel in files[name]})
-    dirty = _dirty_among(target, touched + [DIRECTORY_PACKAGES_PROPS])
+    dirty = _dirty_among(target, [*touched, DIRECTORY_PACKAGES_PROPS])
     if dirty:
         return [], drifted, conflicts, (
             "uncommitted changes in " + ", ".join(sorted(dirty)[:3])
@@ -5823,8 +5823,8 @@ def _pin_lines(version, hashes):
 def _skip_continuations(lines, index):
     while index < len(lines) and (
             lines[index].strip().startswith("--hash")
-            or lines[index - 1].rstrip().endswith("\\")
-            and lines[index].startswith((" ", "\t"))):
+            or (lines[index - 1].rstrip().endswith("\\")
+            and lines[index].startswith((" ", "\t")))):
         index += 1
     return index
 
@@ -6081,7 +6081,7 @@ _RULE_BULLET_RE = re.compile(r"^- \*\*(ST-[A-Z]+-\d+)\s*(\[[A-Z]+\])?")
 
 
 def _pack_git(root, args):
-    return run(["git", "-C", str(root)] + args)
+    return run(["git", "-C", str(root), *args])
 
 
 def _pack_root():
@@ -6268,7 +6268,7 @@ def _pack_untracked_diff(root, path, limit):
     """(diff text, ok) for an untracked file, or an omission note."""
     target = root / path
     if target.is_symlink():
-        return f"(symlink to {os.readlink(target)} - target not followed)", True
+        return f"(symlink to {target.readlink()} - target not followed)", True
     if not target.is_file():
         return "(omitted: not a regular file)", True
     try:
@@ -6392,7 +6392,7 @@ def _pack_check_output(root):
     body = out_lines
     marker = ""
     if len(body) > 120:
-        body = body[:60] + ["... (output truncated by pack cap) ..."] + body[-40:]
+        body = [*body[:60], "... (output truncated by pack cap) ...", *body[-40:]]
         marker = " (truncated; SKIP/FAIL lines below are complete)"
     sections = [f"### zh check (exit {code}){marker}\n\n```\n"
                 + "\n".join(body) + "\n```"]
@@ -6509,7 +6509,7 @@ def _pack_write(root, out_path, pack):
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(pack, encoding="utf-8")
-        os.replace(tmp, target)
+        tmp.replace(target)
     except OSError as exc:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
@@ -6657,7 +6657,7 @@ def review_pack(args):
     lines = _pack_header(root, base, base_ref, changed, omitted, incomplete)
     lines += ["", "## Diff", "", diff_text]
     lines += _pack_guide_section(root, diff_text)
-    lines += ["", "## Deterministic checks", ""] + _pack_check_output(root)
+    lines += ["", "## Deterministic checks", "", *_pack_check_output(root)]
     commands = _pack_verify_commands(root)
     if commands:
         lines += ["", "## Verification evidence to demand", "",
