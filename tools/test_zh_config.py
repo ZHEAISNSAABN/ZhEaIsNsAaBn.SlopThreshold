@@ -1043,13 +1043,39 @@ class FreshReviewFixTests(unittest.TestCase):
         subprocess.run([git, "add", "-A"], cwd=root, check=True,
                        capture_output=True)
         changed, _total = zh._changed_pins(["Directory.Packages.props"])
-        # property-indirected version: every pin grades conservatively
-        self.assertEqual(changed, [("Dapper", "2.0.0"),
-                                   ("Serilog", "$(SerilogVersion)")])
+        # Moved-pins-only: staged text equals HEAD and the property
+        # did not move, so unchanged pins grade nothing.
+        self.assertEqual(changed, [])
         subprocess.run([git, "rm", "-q", "Directory.Packages.props"],
                        cwd=root, check=True, capture_output=True)
         changed, total = zh._changed_pins(["Directory.Packages.props"])
         self.assertEqual((changed, total), ([], 0))
+
+    def test_changed_pins_staged_property_bump_alone(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Build.props").write_text(
+            "<Project><PropertyGroup>"
+            "<SerilogVersion>3.0.0</SerilogVersion>"
+            "</PropertyGroup></Project>\n", encoding="utf-8")
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="$(SerilogVersion)" />'
+            '<PackageVersion Include="Dapper" Version="2.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "pins"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "Directory.Build.props").write_text(
+            "<Project><PropertyGroup>"
+            "<SerilogVersion>4.0.0</SerilogVersion>"
+            "</PropertyGroup></Project>\n", encoding="utf-8")
+        subprocess.run([git, "add", "Directory.Build.props"], cwd=root,
+                       check=True, capture_output=True)
+        changed, total = zh._changed_pins(["Directory.Build.props"])
+        self.assertEqual(changed, [("Serilog", "4.0.0")])
+        self.assertEqual(total, 2)
 
     def test_changed_lines_parses_hunks(self):
         root = self._git_repo()

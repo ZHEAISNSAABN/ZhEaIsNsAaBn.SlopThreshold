@@ -456,7 +456,15 @@ def _changed_pins(staged):
     changed, total = [], 0
     property_file_staged = any(
         name.endswith(DIRECTORY_BUILD_PROPS) for name in staged)
-    for name in staged:
+    names = list(staged)
+    if property_file_staged:
+        # A staged property bump alone can move property-indirected
+        # pins in files that are not themselves staged; scan every
+        # discovered pin file so the moved pin still grades.
+        for name in _discover_files(DIRECTORY_PACKAGES_PROPS):
+            if name not in names:
+                names.append(name)
+    for name in names:
         if not (name.endswith(DIRECTORY_PACKAGES_PROPS)
                 or name.endswith(CSPROJ_SUFFIX)):
             continue
