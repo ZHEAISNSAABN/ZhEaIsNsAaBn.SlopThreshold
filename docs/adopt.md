@@ -31,7 +31,29 @@ Pick the shape that matches your repo:
 zh adopt app        # a .NET application
 zh adopt library    # a .NET library
 zh adopt frontend   # a web frontend
+zh adopt python     # a Python repo
 ```
+
+With no kind, adopt detects: a repo with `pyproject.toml` /
+`requirements*.txt` / `setup.py`, mostly `.py` files and no
+`.sln`/`.csproj` adopts as **python**. Python adoption writes a
+universal+Python `.editorconfig` (no .NET analyzer severities),
+`ruff.toml`, the Python style-guide starter and a Python quality
+workflow (ruff + unittest) — never `Directory.*`, `global.json` or
+`nuget.config`. Templates and smell levels work the same. In a
+Python repo `zh check` grades CI on ruff+tests presence, `drift`
+skips with a reason when Sonar is absent, and `zh doctor` reports
+the detected stack.
+
+Adopt is stack-aware in monorepos: it detects subproject roots
+(solution, `angular.json`/`package.json`, Python markers) and
+places each stack's files at its own root — the frontend pack
+under the frontend root (e.g. `Front/Online/GeneralMotors/`),
+`Directory.*`/`global.json`/`nuget.config` at the solution root,
+`ruff.toml` only where a Python project exists. Stacks that are
+not present are skipped, and the plan shows the placed paths.
+One root `.editorconfig` governs subroots, so no per-stack copies
+are written.
 
 `zh adopt` installs the packs and starter files into your repo: the
 EditorConfig pack (analyzer severities and size caps), the project

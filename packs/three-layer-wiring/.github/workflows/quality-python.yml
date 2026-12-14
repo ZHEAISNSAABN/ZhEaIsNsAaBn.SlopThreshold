@@ -1,0 +1,46 @@
+name: quality
+
+on:
+  pull_request:
+  push:
+    branches: [Dev, UAT, Prod]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # Dependency review needs the repo Dependency Graph feature; it
+      # activates when the owner enables it and sets the variable.
+      - name: Dependency review (ST-CI-10)
+        if: github.event_name == 'pull_request' && vars.DEPENDENCY_REVIEW_ENABLED == 'true'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+      - name: Install test tools (hash-pinned when the repo pins them)
+        run: |
+          if [ -f tools/requirements-test.txt ]; then
+            python3 -m pip install --quiet --require-hashes -r tools/requirements-test.txt
+          elif [ -f requirements.txt ]; then
+            python3 -m pip install --quiet -r requirements.txt
+          fi
+      - name: Ruff (layer 1 Python lint)
+        run: python3 -m ruff check .
+      - name: Test
+        run: python3 -m unittest discover -q
+      - name: Validate style-guide tags
+        run: python3 tools/validate_guide_tags.py docs/STYLE_GUIDE.md --strict
