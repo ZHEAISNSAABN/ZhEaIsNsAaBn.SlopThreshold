@@ -4124,7 +4124,7 @@ def _detect_python_kind(target):
     if not has_marker:
         return False
     py_count = cs_count = seen = 0
-    for dirpath, dirnames, filenames in os.walk(target):
+    for _dirpath, dirnames, filenames in os.walk(target):
         dirnames[:] = [d for d in dirnames
                        if d not in _PROFILE_SKIP_DIRS]
         for name in filenames:
