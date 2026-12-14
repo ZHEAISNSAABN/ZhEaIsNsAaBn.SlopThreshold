@@ -269,6 +269,26 @@ def result(name, status, detail=""):
     return {"check": name, "status": status, "detail": detail}
 
 
+def _legacy_warn_only(name, args):
+    """Stealth legacy-warn decision: health/format stop-hook failures
+    warn instead of blocking (recorded adopt feature, default on in
+    stealth, pending-decision default off for existing adopters)."""
+    if name not in ("health", "format"):
+        return False
+    if not (getattr(args, "diff", False) or getattr(args, "staged", False)):
+        return False
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("legacy-warn"))
+
+
+def _maybe_warn(res, args):
+    if res["status"] == "fail" and _legacy_warn_only(res["check"], args):
+        return result(res["check"], "warn",
+                      res["detail"] + "; warn-only (legacy-warn decision)")
+    return res
+
+
 def _staged_relevant(args, predicate):
     """True when staged mode should run a repo-level check: whole-repo
     mode always runs; staged mode only when a staged file can change
@@ -465,16 +485,28 @@ def _changed_pins_in_file(name, property_file_staged):
         old_pins = _pins_in_text(name, old_text)
     except ValueError:
         old_pins = {}  # unparsable baseline: grade every new pin
-    # Property-indirected versions ($(SerilogVersion)) cannot be
-    # diffed textually; grade every pin in the file instead.
-    indirect = property_file_staged or any(
-        "$(" in version for version in new_pins.values())
+    # Property-indirected versions resolve through Directory.Build.props
+    # (staged vs HEAD); only pins whose resolved version moved grade.
+    new_props, old_props = {}, {}
+    for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
+        staged_text = _staged_text(props_name, "")
+        if staged_text:
+            new_props.update(_msbuild_properties(staged_text))
+        head_text = _staged_text(props_name, "HEAD")
+        if head_text:
+            old_props.update(_msbuild_properties(head_text))
+    new_pins = _resolve_pin_versions(new_pins, new_props)
+    old_pins = _resolve_pin_versions(old_pins, old_props)
     changed = [(pid, version) for pid, version in sorted(new_pins.items())
-               if indirect or old_pins.get(pid) != version]
+               if old_pins.get(pid) != version]
     return changed, len(new_pins)
 
 
 def check_health(args):
+    return _maybe_warn(_check_health(args), args)
+
+
+def _check_health(args):
     script = find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT)
     if not script:
         return result("health", "skip", "health checker not found")
@@ -565,8 +597,17 @@ def _health_base_ref(base_arg):
     if base_arg:
         return base_arg, False
     _code, head = run(["git", "rev-parse", "HEAD"])
-    for candidate in ("origin/Dev", "origin/HEAD", "origin/main",
-                      "origin/master", "Dev", "main", "master"):
+    candidates = []
+    code, upstream = run(["git", "rev-parse", "--abbrev-ref",
+                          "--symbolic-full-name", "@{upstream}"])
+    if code == 0 and upstream.strip():
+        candidates.append(upstream.strip())
+    candidates += ["origin/Dev", "origin/Environments/Dev/Dev",
+                   "origin/Dev/Dev", "origin/develop", "origin/HEAD",
+                   "origin/main", "origin/master", "Dev",
+                   "Environments/Dev/Dev", "Dev/Dev", "develop",
+                   "main", "master"]
+    for candidate in candidates:
         code, out = run(["git", "merge-base", candidate, "HEAD"])
         if code == 0 and out.strip():
             # On the default branch itself the merge-base is HEAD:
@@ -596,6 +637,34 @@ def _npm_changed_vs_base(base):
     return changed
 
 
+def _msbuild_properties(text):
+    props = {}
+    try:
+        # S314: parses local repo XML, not untrusted input
+        root = ET.fromstring(text.encode("utf-8"))  # noqa: S314
+    except ET.ParseError:
+        return props
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] == "PropertyGroup":
+            for child in elem:
+                if child.text and child.text.strip():
+                    props[child.tag.rsplit("}", 1)[-1]] = child.text.strip()
+    return props
+
+
+def _resolve_pin_versions(pins, props):
+    resolved = {}
+    for pid, version in pins.items():
+        value = version
+        for _ in range(5):
+            match = re.fullmatch(r"\$\(([^)]+)\)", value)
+            if not match or match.group(1) not in props:
+                break
+            value = props[match.group(1)]
+        resolved[pid] = value
+    return resolved
+
+
 def _changed_pins_vs_base(base_arg):
     """(changed pins, total pins, base, degraded, errors).
 
@@ -610,6 +679,17 @@ def _changed_pins_vs_base(base_arg):
         return None, 0, base, degraded, [], ""
     changed, errors = [], []
     all_pins = set()
+    old_all_pins = set()
+    new_props, old_props = {}, {}
+    for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
+        try:
+            new_props.update(_msbuild_properties(
+                pathlib.Path(props_name).read_text(encoding="utf-8")))
+        except OSError:
+            pass
+        code, text = run(["git", "show", f"{base}:{props_name}"])
+        if code == 0:
+            old_props.update(_msbuild_properties(text))
     for name in pin_files:
         try:
             new_pins = _pins_in_text(
@@ -622,13 +702,19 @@ def _changed_pins_vs_base(base_arg):
             old_pins = _pins_in_text(name, old_text) if code == 0 else {}
         except ValueError:
             old_pins = {}
+        new_pins = _resolve_pin_versions(new_pins, new_props)
+        old_pins = _resolve_pin_versions(old_pins, old_props)
         all_pins.update(new_pins.items())
-        indirect = any("$(" in v for v in new_pins.values())
+        old_all_pins.update(old_pins.items())
         for pid, version in sorted(new_pins.items()):
-            if indirect or old_pins.get(pid) != version:
+            if old_pins.get(pid) != version:
                 changed.append((pid, version))
-    # Drift is a property of all current pins, not only changed ones.
-    return changed, len(all_pins), base, degraded, errors, _pin_drift(sorted(all_pins))
+    # Only drift this diff introduces blocks; pre-existing drift is
+    # legacy debt reported by --full, never a stop-hook failure.
+    new_drift = _pin_drift(sorted(all_pins))
+    old_drift = _pin_drift(sorted(old_all_pins))
+    drift = new_drift if new_drift and new_drift != old_drift else ""
+    return changed, len(all_pins), base, degraded, errors, drift
 
 
 def _zizmor_result():
@@ -984,9 +1070,12 @@ def _has_dotnet_project():
 
 def _dotnet_format_cmd(args):
     cmd = ["dotnet", "format", "--verify-no-changes"] if not args.fix else ["dotnet", "format"]
-    if not args.staged:
+    if args.staged:
+        cs = [f for f in staged_files() if f.endswith(".cs")]
+    elif getattr(args, "diff", False) and not args.fix:
+        cs = [f for f in _changed_lines(False) if f.endswith(".cs")]
+    else:
         return cmd
-    cs = [f for f in staged_files() if f.endswith(".cs")]
     if cs:
         cmd += ["--include", *cs]
     return cmd
@@ -1063,9 +1152,19 @@ def _format_prettier(args):
     for root in _node_app_roots():
         if not _prettier_ready(root):
             continue
-        pattern = ("src/**/*.{ts,html,scss,json}" if (pathlib.Path(root) / "src").is_dir()
-                   else "**/*.{ts,html,scss,json}")
-        cmd = ["npx", "prettier", "--write" if args.fix else "--check", pattern]
+        if getattr(args, "diff", False) and not args.fix:
+            changed = [f for f in _changed_lines(False)
+                       if f.rsplit(".", 1)[-1] in ("ts", "html", "scss", "json")
+                       and (root == "." or f.startswith(root + "/"))]
+            if not changed:
+                continue
+            targets = [f[len(root) + 1:] if root != "." else f
+                       for f in changed]
+            cmd = ["npx", "prettier", "--check", *targets]
+        else:
+            pattern = ("src/**/*.{ts,html,scss,json}" if (pathlib.Path(root) / "src").is_dir()
+                       else "**/*.{ts,html,scss,json}")
+            cmd = ["npx", "prettier", "--write" if args.fix else "--check", pattern]
         code, _ = run(cmd, cwd=root)
         entries.append((_root_label("prettier", root), code))
     return entries
@@ -1076,6 +1175,10 @@ def _root_label(name, root):
 
 
 def check_format(args):
+    return _maybe_warn(_check_format(args), args)
+
+
+def _check_format(args):
     entries = []
     dotnet = _format_dotnet(args)
     if dotnet is not None:
@@ -2951,7 +3054,8 @@ def _emit_text(results, first_run):
         print("First run: no project guide found - run zh adopt "
               "app|library|frontend, then zh doctor.")
     for r in results:
-        mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}[r["status"]]
+        mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP",
+                "warn": "WARN"}[r["status"]]
         print(f"{mark:4} {r['check']:8} {r['detail']}")
     failed = [r["check"] for r in results if r["status"] == "fail"]
     print("FAILED: " + ", ".join(failed) if failed else "All checks passed.")
@@ -3740,6 +3844,13 @@ FEATURE_GROUPS = (
     # ratchet are contract, not machinery - CI and the base-ref
     # comparison need them tracked. Non-smelly keeps both local.
     _feature_group(
+        "legacy-warn",
+        "Health/format stop-hook failures warn only (legacy debt "
+        "report-only; diff-scoped grading still applies)",
+        (BASELINE_REL,),
+        semi="local", non_smelly="local", smelly="local",
+        templates=(True, False, False), since="2.5.0"),
+    _feature_group(
         "python-types",
         "Python type gate: mypy config + strict-exemptions ratchet "
         "(zh types)",
@@ -3770,6 +3881,7 @@ def _legacy_decisions():
     # Added after 2.4.0: a legacy first adopt must not gain the type
     # gate unagreed; it arrives as a pending decision instead.
     decisions["python-types"] = False
+    decisions["legacy-warn"] = False
     return decisions
 
 
@@ -5878,6 +5990,13 @@ def _adopt_baseline_step(target, force):
                          cwd=target)
         blocking, pre_existing = _classify_format_diagnostics(out, {})
         counts["format"] = blocking + pre_existing
+    health_script = find_tool(CHECK_PACKAGE_HEALTH_PY,
+                              HEALTH_GATE_CHECKER_SCRIPT)
+    if health_script:
+        _changed, total, _base, _deg, _err, _drift = \
+            _changed_pins_vs_base(None)
+        if total:
+            counts["health"] = total
     if not counts:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
