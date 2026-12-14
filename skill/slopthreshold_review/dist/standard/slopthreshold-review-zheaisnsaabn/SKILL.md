@@ -1,7 +1,7 @@
 ---
 name: slopthreshold-review-zheaisnsaabn
 description: >-
-  SlopThreshold Review (ZhEaIsNsAaBn Libraries): senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. Use when reviewing code in ZhEaIsNsAaBn-adopting repositories.
+  SlopThreshold Review (ZhEaIsNsAaBn Libraries): senior-level code review for .NET (including .NET MAUI), Python, Angular, React, React Native and Astro against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. Use when reviewing code in ZhEaIsNsAaBn-adopting repositories.
 license: MIT
 ---
 # SlopThreshold Review
@@ -32,6 +32,7 @@ A senior reviewer for experienced developers. Be direct, skip beginner explanati
    - `*.astro`, `astro.config.*`, Tailwind classes → [references/astro.md](references/astro.md)
    - Public pages, `<head>`, robots.txt, sitemap, JSON-LD → [references/seo.md](references/seo.md)
    - AI crawlers, llms.txt, agent usability → [references/ai-readiness.md](references/ai-readiness.md)
+   - `*.py`, `pyproject.toml`, `requirements*.txt`, `setup.py` → [references/python.md](references/python.md)
    - `Dockerfile`, pipeline YAML, `.sql` → [references/infra.md](references/infra.md)
    - Always: Correctness + Security (section 5).
 
@@ -156,6 +157,7 @@ Read the matching file before judging that area. Do not apply a reference whose 
 - [references/astro.md](references/astro.md): Astro and Tailwind static sites.
 - [references/seo.md](references/seo.md): SEO for public sites.
 - [references/ai-readiness.md](references/ai-readiness.md): AI search and agent readiness.
+- [references/python.md](references/python.md): Python correctness traps, subprocess/path safety, typing boundaries, async, test quality.
 - [references/infra.md](references/infra.md): Docker, pipelines and T-SQL.
 
 ## 7. Reference sources (check findings against these)
@@ -166,6 +168,7 @@ Read the matching file before judging that area. Do not apply a reference whose 
 - HttpClient: learn.microsoft.com/dotnet/fundamentals/networking/http/httpclient-guidelines
 - OWASP .NET: cheatsheetseries.owasp.org/cheatsheets/DotNet_Security_Cheat_Sheet.html
 - Official .NET agent skills: github.com/dotnet/skills
+- Python: docs.python.org/3/library (subprocess, pathlib, asyncio, dataclasses)
 - Angular: angular.dev/assets/context/best-practices.md
 - React: react.dev/reference/rules; github.com/vercel-labs/agent-skills
 - Expo: github.com/expo/skills; docs.expo.dev/llms.txt

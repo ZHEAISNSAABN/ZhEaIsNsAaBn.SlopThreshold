@@ -133,25 +133,25 @@ def _check_identity_yaml(label: str, text: str, name: str, description: str, fai
 VARIANTS = {
     "core": {
         "name": "slopthreshold_review",
-        "description": "SlopThreshold Review (Core): review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code with a tiered style guide (REQUIRED/DEFAULT rules, OVERRIDE/BYPASS tags), a third-party health gate, and judgment-only findings that never re-report what analyzers and formatters already catch.",
+        "description": "SlopThreshold Review (Core): review .NET (incl. .NET MAUI), Python, Angular, React, React Native and Astro code with a tiered style guide (REQUIRED/DEFAULT rules, OVERRIDE/BYPASS tags), a third-party health gate, and judgment-only findings that never re-report what analyzers and formatters already catch.",
         "modules": [],
         "guide": "generic",
     },
     "sonar": {
         "name": "slopthreshold_review_sonar",
-        "description": "SlopThreshold Review (Sonar): review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code with a tiered style guide, a third-party health gate, and SonarQube awareness: gate reading, repeat mining into local enforcement, and severity-drift checks - without re-reporting what Sonar already owns.",
+        "description": "SlopThreshold Review (Sonar): review .NET (incl. .NET MAUI), Python, Angular, React, React Native and Astro code with a tiered style guide, a third-party health gate, and SonarQube awareness: gate reading, repeat mining into local enforcement, and severity-drift checks - without re-reporting what Sonar already owns.",
         "modules": [SONAR_MD],
         "guide": "generic",
     },
     "zheaisnsaabn": {
         "name": "slopthreshold_review_zheaisnsaabn",
-        "description": "SlopThreshold Review (ZhEaIsNsAaBn Libraries): review .NET (incl. .NET MAUI), Angular, React, React Native and Astro code against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. For ZhEaIsNsAaBn-adopting repositories.",
+        "description": "SlopThreshold Review (ZhEaIsNsAaBn Libraries): review .NET (incl. .NET MAUI), Python, Angular, React, React Native and Astro code against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. For ZhEaIsNsAaBn-adopting repositories.",
         "modules": [SONAR_MD, HOUSE_LIBRARIES_MD],
         "guide": "full",
     },
 }
 
-CORE_REFERENCES = ["dotnet.md", "infra.md", "angular.md", "react.md", "react-native.md", "astro.md", "seo.md", "ai-readiness.md"]
+CORE_REFERENCES = ["dotnet.md", "python.md", "infra.md", "angular.md", "react.md", "react-native.md", "astro.md", "seo.md", "ai-readiness.md"]
 HOUSE_TOKENS = ["ZhEaIsNsAaBn", "zheaisnsaabn", "--zh-"]
 
 
@@ -170,9 +170,9 @@ STANDARD_NAMES = {
 }
 
 STANDARD_DESCRIPTIONS = {
-    "core": "SlopThreshold Review (Core): senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro. Use when reviewing code, diffs or pull requests: applies a tiered style guide with REQUIRED/DEFAULT rules and OVERRIDE/BYPASS tags, a third-party package health gate, and judgment-only findings that never re-report what analyzers and formatters already catch.",
-    "sonar": "SlopThreshold Review (Sonar): senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro, with SonarQube awareness. Use when reviewing code, diffs or pull requests in a repo that uses SonarQube: tiered style guide with OVERRIDE/BYPASS tags, package health gate, Sonar gate reading, repeat mining into local enforcement, and severity-drift checks.",
-    "zheaisnsaabn": "SlopThreshold Review (ZhEaIsNsAaBn Libraries): senior-level code review for .NET (including .NET MAUI), Angular, React, React Native and Astro against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. Use when reviewing code in ZhEaIsNsAaBn-adopting repositories.",
+    "core": "SlopThreshold Review (Core): senior-level code review for .NET (including .NET MAUI), Python, Angular, React, React Native and Astro. Use when reviewing code, diffs or pull requests: applies a tiered style guide with REQUIRED/DEFAULT rules and OVERRIDE/BYPASS tags, a third-party package health gate, and judgment-only findings that never re-report what analyzers and formatters already catch.",
+    "sonar": "SlopThreshold Review (Sonar): senior-level code review for .NET (including .NET MAUI), Python, Angular, React, React Native and Astro, with SonarQube awareness. Use when reviewing code, diffs or pull requests in a repo that uses SonarQube: tiered style guide with OVERRIDE/BYPASS tags, package health gate, Sonar gate reading, repeat mining into local enforcement, and severity-drift checks.",
+    "zheaisnsaabn": "SlopThreshold Review (ZhEaIsNsAaBn Libraries): senior-level code review for .NET (including .NET MAUI), Python, Angular, React, React Native and Astro against the ZhEaIsNsAaBn Generalized Style Guide with its library package map, SonarQube repeat mining, and judgment-only findings. Use when reviewing code in ZhEaIsNsAaBn-adopting repositories.",
 }
 
 

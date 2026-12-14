@@ -655,6 +655,35 @@ def _ci_relevant(name):
             or name.startswith("Dockerfile."))
 
 
+def _repo_markers(target=None):
+    return _scan_profile_markers(target or pathlib.Path.cwd())
+
+
+def _is_python_repo(markers=None):
+    """Python repo with no .NET surface: gates/adopt use Python paths."""
+    markers = markers if markers is not None else _repo_markers()
+    return bool(markers.get("python")) and not markers.get("dotnet")
+
+
+def _python_ci_detail():
+    """(status, detail) for Python CI presence: ruff + tests in a
+    workflow, instead of .NET workflow assumptions."""
+    workflows = pathlib.Path(WORKFLOWS_DIR)
+    if not workflows.is_dir() or not any(workflows.iterdir()):
+        return "skip", ("python repo, no workflows yet - add CI running "
+                        "ruff + tests (zh adopt --template full writes "
+                        "quality.yml)")
+    has_ruff = _workflow_mentions("ruff")
+    has_tests = (_workflow_mentions("unittest")
+                 or _workflow_mentions("pytest"))
+    if has_ruff and has_tests:
+        return "pass", "python CI runs ruff + tests"
+    missing = [name for name, ok in (("ruff", has_ruff),
+                                     ("tests", has_tests)) if not ok]
+    return "fail", ("python CI missing " + " and ".join(missing)
+                    + " step(s) in workflows")
+
+
 def check_ci(args):
     """ST-CI-01..05/08/09 + ST-DEP-06 checker, plus zizmor (ST-CI-12)."""
     if not _staged_relevant(args, _ci_relevant):
@@ -662,6 +691,13 @@ def check_ci(args):
                       "no workflow/pipeline file staged (whole-repo "
                       "zh check still grades CI config)")
     base = check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT])
+    if _is_python_repo():
+        py_status, py_detail = _python_ci_detail()
+        if py_status == "fail":
+            return result("ci", "fail", py_detail)
+        if base["status"] == "pass":
+            base = result("ci", py_status,
+                          (base["detail"] + "; " + py_detail).strip("; "))
     zizmor = _zizmor_result()
     if zizmor is None:
         detail = base["detail"]
@@ -694,6 +730,12 @@ def _drift_editorconfig(script, drift_args):
 def check_drift(args):
     """Sonar drift needs the adopted editorconfig pack; before adoption it
     skips with the adopt hint instead of failing a first run."""
+    if _is_python_repo() and not pathlib.Path(
+            "sonar-project.properties").is_file():
+        return result("drift", "skip",
+                      "python repo without Sonar: .NET editorconfig/"
+                      "Sonar drift does not apply (ruff.toml is the "
+                      "layer-1 contract)")
     script = find_tool("check_sonar_drift.py", "sonar-drift-check/check_sonar_drift.py")
     if not script:
         return result("drift", "skip", "drift tool not installed yet")
@@ -1176,6 +1218,11 @@ def check_test():
     if shutil.which("dotnet") and (list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "test"])
         return result("test", "pass" if code == 0 else "fail", "dotnet test")
+    if _is_python_repo() and any(pathlib.Path(".").rglob("test_*.py")):
+        code, _out = run([sys.executable, "-m", "unittest",
+                          "discover", "-q"])
+        return result("test", "pass" if code == 0 else "fail",
+                      "python -m unittest discover")
     return result("test", "skip", "no test runner detected")
 
 
@@ -1487,30 +1534,156 @@ def _entry_bytes(entry):
     return entry["src"].read_bytes()
 
 
-def _plan_editorconfig(source, kind, entries):
+def _python_editorconfig(pack_text):
+    """Universal + Python sections only: the .NET analyzer severities
+    in the pack .editorconfig never land in a Python repo."""
+    keep = ("[*]", "[*.{yml,yaml,json,md}]")
+    sections, current, wanted = [], None, False
+    for line in pack_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current, wanted = stripped, stripped in keep
+            if wanted:
+                sections.append([line])
+            continue
+        if wanted and current is not None:
+            sections[-1].append(line)
+    body = ["\n".join(section).rstrip() for section in sections]
+    header = ("# SlopThreshold Python adoption: universal + Python "
+              "sections only.\n# .NET analyzer severities are not "
+              "written into Python repos;\n# ruff.toml is the "
+              "layer-1 lint contract.\n\nroot = true\n")
+    python_section = ("[*.py]\nindent_size = 4\n"
+                      "max_line_length = 120")
+    return ("\n\n".join([header.rstrip(), *body, python_section])
+            + "\n").encode()
+
+
+# Editorconfig-pack files belong to a stack, not to the repo root:
+# in a monorepo each stack's files land at that stack's own root
+# (frontend pack under Front/.../App, Directory.* at the solution
+# root, ruff.toml only where Python actually lives). Universal
+# files (.editorconfig) stay at the repo root; one root
+# .editorconfig governs subroots, so no per-stack copies.
+_DOTNET_PACK_FILES = {
+    DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS,
+    DIRECTORY_PACKAGES_PROPS, GLOBAL_JSON_NAME, NUGET_CONFIG_NAME,
+    "sonar-drift-allowlist.json",
+}
+_PYTHON_PACK_FILES = {"ruff.toml"}
+
+
+def _shallowest(dirs):
+    return min(dirs, key=lambda d: (len(pathlib.Path(d).parts), d)) \
+        if dirs else None
+
+
+def _stack_roots(target):
+    """Subproject roots per stack, relative posix dirs ("." = root).
+
+    dotnet: shallowest .sln dir (None when no solution; callers
+    default to root, which governs nested projects). frontend:
+    angular.json dirs, else package.json dirs, nested workspace
+    members folded into their ancestor root. python: shallowest
+    pyproject/requirements/setup.py dir, else None."""
+    target = pathlib.Path(target or ".")
+    found = {"sln": [], "angular": [], "node": [], "python": []}
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _PROFILE_SKIP_DIRS]
+        rel = pathlib.Path(dirpath).relative_to(target)
+        if len(rel.parts) > 6:
+            dirnames[:] = []
+            continue
+        here = "." if str(rel) == "." else rel.as_posix()
+        for name in filenames:
+            lower = name.lower()
+            if lower.endswith(SLN_SUFFIX):
+                found["sln"].append(here)
+            elif lower == "angular.json":
+                found["angular"].append(here)
+            elif lower == PACKAGE_JSON:
+                found["node"].append(here)
+            elif (lower == PYPROJECT_TOML or lower == "setup.py"
+                    or lower.startswith("requirements")):
+                found["python"].append(here)
+    frontend = sorted(set(found["angular"] or found["node"]))
+    frontend = [d for d in frontend if not any(
+        d != other and (other == "." or d.startswith(other + "/"))
+        for other in frontend)]
+    return {"dotnet": _shallowest(found["sln"]),
+            "frontend": frontend,
+            "python": _shallowest(found["python"])}
+
+
+def _placed(root, name):
+    return name if root in (None, ".") else f"{root}/{name}"
+
+
+def _plan_editorconfig(source, kind, entries, target=None, notes=None):
+    notes = notes if notes is not None else []
+    roots = _stack_roots(target or pathlib.Path.cwd())
+    pack = source / "editorconfig-pack"
+    if kind == "python":
+        editorconfig = pack / EDITORCONFIG_NAME
+        if editorconfig.is_file():
+            entries.append(_adopt_entry(
+                None, EDITORCONFIG_NAME,
+                content=_python_editorconfig(
+                    editorconfig.read_text(encoding="utf-8")),
+                group="editorconfig"))
+        ruff = pack / "ruff.toml"
+        if ruff.is_file():
+            entries.append(_adopt_entry(
+                ruff, _placed(roots["python"], "ruff.toml"),
+                group="editorconfig"))
+        return
     if kind not in ("app", "library"):
         return
-    pack = source / "editorconfig-pack"
+    if roots["dotnet"] not in (None, "."):
+        notes.append(f"placement: .NET pack files -> "
+                     f"{roots['dotnet']}/ (solution root)")
+    if roots["python"] is None:
+        notes.append("ruff.toml skipped: no Python project detected")
+    elif roots["python"] != ".":
+        notes.append(f"placement: ruff.toml -> {roots['python']}/ "
+                     "(Python root)")
     for f in sorted(pack.rglob("*")):
         rel = f.relative_to(pack)
-        if f.is_file() and f.name not in _ADOPT_SKIP_NAMES and rel.parts[0] != "tests":
-            entries.append(_adopt_entry(f, str(rel), group="editorconfig"))
+        if not (f.is_file() and f.name not in _ADOPT_SKIP_NAMES
+                and rel.parts[0] != "tests"):
+            continue
+        if f.name in _PYTHON_PACK_FILES:
+            if roots["python"] is None:
+                continue
+            dst = _placed(roots["python"], f.name)
+        elif f.name in _DOTNET_PACK_FILES:
+            dst = _placed(roots["dotnet"], f.name)
+        else:
+            dst = str(rel)
+        entries.append(_adopt_entry(f, dst, group="editorconfig"))
 
 
 def _node_detected():
     return bool(_node_app_roots()) or pathlib.Path("angular.json").is_file()
 
 
-def _plan_frontend(source, kind, entries, notes):
+def _plan_frontend(source, kind, entries, notes, target=None):
     if kind not in ("app", "frontend"):
         return
-    if kind == "app" and not _node_detected():
+    roots = _stack_roots(target or pathlib.Path.cwd())["frontend"]
+    if kind == "app" and not roots:
         notes.append("frontend pack skipped: no Node/Angular app detected "
                      "(adopt kind frontend to install it anyway)")
         return
-    for f in sorted((source / "frontend-lint-pack").iterdir()):
-        if f.is_file() and f.name not in _ADOPT_SKIP_NAMES:
-            entries.append(_adopt_entry(f, f.name, group="editorconfig"))
+    for root in roots or ["."]:
+        if root != ".":
+            notes.append(f"placement: frontend pack -> {root}/ "
+                         "(frontend root)")
+        for f in sorted((source / "frontend-lint-pack").iterdir()):
+            if f.is_file() and f.name not in _ADOPT_SKIP_NAMES:
+                entries.append(_adopt_entry(
+                    f, _placed(root, f.name), group="editorconfig"))
 
 
 def _plan_starter(source, kind, entries):
@@ -2430,14 +2603,22 @@ def _checkbox_selection(prefs):
                       state["decisions"], "interactive")
 
 
-def _plan_ci_workflows(source, entries):
+def _plan_ci_workflows(source, entries, kind=None):
     workflows = source / "three-layer-wiring" / ".github" / "workflows"
-    if workflows.is_dir():
-        for workflow in sorted(workflows.iterdir()):
-            if workflow.is_file():
-                entries.append(_adopt_entry(
-                    workflow, f"{WORKFLOWS_DIR}/{workflow.name}",
-                    group="ci-workflows"))
+    if not workflows.is_dir():
+        return
+    if kind == "python":
+        workflow = workflows / "quality-python.yml"
+        if workflow.is_file():
+            entries.append(_adopt_entry(
+                workflow, f"{WORKFLOWS_DIR}/quality.yml",
+                group="ci-workflows"))
+        return
+    for workflow in sorted(workflows.iterdir()):
+        if workflow.is_file() and workflow.name != "quality-python.yml":
+            entries.append(_adopt_entry(
+                workflow, f"{WORKFLOWS_DIR}/{workflow.name}",
+                group="ci-workflows"))
 
 
 def _wiring_template_dir():
@@ -2830,8 +3011,9 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None):
         return _group_on(enabled, selection, gid, notes)
 
     if on("editorconfig"):
-        _plan_editorconfig(source, kind, entries)
-        _plan_frontend(source, kind, entries, notes)
+        _plan_editorconfig(source, kind, entries, target=target,
+                           notes=notes)
+        _plan_frontend(source, kind, entries, notes, target=target)
     if on("style-guide"):
         _plan_starter(source, kind, entries)
     entries = _collect_install_entries(
@@ -2841,7 +3023,7 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None):
     if on("skill-install"):
         _plan_ai_pack(entries)
     if on("ci-workflows"):
-        _plan_ci_workflows(source, entries)
+        _plan_ci_workflows(source, entries, kind=kind)
     if on("gitignore"):
         _plan_git_files(entries, target=target, notes=notes)
     security_enabled = None if enabled is None else {
@@ -3930,13 +4112,48 @@ def _adopt_next_step(pip_mode):
               "python3 tools/zh.py doctor")
 
 
+ADOPT_KINDS = ("app", "library", "frontend", "python")
+
+
+def _detect_python_kind(target):
+    """Python markers + .py majority and no .NET project files."""
+    markers = _scan_profile_markers(target)
+    if markers.get("dotnet"):
+        return False
+    has_marker = markers.get("python") or (target / "setup.py").is_file()
+    if not has_marker:
+        return False
+    py_count = cs_count = seen = 0
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _PROFILE_SKIP_DIRS]
+        for name in filenames:
+            seen += 1
+            if seen > 20000:
+                return py_count > 0 and py_count >= cs_count
+            if name.endswith(".py"):
+                py_count += 1
+            elif name.endswith(".cs"):
+                cs_count += 1
+    return py_count > 0 and py_count >= cs_count
+
+
+def _resolve_adopt_kind(kind, target):
+    if kind in ADOPT_KINDS:
+        return kind
+    return "python" if _detect_python_kind(target) else "app"
+
+
 def adopt(args):
     source = pack_source()
     if not source:
         print("zh adopt: pack source not found (run from the staging tree or a repo with style-guide/)")
         return 2
     target = pathlib.Path.cwd()
-    kind = args.kind
+    kind = _resolve_adopt_kind(getattr(args, "kind", None), target)
+    if kind == "python":
+        print("adopt kind: python (universal+Python editorconfig, "
+              "ruff.toml, Python quality workflow; no .NET artifacts)")
     pip_mode = getattr(args, "pip", False)
     force = getattr(args, "force", False)
     selection = _resolve_adopt_selection(args, target)
@@ -4082,6 +4299,7 @@ RULE_CONTEXT = {
     YAML_SUFFIX: "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
     PROPS_SUFFIX: "ST-DEP-02/03 package health gate; ST-DEP-04 pin evidence comments",
     JSON_SUFFIX: "ST-DEP-02/03 package health gate for dependency files; ST-FMT-13 ASCII only",
+    ".py": "python reference: no mutable defaults/bare excepts, subprocess list-form, path containment, annotations on public functions",
     ".md": "ST-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
 }
 
@@ -4417,7 +4635,21 @@ def doctor(args):
     rows.append(_doctor_preferences_row())
     rows.append(_doctor_contract_row())
     rows.append(_doctor_adopt_row())
+    rows.append(_doctor_stack_row())
     return emit(rows, args.json)
+
+
+def _doctor_stack_row():
+    markers = _repo_markers()
+    stacks = [name for name in ("dotnet", "angular", "node", "python")
+              if markers.get(name)]
+    if not stacks:
+        return result("stack", "skip", "no stack markers detected")
+    detail = ", ".join(stacks)
+    if _is_python_repo(markers):
+        detail += (" (python gates: ruff + unittest; drift skips "
+                   "without Sonar)")
+    return result("stack", "pass", detail)
 
 
 STARTER_MARKERS = ("<Project>", "<one or two sentences>")
@@ -6427,7 +6659,7 @@ def review_pack(args):
 def _build_parser():
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
     ap.add_argument("command", nargs="?", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "hooks", "pdf", "skillspector", "review-pack", "self-install", "self-uninstall", "update", "version", "purge"])
-    ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend), msg file path, or skills root (skillspector)")
+    ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend|python; default: detected, python repos adopt as python), msg file path, or skills root (skillspector)")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
     ap.add_argument("--staged", action="store_true", help="scope file checks to staged files")
@@ -6467,8 +6699,8 @@ def _run_msg(args):
 
 
 def _run_adopt(args):
-    if args.kind not in ("app", "library", "frontend"):
-        args.kind = "app"
+    if args.kind not in ADOPT_KINDS:
+        args.kind = None
     return adopt(args)
 
 

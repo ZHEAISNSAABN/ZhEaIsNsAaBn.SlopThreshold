@@ -161,7 +161,7 @@ jobs:
       - name: Starters validate against the guide
         shell: bash
         run: |
-          for kind in app library frontend; do
+          for kind in app library frontend python; do
             python3 tools/validate_guide_tags.py "packs/project-guide-starters/$kind-STYLE_GUIDE.md" --generalized docs/style-guide.md --strict
           done
 

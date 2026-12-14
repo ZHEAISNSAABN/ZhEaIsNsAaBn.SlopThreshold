@@ -72,6 +72,9 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    which records identical decisions:
    `zh adopt app --template stealth --smell non-smelly`.
    `zh adopt app --plan` shows groups and files and writes nothing.
+   Kinds: `app`, `library`, `frontend`, `python` — with no kind,
+   a Python repo (pyproject/requirements, mostly `.py`, no .NET
+   project) is detected and adopts Python-only artifacts.
    A feature group added in a newer version arrives as a pending
    decision, default off — updates never add anything you did not
    agree to.
