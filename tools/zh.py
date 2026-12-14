@@ -680,6 +680,35 @@ def _resolve_pin_versions(pins, props):
     return resolved
 
 
+def _props_vs_base(base):
+    """(working-tree, base) MSBuild properties from build props."""
+    new_props, old_props = {}, {}
+    for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
+        with contextlib.suppress(OSError):
+            new_props.update(_msbuild_properties(
+                pathlib.Path(props_name).read_text(encoding="utf-8")))
+        code, text = run(["git", "show", f"{base}:{props_name}"])
+        if code == 0:
+            old_props.update(_msbuild_properties(text))
+    return new_props, old_props
+
+
+def _pins_vs_base_file(name, base, new_props, old_props):
+    """(new, old) resolved pins for one file, or an error string."""
+    try:
+        new_pins = _pins_in_text(
+            name, pathlib.Path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"{name} ({exc})"
+    code, old_text = run(["git", "show", f"{base}:{name}"])
+    try:
+        old_pins = _pins_in_text(name, old_text) if code == 0 else {}
+    except ValueError:
+        old_pins = {}
+    return (_resolve_pin_versions(new_pins, new_props),
+            _resolve_pin_versions(old_pins, old_props))
+
+
 def _changed_pins_vs_base(base_arg):
     """(changed pins, total pins, base, degraded, errors).
 
@@ -695,33 +724,18 @@ def _changed_pins_vs_base(base_arg):
     changed, errors = [], []
     all_pins = set()
     old_all_pins = set()
-    new_props, old_props = {}, {}
-    for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
-        with contextlib.suppress(OSError):
-            new_props.update(_msbuild_properties(
-                pathlib.Path(props_name).read_text(encoding="utf-8")))
-        code, text = run(["git", "show", f"{base}:{props_name}"])
-        if code == 0:
-            old_props.update(_msbuild_properties(text))
+    new_props, old_props = _props_vs_base(base)
     for name in pin_files:
-        try:
-            new_pins = _pins_in_text(
-                name, pathlib.Path(name).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            errors.append(f"{name} ({exc})")
+        outcome = _pins_vs_base_file(name, base, new_props, old_props)
+        if isinstance(outcome, str):
+            errors.append(outcome)
             continue
-        code, old_text = run(["git", "show", f"{base}:{name}"])
-        try:
-            old_pins = _pins_in_text(name, old_text) if code == 0 else {}
-        except ValueError:
-            old_pins = {}
-        new_pins = _resolve_pin_versions(new_pins, new_props)
-        old_pins = _resolve_pin_versions(old_pins, old_props)
+        new_pins, old_pins = outcome
         all_pins.update(new_pins.items())
         old_all_pins.update(old_pins.items())
-        for pid, version in sorted(new_pins.items()):
-            if old_pins.get(pid) != version:
-                changed.append((pid, version))
+        changed.extend(
+            (pid, version) for pid, version in sorted(new_pins.items())
+            if old_pins.get(pid) != version)
     # Only drift this diff introduces blocks; pre-existing drift is
     # legacy debt reported by --full, never a stop-hook failure.
     new_drift = _pin_drift(sorted(all_pins))
@@ -1165,22 +1179,30 @@ def _format_prettier(args):
     for root in _node_app_roots():
         if not _prettier_ready(root):
             continue
-        if getattr(args, "diff", False) and not args.fix:
-            changed = [f for f in _changed_lines(False)
-                       if f.rsplit(".", 1)[-1] in ("ts", "html", "scss", "json")
-                       and (root == "." or f.startswith(root + "/"))]
-            if not changed:
-                continue
-            targets = [f[len(root) + 1:] if root != "." else f
-                       for f in changed]
-            cmd = ["npx", "prettier", "--check", *targets]
-        else:
-            pattern = ("src/**/*.{ts,html,scss,json}" if (pathlib.Path(root) / "src").is_dir()
-                       else "**/*.{ts,html,scss,json}")
-            cmd = ["npx", "prettier", "--write" if args.fix else "--check", pattern]
+        cmd = _prettier_cmd(args, root)
+        if cmd is None:
+            continue
         code, _ = run(cmd, cwd=root)
         entries.append((_root_label("prettier", root), code))
     return entries
+
+
+def _prettier_cmd(args, root):
+    """Prettier argv for one root; None when diff mode has no files."""
+    if getattr(args, "diff", False) and not args.fix:
+        changed = [f for f in _changed_lines(False)
+                   if f.rsplit(".", 1)[-1] in ("ts", "html", "scss", "json")
+                   and (root == "." or f.startswith(root + "/"))]
+        if not changed:
+            return None
+        targets = [f[len(root) + 1:] if root != "." else f
+                   for f in changed]
+        return ["npx", "prettier", "--check", *targets]
+    pattern = ("src/**/*.{ts,html,scss,json}"
+               if (pathlib.Path(root) / "src").is_dir()
+               else "**/*.{ts,html,scss,json}")
+    return ["npx", "prettier", "--write" if args.fix else "--check",
+            pattern]
 
 
 def _root_label(name, root):
