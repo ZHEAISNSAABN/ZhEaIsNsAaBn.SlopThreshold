@@ -59,8 +59,8 @@ targets without flagging the upgrade.
 - **Secrets** never in code, logs, or exception messages; read from
   env/secret store, and keep them out of argv (visible in `ps`).
 - SQL parameterized (`?`/`%s` placeholders), never f-string SQL.
-- TLS verification stays on; `verify=False` needs a named, expiring
-  reason. Randomness for tokens: `secrets`, not `random`.
+- TLS verification stays on; disabling it (the client's verify flag
+  set to false) needs a named, expiring reason. Randomness for tokens: `secrets`, not `random`.
 
 ## Typing and boundaries
 - **Annotations on public functions** (params + return); internals
