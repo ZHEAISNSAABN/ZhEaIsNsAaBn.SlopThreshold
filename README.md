@@ -15,6 +15,12 @@ the rest with an AI skill that reports only judgment calls.
 
 Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
 
+> **Status:** 2.4.0 is the live release on PyPI. Python support,
+> the `zh types` / `zh deps` / `zh agent-config` gates, diff-scoped
+> stop hooks and package profiles are merged on Dev for the next
+> release and are not in the 2.4.0 package yet; where this README
+> describes them, it describes Dev.
+
 ## Start here
 
 1. **Pick your review edition.** Three editions, one question decides:
@@ -114,7 +120,11 @@ troubleshooting.
 `zh hook` enforces the deterministic rules at the moment an AI agent
 edits code (Claude Code, Codex, Cursor configs in
 `packs/ai-hooks-pack`, copied by `zh adopt`). Findings are
-rule-tagged and block the agent until fixed.
+rule-tagged and block the agent until fixed. Stop hooks are
+diff-scoped (`zh check --diff`): only what the change touched is
+graded, so pre-existing findings in untouched code do not block
+the agent; the opt-in `legacy-warn` group downgrades health/format
+findings on legacy code to warnings in diff/staged mode.
 
 ## Layout
 
@@ -131,5 +141,8 @@ rule-tagged and block the agent until fixed.
 
 ## Branches
 
-Dev → UAT → Prod; feature branches open PRs to Dev. The docs site
-serves Prod with Dev fallback.
+Dev → UAT → Prod; feature branches open PRs to Dev. Cloudflare
+publishing (docs and build reports) is Prod-only: a Prod push
+publishes automatically, a manual workflow dispatch may publish
+UAT for a deliberate preview, and Dev/feature branches only build
+the sites in CI for validation — they never deploy.
