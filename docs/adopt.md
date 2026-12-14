@@ -7,11 +7,21 @@ only judges what is left.
 ## 1. Install the tools
 
 ```bash
-pip install slopthreshold
+pipx run slopthreshold self-install
+# or: py -m pip install --user slopthreshold && zh self-install
 zh doctor
 ```
 
-`zh doctor` checks your environment and tells you what is missing.
+`zh self-install` puts the delegating `zh` wrapper on PATH with a
+global fallback in `~/.zh`; inside a pinned repo the repo's
+`.venv-tools` version answers, so plain `zh` is all you type.
+`zh adopt` installs the wrapper too if it is missing (per-user,
+never committed, safe for non-smelly adoption). `zh update`
+refreshes the global fallback only; the local version never moves
+on its own — `zh update --local` (optionally `--to X.Y.Z`) moves
+the repo pin explicitly and reinstalls `.venv-tools`. `zh doctor` checks your
+environment, including wrapper presence and global-vs-pin drift,
+and tells you what is missing.
 
 ## 2. Adopt
 
@@ -66,6 +76,81 @@ effect until you do.
 The frontend pack installs only when a Node/Angular app is detected
 (or with `zh adopt frontend`). `--force` restores overwrite behavior
 for fresh repos; backups are still written.
+
+### Templates, smelliness and recorded decisions
+
+Adoption is a recorded decision, never a surprise. Two independent
+choices decide what adopt writes and where it lives:
+
+- **Template** — which feature groups are on: `stealth`, `minimal`
+  or `full`. Groups: gitignore catalog, editorconfig, hooks wiring,
+  CI workflows, CODEOWNERS, dependabot, baseline, lockfiles, docs,
+  style guide, skill install.
+- **Smelliness** — where the artifacts live. `smelly` commits
+  everything (your own repos). `semi-smelly` commits only the
+  contract — `zh.json`, the project style guide and `.editorconfig` —
+  and keeps the machinery (hooks, baseline, tool pin, agent wiring)
+  local; the committed `zh.json` is the onboarding path, because a
+  teammate's `zh adopt` reads it and reproduces your exact feature
+  set. `non-smelly` commits nothing and touches nothing shared:
+  ignore patterns go to `.git/info/exclude`, attributes to
+  `.git/info/attributes`, and even `zh.json` stays local (employer
+  and client repos).
+
+In a terminal, `zh adopt` opens a checkbox editor: templates
+pre-select the groups, you adjust with arrow keys and space, `t`
+cycles the template and `s` cycles the smell. Agents and scripts use
+the non-interactive form, which records identical decisions:
+
+```bash
+zh adopt app --template stealth --smell non-smelly   # employer repo
+zh adopt app --template minimal --smell semi-smelly  # team contract
+zh adopt app --template full --smell smelly          # your own repo
+zh adopt app --plan                                  # groups + files, writes nothing
+```
+
+Decisions are stored in `zh.json` under `adopt` (template, smell,
+the version that decided, and every group's on/off) and respected on
+every later adopt. A feature group added in a newer SlopThreshold
+version appears as a **pending decision**, default off, until you
+agree to it (`zh adopt --interactive` or `--template`); updates never
+add anything you did not agree to. `zh doctor` shows the recorded
+preferences, nags about pending decisions, and in semi-smelly repos
+warns when the committed contract and the local machinery drift
+apart. Repos adopted before preferences existed keep their exact
+install on the next adopt; their decisions are recorded then.
+
+
+### Removing an adoption: `zh purge`
+
+`zh purge` is adopt's inverse, driven by the recorded decisions and
+the feature-group registry — anything not in the registry is
+untouchable, and your code is never a purge target.
+
+```bash
+zh purge                    # plan only: grouped file list, tracked flagged
+zh purge --yes              # remove local machinery (.venv-tools,
+                            # wiring, baseline, exclude blocks)
+zh purge --yes --tracked    # also remove committed artifacts
+                            # (zh.json decisions, style guide,
+                            # .editorconfig, CODEOWNERS, CI workflow,
+                            # pin), staged for your commit
+zh purge --commit "remove slopthreshold"   # explicit: commit them
+```
+
+Tracked files are never committed away silently: `--tracked` deletes
+or surgically un-blocks them (zh blocks leave shared files like
+`.gitignore` and `AGENTS.md` intact otherwise), stages the result,
+and prints the staged diff summary — the commit is yours, with your
+message, unless `--commit` says otherwise. Purge refuses when an
+affected tracked path has uncommitted edits, naming the paths, so it
+cannot eat work it cannot tell apart from its own deletions. Every
+purge delete and write first proves the resolved target is inside
+the repo root and refuses anything outside it, symlinks included.
+In a
+non-smelly repo `zh purge --yes` returns the repo to its
+pre-adoption state with a clean `git status`. The global wrapper is
+a separate, per-user thing: `zh self-uninstall [--purge]`.
 
 ## 3. Make the project guide yours
 
