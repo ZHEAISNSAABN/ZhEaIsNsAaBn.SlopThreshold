@@ -7,7 +7,6 @@ marker blocks, skips negation conflicts, and is idempotent.
 """
 
 import importlib.util
-import json
 import pathlib
 import shutil
 import subprocess
@@ -168,7 +167,7 @@ class PlanAndReportTests(unittest.TestCase):
             (root / "App.csproj").write_text("<Project/>\n", encoding="utf-8")
             entries, notes = [], []
             zh._plan_git_files(entries, target=root, notes=notes)
-            gitignore = [e for e in entries if e["dst"] == ".gitignore"][0]
+            gitignore = next(e for e in entries if e["dst"] == ".gitignore")
             content = zh._entry_bytes(gitignore).decode()
             self.assertIn("# zh-gitignore-profile: dotnet-backend", content)
             self.assertTrue(any("profile dotnet-backend" in n for n in notes))

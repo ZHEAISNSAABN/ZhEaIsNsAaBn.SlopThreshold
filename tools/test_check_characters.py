@@ -144,7 +144,7 @@ class ChangedLinesFileTests(unittest.TestCase):
         target = pathlib.Path(d) / "a.cs"
         target.write_text('var s = \u201chello\u201d;\n', encoding="utf-8")
         mapping = pathlib.Path(d) / "changed.json"
-        mapping.write_text('{"%s": []}' % target, encoding="utf-8")
+        mapping.write_text(f'{{"{target}": []}}', encoding="utf-8")
         self.assertEqual(main([str(target), "--changed-lines-file",
                                str(mapping)]), 0)
 

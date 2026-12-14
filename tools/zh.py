@@ -15,6 +15,18 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh secrets     gitleaks scan
   zh build       build what the repo contains
   zh test        run the repo's tests
+  zh types       Python type gate (mypy default; pyright when the
+                 project configures it and it is installed)
+  zh deps        Python dependency truth (deptry or built-in import
+                 check, lockfile freshness, anti-slopsquat gate
+                 for packages added vs the base ref)
+  zh profile     package-profile on-touch guidance for --diff/
+                 --staged (warn-only; usage rules load on touch)
+  zh agent-config
+                 agent-config security: invisible Unicode and hidden
+                 instruction comments in agent instruction files fail;
+                 MCP/hook/permission changes vs the base ref are named
+                 as warnings for owner review (CODEOWNERS)
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
@@ -47,7 +59,6 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
-from collections import Counter
 import contextlib
 import fnmatch
 import importlib.util
@@ -59,6 +70,7 @@ import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -93,6 +105,11 @@ PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
 PYPROJECT_TOML = "pyproject.toml"
+GIT_QUOTEPATH = "core.quotepath=false"
+UV_LOCK = "uv.lock"
+QUOTED_SPEC_RE = r'"([^"]+)"|\'([^\']+)\''
+RUFF_TOML = "ruff.toml"
+ANGULAR_JSON = "angular.json"
 JSON_SUFFIX = ".json"
 YAML_SUFFIX = ".yaml"
 PROPS_SUFFIX = ".props"
@@ -101,9 +118,24 @@ CLAUDE_SETTINGS_REL = ".claude/settings.json"
 CODEX_HOOKS_REL = ".codex/hooks.json"
 AGENTS_MD_NAME = "AGENTS.md"
 CLAUDE_MD_NAME = "CLAUDE.md"
+SKILL_MD_NAME = "SKILL.md"
+MCP_JSON_NAME = ".mcp.json"
+GITHOOKS_NAME = ".githooks"
 AGENTS_IMPORT = "@AGENTS.md"
 SLOPTHRESHOLD_DIR = ".slopthreshold"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
+MYPY_INI = "mypy.ini"
+PYRIGHTCONFIG_JSON = "pyrightconfig.json"
+TYPE_EXEMPTIONS_REL = ".slopthreshold/type-exemptions.txt"
+# Pin parity (like ruff.toml): the generated Python CI template
+# installs exactly this mypy; bump both together.
+MYPY_PIN = "mypy==2.4.1"
+PROFILE_JSON_NAME = "profile.json"
+PROFILE_USAGE_NAME = "usage.md"
+BUILTIN_PROFILE_NAME = "zheaisnsaabn"
+PROFILES_DIR_REL = ".slopthreshold/profiles"
+PROFILE_WIRING_ROW = "profile wiring"
+PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def find_tool(*relative_candidates):
@@ -203,14 +235,26 @@ def _zh_config_shape_error(config):
                 isinstance(value, list)
                 and all(isinstance(item, str) for item in value)):
             return f"zh.json {key} must be a list of strings"
-    for key in ("neutral_guide", "house_packages"):
+    for key in ("neutral_guide", "house_packages",
+                "agent_config_include_docs"):
         value = config.get(key)
         if value is not None and not isinstance(value, bool):
             return f"zh.json {key} must be true or false"
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
-    return _adopt_prefs_shape_error(config.get("adopt"))
+    return _profiles_shape_error(config.get("profiles")) or \
+        _adopt_prefs_shape_error(config.get("adopt"))
+
+
+def _profiles_shape_error(profiles):
+    """Shape error for the zh.json profile stamp list, or ""."""
+    if profiles is None or (isinstance(profiles, list) and all(
+            isinstance(item, dict)
+            and isinstance(item.get("name"), str)
+            for item in profiles)):
+        return ""
+    return "zh.json profiles must be a list of {name, ...} objects"
 
 
 def _adopt_prefs_shape_error(adopt_prefs):
@@ -249,6 +293,26 @@ ZH_CONFIG, ZH_CONFIG_ERROR, ZH_CONFIG_PATH = _zh_config_state()
 
 def result(name, status, detail=""):
     return {"check": name, "status": status, "detail": detail}
+
+
+def _legacy_warn_only(name, args):
+    """Stealth legacy-warn decision: health/format stop-hook failures
+    warn instead of blocking (recorded adopt feature, default on in
+    stealth, pending-decision default off for existing adopters)."""
+    if name not in ("health", "format"):
+        return False
+    if not (getattr(args, "diff", False) or getattr(args, "staged", False)):
+        return False
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("legacy-warn"))
+
+
+def _maybe_warn(res, args):
+    if res["status"] == "fail" and _legacy_warn_only(res["check"], args):
+        return result(res["check"], "warn",
+                      res["detail"] + "; warn-only (legacy-warn decision)")
+    return res
 
 
 def _staged_relevant(args, predicate):
@@ -321,7 +385,7 @@ def _node_app_roots():
 
 def _has_csproj():
     return any(not any(part in CSPROJ_SKIP_DIRS for part in p.parts)
-               for p in pathlib.Path(".").rglob(CSPROJ_GLOB))
+               for p in pathlib.Path().rglob(CSPROJ_GLOB))
 
 
 def _health_targets(staged_mode, staged):
@@ -368,7 +432,8 @@ def _props_pins(text):
     an unparsable staged pin file must fail health loudly, never
     read as "pins unchanged"."""
     try:
-        root = ET.fromstring(text.encode("utf-8"))
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        root = ET.fromstring(text.encode("utf-8"))  # noqa: S314
     except ET.ParseError as exc:
         raise ValueError(f"unparsable Directory.Packages.props: {exc}") from exc
     pins = {}
@@ -410,12 +475,19 @@ def _changed_pins(staged):
     changed, total = [], 0
     property_file_staged = any(
         name.endswith(DIRECTORY_BUILD_PROPS) for name in staged)
-    for name in staged:
+    names = list(staged)
+    if property_file_staged:
+        # A staged property bump alone can move property-indirected
+        # pins in files that are not themselves staged; scan every
+        # discovered pin file so the moved pin still grades.
+        for name in _discover_files(DIRECTORY_PACKAGES_PROPS):
+            if name not in names:
+                names.append(name)
+    for name in names:
         if not (name.endswith(DIRECTORY_PACKAGES_PROPS)
                 or name.endswith(CSPROJ_SUFFIX)):
             continue
-        file_changed, file_total = _changed_pins_in_file(
-            name, property_file_staged)
+        file_changed, file_total = _changed_pins_in_file(name)
         changed.extend(file_changed)
         total += file_total
     return changed, total
@@ -433,7 +505,7 @@ def _staged_text(name, ref):
         f"git show {ref}:{name} failed; staged pins cannot be verified")
 
 
-def _changed_pins_in_file(name, property_file_staged):
+def _changed_pins_in_file(name):
     new_text = _staged_text(name, "")
     if new_text is None:
         return [], 0  # staged deletion: pins removed, nothing to grade
@@ -446,16 +518,28 @@ def _changed_pins_in_file(name, property_file_staged):
         old_pins = _pins_in_text(name, old_text)
     except ValueError:
         old_pins = {}  # unparsable baseline: grade every new pin
-    # Property-indirected versions ($(SerilogVersion)) cannot be
-    # diffed textually; grade every pin in the file instead.
-    indirect = property_file_staged or any(
-        "$(" in version for version in new_pins.values())
+    # Property-indirected versions resolve through Directory.Build.props
+    # (staged vs HEAD); only pins whose resolved version moved grade.
+    new_props, old_props = {}, {}
+    for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
+        staged_text = _staged_text(props_name, "")
+        if staged_text:
+            new_props.update(_msbuild_properties(staged_text))
+        head_text = _staged_text(props_name, "HEAD")
+        if head_text:
+            old_props.update(_msbuild_properties(head_text))
+    new_pins = _resolve_pin_versions(new_pins, new_props)
+    old_pins = _resolve_pin_versions(old_pins, old_props)
     changed = [(pid, version) for pid, version in sorted(new_pins.items())
-               if indirect or old_pins.get(pid) != version]
+               if old_pins.get(pid) != version]
     return changed, len(new_pins)
 
 
 def check_health(args):
+    return _maybe_warn(_check_health(args), args)
+
+
+def _check_health(args):
     script = find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT)
     if not script:
         return result("health", "skip", "health checker not found")
@@ -546,8 +630,17 @@ def _health_base_ref(base_arg):
     if base_arg:
         return base_arg, False
     _code, head = run(["git", "rev-parse", "HEAD"])
-    for candidate in ("origin/Dev", "origin/HEAD", "origin/main",
-                      "origin/master", "Dev", "main", "master"):
+    candidates = []
+    code, upstream = run(["git", "rev-parse", "--abbrev-ref",
+                          "--symbolic-full-name", "@{upstream}"])
+    if code == 0 and upstream.strip():
+        candidates.append(upstream.strip())
+    candidates += ["origin/Dev", "origin/Environments/Dev/Dev",
+                   "origin/Dev/Dev", "origin/develop", "origin/HEAD",
+                   "origin/main", "origin/master", "Dev",
+                   "Environments/Dev/Dev", "Dev/Dev", "develop",
+                   "main", "master"]
+    for candidate in candidates:
         code, out = run(["git", "merge-base", candidate, "HEAD"])
         if code == 0 and out.strip():
             # On the default branch itself the merge-base is HEAD:
@@ -577,6 +670,63 @@ def _npm_changed_vs_base(base):
     return changed
 
 
+def _msbuild_properties(text):
+    props = {}
+    try:
+        # S314: parses local repo XML, not untrusted input
+        root = ET.fromstring(text.encode("utf-8"))  # noqa: S314
+    except ET.ParseError:
+        return props
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] == "PropertyGroup":
+            for child in elem:
+                if child.text and child.text.strip():
+                    props[child.tag.rsplit("}", 1)[-1]] = child.text.strip()
+    return props
+
+
+def _resolve_pin_versions(pins, props):
+    resolved = {}
+    for pid, version in pins.items():
+        value = version
+        for _ in range(5):
+            match = re.fullmatch(r"\$\(([^)]+)\)", value)
+            if not match or match.group(1) not in props:
+                break
+            value = props[match.group(1)]
+        resolved[pid] = value
+    return resolved
+
+
+def _props_vs_base(base):
+    """(working-tree, base) MSBuild properties from build props."""
+    new_props, old_props = {}, {}
+    for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
+        with contextlib.suppress(OSError):
+            new_props.update(_msbuild_properties(
+                pathlib.Path(props_name).read_text(encoding="utf-8")))
+        code, text = run(["git", "show", f"{base}:{props_name}"])
+        if code == 0:
+            old_props.update(_msbuild_properties(text))
+    return new_props, old_props
+
+
+def _pins_vs_base_file(name, base, new_props, old_props):
+    """(new, old) resolved pins for one file, or an error string."""
+    try:
+        new_pins = _pins_in_text(
+            name, pathlib.Path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return f"{name} ({exc})"
+    code, old_text = run(["git", "show", f"{base}:{name}"])
+    try:
+        old_pins = _pins_in_text(name, old_text) if code == 0 else {}
+    except ValueError:
+        old_pins = {}
+    return (_resolve_pin_versions(new_pins, new_props),
+            _resolve_pin_versions(old_pins, old_props))
+
+
 def _changed_pins_vs_base(base_arg):
     """(changed pins, total pins, base, degraded, errors).
 
@@ -584,32 +734,32 @@ def _changed_pins_vs_base(base_arg):
     files are errors, never silently "unchanged"."""
     base, degraded = _health_base_ref(base_arg)
     pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
-    pin_files += [str(p) for p in pathlib.Path(".").rglob(CSPROJ_GLOB)
+    pin_files += [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
                   if not any(part in _DISCOVERY_SKIP_DIRS
                              for part in p.parts)]
     if not pin_files:
         return None, 0, base, degraded, [], ""
     changed, errors = [], []
     all_pins = set()
+    old_all_pins = set()
+    new_props, old_props = _props_vs_base(base)
     for name in pin_files:
-        try:
-            new_pins = _pins_in_text(
-                name, pathlib.Path(name).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            errors.append(f"{name} ({exc})")
+        outcome = _pins_vs_base_file(name, base, new_props, old_props)
+        if isinstance(outcome, str):
+            errors.append(outcome)
             continue
-        code, old_text = run(["git", "show", f"{base}:{name}"])
-        try:
-            old_pins = _pins_in_text(name, old_text) if code == 0 else {}
-        except ValueError:
-            old_pins = {}
+        new_pins, old_pins = outcome
         all_pins.update(new_pins.items())
-        indirect = any("$(" in v for v in new_pins.values())
-        for pid, version in sorted(new_pins.items()):
-            if indirect or old_pins.get(pid) != version:
-                changed.append((pid, version))
-    # Drift is a property of all current pins, not only changed ones.
-    return changed, len(all_pins), base, degraded, errors, _pin_drift(sorted(all_pins))
+        old_all_pins.update(old_pins.items())
+        changed.extend(
+            (pid, version) for pid, version in sorted(new_pins.items())
+            if old_pins.get(pid) != version)
+    # Only drift this diff introduces blocks; pre-existing drift is
+    # legacy debt reported by --full, never a stop-hook failure.
+    new_drift = _pin_drift(sorted(all_pins))
+    old_drift = _pin_drift(sorted(old_all_pins))
+    drift = new_drift if new_drift and new_drift != old_drift else ""
+    return changed, len(all_pins), base, degraded, errors, drift
 
 
 def _zizmor_result():
@@ -655,6 +805,35 @@ def _ci_relevant(name):
             or name.startswith("Dockerfile."))
 
 
+def _repo_markers(target=None):
+    return _scan_profile_markers(target or pathlib.Path.cwd())
+
+
+def _is_python_repo(markers=None):
+    """Python repo with no .NET surface: gates/adopt use Python paths."""
+    markers = markers if markers is not None else _repo_markers()
+    return bool(markers.get("python")) and not markers.get("dotnet")
+
+
+def _python_ci_detail():
+    """(status, detail) for Python CI presence: ruff + tests in a
+    workflow, instead of .NET workflow assumptions."""
+    workflows = pathlib.Path(WORKFLOWS_DIR)
+    if not workflows.is_dir() or not any(workflows.iterdir()):
+        return "skip", ("python repo, no workflows yet - add CI running "
+                        "ruff + tests (zh adopt --template full writes "
+                        "quality.yml)")
+    has_ruff = _workflow_mentions("ruff")
+    has_tests = (_workflow_mentions("unittest")
+                 or _workflow_mentions("pytest"))
+    if has_ruff and has_tests:
+        return "pass", "python CI runs ruff + tests"
+    missing = [name for name, ok in (("ruff", has_ruff),
+                                     ("tests", has_tests)) if not ok]
+    return "fail", ("python CI missing " + " and ".join(missing)
+                    + " step(s) in workflows")
+
+
 def check_ci(args):
     """ST-CI-01..05/08/09 + ST-DEP-06 checker, plus zizmor (ST-CI-12)."""
     if not _staged_relevant(args, _ci_relevant):
@@ -662,6 +841,13 @@ def check_ci(args):
                       "no workflow/pipeline file staged (whole-repo "
                       "zh check still grades CI config)")
     base = check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT])
+    if _is_python_repo():
+        py_status, py_detail = _python_ci_detail()
+        if py_status == "fail":
+            return result("ci", "fail", py_detail)
+        if base["status"] == "pass":
+            base = result("ci", py_status,
+                          (base["detail"] + "; " + py_detail).strip("; "))
     zizmor = _zizmor_result()
     if zizmor is None:
         detail = base["detail"]
@@ -694,6 +880,12 @@ def _drift_editorconfig(script, drift_args):
 def check_drift(args):
     """Sonar drift needs the adopted editorconfig pack; before adoption it
     skips with the adopt hint instead of failing a first run."""
+    if _is_python_repo() and not pathlib.Path(
+            "sonar-project.properties").is_file():
+        return result("drift", "skip",
+                      "python repo without Sonar: .NET editorconfig/"
+                      "Sonar drift does not apply (ruff.toml is the "
+                      "layer-1 contract)")
     script = find_tool("check_sonar_drift.py", "sonar-drift-check/check_sonar_drift.py")
     if not script:
         return result("drift", "skip", "drift tool not installed yet")
@@ -735,11 +927,15 @@ def _changed_lines(staged_mode):
     """{path: {line numbers}} added/changed vs HEAD (staged) or
     working tree vs HEAD (--diff). Untracked files count as fully
     changed in working-tree mode."""
-    cmd = ["git", "-c", "core.quotepath=false", "diff", "-U0", "--no-color"]
+    cmd = ["git", "-c", GIT_QUOTEPATH, "diff", "-U0", "--no-color"]
     cmd += ["--cached"] if staged_mode else ["HEAD"]
     code, out = run(cmd)
     if code != 0:
-        return {}
+        # No HEAD yet (fresh repo): untracked files still count.
+        changed = {}
+        if not staged_mode:
+            _add_untracked_files(changed)
+        return changed
     changed = _parse_diff_hunks(out)
     if not staged_mode:
         _add_untracked_files(changed)
@@ -918,14 +1114,17 @@ def _pass_fail_result(name, ran):
 
 
 def _has_dotnet_project():
-    return bool(list(pathlib.Path(".").glob(SLN_GLOB)) + list(pathlib.Path(".").glob(CSPROJ_GLOB)))
+    return bool(list(pathlib.Path().glob(SLN_GLOB)) + list(pathlib.Path().glob(CSPROJ_GLOB)))
 
 
 def _dotnet_format_cmd(args):
     cmd = ["dotnet", "format", "--verify-no-changes"] if not args.fix else ["dotnet", "format"]
-    if not args.staged:
+    if args.staged:
+        cs = [f for f in staged_files() if f.endswith(".cs")]
+    elif getattr(args, "diff", False) and not args.fix:
+        cs = [f for f in _changed_lines(False) if f.endswith(".cs")]
+    else:
         return cmd
-    cs = [f for f in staged_files() if f.endswith(".cs")]
     if cs:
         cmd += ["--include", *cs]
     return cmd
@@ -1002,12 +1201,30 @@ def _format_prettier(args):
     for root in _node_app_roots():
         if not _prettier_ready(root):
             continue
-        pattern = ("src/**/*.{ts,html,scss,json}" if (pathlib.Path(root) / "src").is_dir()
-                   else "**/*.{ts,html,scss,json}")
-        cmd = ["npx", "prettier", "--write" if args.fix else "--check", pattern]
+        cmd = _prettier_cmd(args, root)
+        if cmd is None:
+            continue
         code, _ = run(cmd, cwd=root)
         entries.append((_root_label("prettier", root), code))
     return entries
+
+
+def _prettier_cmd(args, root):
+    """Prettier argv for one root; None when diff mode has no files."""
+    if getattr(args, "diff", False) and not args.fix:
+        changed = [f for f in _changed_lines(False)
+                   if f.rsplit(".", 1)[-1] in ("ts", "html", "scss", "json")
+                   and (root == "." or f.startswith(root + "/"))]
+        if not changed:
+            return None
+        targets = [f[len(root) + 1:] if root != "." else f
+                   for f in changed]
+        return ["npx", "prettier", "--check", *targets]
+    pattern = ("src/**/*.{ts,html,scss,json}"
+               if (pathlib.Path(root) / "src").is_dir()
+               else "**/*.{ts,html,scss,json}")
+    return ["npx", "prettier", "--write" if args.fix else "--check",
+            pattern]
 
 
 def _root_label(name, root):
@@ -1015,6 +1232,10 @@ def _root_label(name, root):
 
 
 def check_format(args):
+    return _maybe_warn(_check_format(args), args)
+
+
+def _check_format(args):
     entries = []
     dotnet = _format_dotnet(args)
     if dotnet is not None:
@@ -1085,7 +1306,7 @@ def _lint_actionlint():
 def _lint_hadolint():
     if not shutil.which("hadolint"):
         return None
-    dockerfiles = [str(p) for p in pathlib.Path(".").rglob("Dockerfile*") if "node_modules" not in str(p)]
+    dockerfiles = [str(p) for p in pathlib.Path().rglob("Dockerfile*") if "node_modules" not in str(p)]
     if not dockerfiles:
         return None
     code, _ = run(["hadolint", "--config", ".hadolint.yaml", *dockerfiles])
@@ -1163,7 +1384,7 @@ def _npm_build_result(roots):
 
 
 def check_build():
-    if shutil.which("dotnet") and (list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").glob(CSPROJ_GLOB))):
+    if shutil.which("dotnet") and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "build"])
         return result("build", "pass" if code == 0 else "fail", "dotnet build")
     roots = _node_app_roots()
@@ -1173,11 +1394,1171 @@ def check_build():
 
 
 def check_test():
-    if shutil.which("dotnet") and (list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").glob(CSPROJ_GLOB))):
+    if shutil.which("dotnet") and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "test"])
         return result("test", "pass" if code == 0 else "fail", "dotnet test")
+    if _is_python_repo() and any(pathlib.Path().rglob("test_*.py")):
+        code, _out = run([sys.executable, "-m", "unittest",
+                          "discover", "-q"])
+        return result("test", "pass" if code == 0 else "fail",
+                      "python -m unittest discover")
     return result("test", "skip", "no test runner detected")
 
+
+# --- Python type gate (zh types) -------------------------------------
+#
+# Checker choice: mypy is the default because zh ships pip-only -
+# mypy installs from PyPI beside zh, supports warn_unused_ignores
+# and per-invocation strict flags, and takes plugins. Pyright is
+# the stronger inference engine but its distribution needs Node,
+# which a pip-only tool cannot assume. A project that already
+# configures pyright (pyrightconfig.json / [tool.pyright]) and has
+# it installed gets pyright; otherwise mypy runs and the project's
+# own mypy config is respected.
+#
+# Two scopes, judge-the-change like the other gates: the whole
+# Python root runs under the project config, and .py files changed
+# vs the base ref additionally run strict (mypy --strict, which
+# includes warn_unused_ignores). Legacy modules can be exempted
+# from the strict pass only, via .slopthreshold/type-exemptions.txt
+# (one path per line, "# reason" required); the list is a ratchet -
+# growth vs the base ref fails, shrinking passes. Bare
+# "# type: ignore" without an error code on a changed line fails:
+# an uncoded ignore silences every future error on that line.
+
+_BARE_TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore(?!\s*\[)")
+
+
+def _python_root(target=None):
+    """Python subproject root ("." = repo root), or None."""
+    return _stack_roots(target or pathlib.Path.cwd())["python"]
+
+
+def _pyproject_text(root):
+    path = pathlib.Path(root) / PYPROJECT_TOML
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _has_toml_section(text, section):
+    return bool(re.search(rf"^\[{re.escape(section)}\]\s*$", text,
+                          re.MULTILINE))
+
+
+def _type_config(root):
+    """Existing checker config under the Python root, respected as-is.
+
+    Returns {"mypy": label|None, "pyright": label|None}."""
+    base = pathlib.Path(root)
+    pyproject = _pyproject_text(root)
+    mypy = None
+    for name in (MYPY_INI, ".mypy.ini"):
+        if (base / name).is_file():
+            mypy = name
+            break
+    if mypy is None and _has_toml_section(pyproject, "tool.mypy"):
+        mypy = "pyproject.toml [tool.mypy]"
+    pyright = None
+    if (base / PYRIGHTCONFIG_JSON).is_file():
+        pyright = PYRIGHTCONFIG_JSON
+    elif _has_toml_section(pyproject, "tool.pyright"):
+        pyright = "pyproject.toml [tool.pyright]"
+    return {"mypy": mypy, "pyright": pyright}
+
+
+def _checker_available(name):
+    return bool(shutil.which(name) or _module_available(name))
+
+
+def _type_checker(root):
+    """(checker|None, config): pyright only when the project
+    configures it AND it is installed; else mypy when installed."""
+    config = _type_config(root)
+    if config["pyright"] and _checker_available("pyright"):
+        return "pyright", config
+    if _checker_available("mypy"):
+        return "mypy", config
+    return None, config
+
+
+def _parse_type_exemptions(text):
+    """({path: reason}, problems): one path per line, reason required."""
+    entries, problems = {}, []
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        path, _, reason = line.partition("#")
+        path, reason = path.strip(), reason.strip()
+        if not path:
+            continue
+        if path in entries:
+            problems.append(f"{TYPE_EXEMPTIONS_REL}:{lineno} duplicate "
+                            f"exemption {path}")
+        if not reason:
+            problems.append(f"{TYPE_EXEMPTIONS_REL}:{lineno} exemption "
+                            f"{path} has no reason comment")
+        entries[path] = reason
+    return entries, problems
+
+
+def _type_exemptions():
+    path = pathlib.Path(TYPE_EXEMPTIONS_REL)
+    if not path.is_file():
+        return {}, []
+    try:
+        return _parse_type_exemptions(
+            path.read_text(encoding="utf-8", errors="ignore"))
+    except OSError as exc:
+        return {}, [f"{TYPE_EXEMPTIONS_REL} unreadable ({exc})"]
+
+
+def _exemption_ratchet_problems(current, base_arg):
+    """Growth vs the base ref fails; shrinking (or same) passes."""
+    if not current:
+        return []
+    base, _degraded = _health_base_ref(base_arg)
+    code, old_text = run(["git", "show", f"{base}:{TYPE_EXEMPTIONS_REL}"])
+    old, _problems = _parse_type_exemptions(old_text if code == 0 else "")
+    grown = sorted(set(current) - set(old))
+    if not grown:
+        return []
+    return [f"type exemptions grew vs {base}: {', '.join(grown)} "
+            f"(ratchet: exemptions may only shrink; fix the types or "
+            f"split the exemption into its own reviewed change)"]
+
+
+def _is_type_exempt(path, exemptions):
+    return any(path == entry or path.startswith(entry.rstrip("/") + "/")
+               or fnmatch.fnmatchcase(path, entry)
+               for entry in exemptions)
+
+
+def _changed_py_lines(args):
+    """{path: {lines}} for changed .py files: staged index in
+    --staged mode, else vs the base ref (working tree included)."""
+    if getattr(args, "staged", False):
+        changed = _changed_lines(True)
+    else:
+        base, _degraded = _health_base_ref(getattr(args, "base", None))
+        code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
+                         "-U0", "--no-color", base, "--", "*.py"])
+        changed = _parse_diff_hunks(out) if code == 0 else {}
+        _add_untracked_files(changed)
+    return {p: lines for p, lines in changed.items()
+            if p.endswith(".py") and pathlib.Path(p).is_file()}
+
+
+# Vendored zh tooling is zh's code, not the adopter's: adopt writes
+# it under tools/, so the strict pass and the adopt mypy.ini exclude
+# exactly these names instead of failing adopters on zh itself.
+_VENDORED_TOOL_FILES = {
+    "tools/zh.py", "tools/check_characters.py",
+    "tools/check_ci_config.py", "tools/check_git_hygiene.py",
+    "tools/check_package_health.py", "tools/validate_guide_tags.py",
+}
+
+
+def _comment_text_by_line(path):
+    """{lineno: comment text} via tokenize, so '# type: ignore'
+    inside a string or docstring is not flagged as a real ignore."""
+    import io
+    import tokenize
+    try:
+        text = pathlib.Path(path).read_text(
+            encoding="utf-8", errors="ignore")
+    except OSError:
+        return {}
+    comments = {}
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                comments[tok.start[0]] = tok.string
+    except (tokenize.TokenError, SyntaxError):
+        return comments
+    return comments
+
+
+def _bare_type_ignore_problems(changed):
+    problems = []
+    for path, lines in sorted(changed.items()):
+        if path in _VENDORED_TOOL_FILES:
+            continue
+        comments = _comment_text_by_line(path)
+        for lineno in sorted(lines):
+            if _BARE_TYPE_IGNORE_RE.search(comments.get(lineno, "")):
+                problems.append(
+                    f"{path}:{lineno} bare '# type: ignore' without an "
+                    f"error code (write '# type: ignore[code]')")
+    return problems
+
+
+def _package_dirs(root):
+    """Importable package dirs under the Python root (or src/)."""
+    base = pathlib.Path(root)
+    found = []
+    for parent in (base, base / "src"):
+        if not parent.is_dir():
+            continue
+        for child in sorted(parent.iterdir()):
+            if (child.is_dir() and (child / "__init__.py").is_file()
+                    and child.name not in _PROFILE_SKIP_DIRS
+                    and not child.name.startswith(("test", "."))):
+                found.append(child)
+    return found
+
+
+def _py_typed_findings(root):
+    """(problems, notes) for a missing py.typed marker.
+
+    A publishable package ([project] in pyproject) without
+    py.typed ships untyped to consumers. That fails only for a
+    declared library (zh.json "kind": "library" or a
+    [tool.slopthreshold] marker in pyproject); otherwise it is a
+    note in the detail, never a surprise failure for apps."""
+    pyproject = _pyproject_text(root)
+    if not _has_toml_section(pyproject, "project"):
+        return [], []
+    missing = [str(d) for d in _package_dirs(root)
+               if not (d / "py.typed").is_file()]
+    if not missing:
+        return [], []
+    declared_library = (
+        ZH_CONFIG.get("kind") == "library"
+        or _has_toml_section(pyproject, "tool.slopthreshold"))
+    message = ("publishable package(s) missing py.typed: "
+               + ", ".join(missing))
+    if declared_library:
+        return [message + " (declared library: consumers get no types)"], []
+    return [], [message + " (note only; declare kind library in "
+                "zh.json to make it a failure)"]
+
+
+def _types_relevant(name):
+    return (name.endswith(".py") or name == TYPE_EXEMPTIONS_REL
+            or pathlib.Path(name).name in (MYPY_INI, ".mypy.ini",
+                                           PYRIGHTCONFIG_JSON,
+                                           PYPROJECT_TOML))
+
+
+def _type_checker_cmd(checker, root, strict_files):
+    """Whole-root project-config run, then strict-on-changed (mypy).
+    Pyright has no strict CLI flag: its config's typeCheckingMode
+    governs, so changed files rerun under that config."""
+    if checker == "pyright":
+        cmds = [["pyright", root]]
+        if strict_files:
+            cmds.append(["pyright", *strict_files])
+        return cmds
+    cmds = [[sys.executable, "-m", "mypy", root]]
+    if strict_files:
+        cmds.append([sys.executable, "-m", "mypy", "--strict",
+                     "--warn-unused-ignores",
+                     "--follow-imports=silent", *strict_files])
+    return cmds
+
+
+def check_types(args):
+    """Python type gate: project config whole-root + strict changed."""
+    root = _python_root()
+    if root is None:
+        return result("types", "skip",
+                      "no Python project detected (no pyproject.toml, "
+                      "requirements*.txt or setup.py)")
+    if not _staged_relevant(args, _types_relevant):
+        return result("types", "skip",
+                      "no Python file staged (whole-repo zh check "
+                      "still grades types)")
+    exemptions, problems = _type_exemptions()
+    problems += _exemption_ratchet_problems(
+        exemptions, getattr(args, "base", None))
+    changed = _changed_py_lines(args)
+    problems += _bare_type_ignore_problems(changed)
+    typed_problems, notes = _py_typed_findings(root)
+    problems += typed_problems
+    checker, config = _type_checker(root)
+    config_label = config[checker] if checker else (
+        config["pyright"] or config["mypy"])
+    scope = (f"python root {root}, config {config_label or 'none'}, "
+             f"{len(exemptions)} exemption(s)")
+    if checker is None:
+        return _types_no_checker_result(config, problems, scope,
+                                        notes)
+    checker_failed = _run_type_checker(checker, root, changed,
+                                       exemptions)
+    if checker_failed:
+        problems.append(f"{checker} findings (see above)")
+    parts = [*problems, scope, *notes]
+    if not checker_failed:
+        parts.insert(len(problems), f"{checker} clean")
+    detail = "; ".join(parts)
+    return result("types", "fail" if problems else "pass", detail)
+
+
+def _types_no_checker_result(config, problems, scope, notes):
+    if problems:
+        return result("types", "fail", "; ".join([*problems, scope]))
+    wanted = "pyright" if config["pyright"] else "mypy"
+    return result("types", "skip", "; ".join([
+        _not_checked_detail(wanted, wanted, "type checking"),
+        scope, *notes]))
+
+
+def _run_type_checker(checker, root, changed, exemptions):
+    """True when any checker command fails (output printed)."""
+    strict_files = sorted(
+        p for p in changed
+        if p not in _VENDORED_TOOL_FILES
+        and not _is_type_exempt(p, exemptions))
+    for cmd in _type_checker_cmd(checker, root, strict_files):
+        code, out = run(cmd)
+        if code != 0:
+            if out:
+                print(out)
+            return True
+    return False
+
+
+# --- Python dependency truth (zh deps) -------------------------------
+#
+# Declared dependencies must match imported ones, the lockfile must
+# be fresh, and a package that appears in the diff is judged before
+# it lands (anti-slopsquatting: AI-suggested package names are a
+# real supply-chain vector - a hallucinated or near-miss name can
+# be registered by an attacker and then installed by the next run).
+#
+# Engine choice: deptry when installed (it knows entry points,
+# dev groups and transitive imports - DEP001 missing, DEP002
+# unused, DEP003 transitive, DEP004 misplaced dev). Without
+# deptry, built-in checks parse imports with ast and compare
+# against pyproject [project] dependencies + dependency-groups +
+# requirements*.txt. Built-in limits, stated in the detail:
+# transitive-only imports are NOT detected (deptry DEP003 does),
+# and declared-but-never-imported is warn-level in the detail,
+# never a failure - entry-point/plugin/CLI dependencies (gunicorn,
+# pytest plugins) are legitimate false positives. Imported-but-
+# undeclared and dev-group-dep-imported-in-shipped-code do fail.
+#
+# Lockfile design: uv.lock is verified with `uv lock --check`
+# when uv is installed (mtime is not trusted - git checkouts
+# scramble it); without uv the lock is noted as present-but-
+# unverified, never silently passed as fresh. A fully pinned
+# requirements.txt counts as lockfile-equivalent. No lockfile at
+# all fails for an app (deploys must be reproducible) and is a
+# note for a library (libraries declare ranges; consumers lock).
+# Kind comes from zh.json "kind" when set, else a publishable
+# [project] name means library, else app. No declared deps means
+# no lockfile is required.
+#
+# New-package gate: names added vs the base ref in pyproject /
+# requirements files must (1) not be a near-name of a popular
+# package (embedded top-PyPI list; Damerau-Levenshtein distance 1
+# (transpositions count as one edit) or a
+# prefix/suffix digit trick fails, distance 2 warns in the
+# detail), and (2) carry a purpose comment in the manifest
+# (trailing or preceding comment, at least two words) - the
+# human/AI adding it must say why, in the diff, where review
+# sees it. Existence on PyPI is checked only with ZH_ONLINE=1
+# or --online: the default gate is deterministic and offline,
+# and the detail says existence is unverified offline.
+
+PIP_AUDIT_PIN = "pip-audit==2.7.3"
+
+_IMPORT_TO_DIST = {
+    "yaml": "pyyaml", "pil": "pillow", "sklearn": "scikit-learn",
+    "cv2": "opencv-python", "bs4": "beautifulsoup4",
+    "dotenv": "python-dotenv", "jwt": "pyjwt",
+    "crypto": "pycryptodome", "cryptodome": "pycryptodome",
+    "dateutil": "python-dateutil", "slugify": "python-slugify",
+    "magic": "python-magic", "serial": "pyserial", "usb": "pyusb",
+    "openssl": "pyopenssl", "attr": "attrs", "fitz": "pymupdf",
+    "docx": "python-docx", "pptx": "python-pptx",
+    "telegram": "python-telegram-bot", "discord": "discord-py",
+    "git": "gitpython", "nacl": "pynacl", "opengl": "pyopengl",
+    "wx": "wxpython", "gi": "pygobject", "mysqldb": "mysqlclient",
+    "psycopg2": "psycopg2-binary", "google": "google-api-core",
+    "mpl_toolkits": "matplotlib", "skimage": "scikit-image",
+    "pypdf2": "pypdf2", "pdfminer": "pdfminer-six",
+    "rest_framework": "djangorestframework", "corsheaders": "django-cors-headers",
+    "socketio": "python-socketio", "engineio": "python-engineio",
+    "jose": "python-jose", "multipart": "python-multipart",
+    "dns": "dnspython", "barcode": "python-barcode",
+    "factory": "factory-boy", "gitlab": "python-gitlab",
+    "slack_sdk": "slack-sdk", "kafka": "kafka-python",
+    "opentelemetry": "opentelemetry-api", "prometheus_client": "prometheus-client",
+    "sentry_sdk": "sentry-sdk", "jsonlogger": "python-json-logger",
+    "dotenv_values": "python-dotenv",
+}
+
+# Top PyPI packages by download volume (embedded data for the
+# near-name check; exact membership passes, near misses fail).
+_POPULAR_PACKAGES = (
+    "boto3", "botocore", "requests", "urllib3", "certifi", "idna",
+    "charset-normalizer", "typing-extensions", "setuptools",
+    "packaging", "python-dateutil", "six", "pyyaml", "cryptography",
+    "numpy", "pandas", "pillow", "scipy", "scikit-learn",
+    "matplotlib", "pyparsing", "cycler", "fonttools", "kiwisolver",
+    "contourpy", "et-xmlfile", "openpyxl", "xlsxwriter", "lxml",
+    "beautifulsoup4", "soupsieve", "html5lib", "webencodings",
+    "cssselect", "parsel", "w3lib", "scrapy", "twisted",
+    "zope-interface", "pyopenssl", "cffi", "pycparser", "asn1crypto",
+    "bcrypt", "paramiko", "pynacl", "pysocks", "pywin32", "colorama",
+    "click", "flask", "werkzeug", "jinja2", "markupsafe",
+    "itsdangerous", "blinker", "django", "sqlparse", "asgiref",
+    "pytz", "tzdata", "fastapi", "starlette", "pydantic",
+    "pydantic-core", "annotated-types", "anyio", "sniffio", "h11",
+    "httpcore", "httpx", "uvicorn", "gunicorn", "sqlalchemy",
+    "alembic", "mako", "greenlet", "psycopg2", "psycopg2-binary",
+    "psycopg", "pymysql", "mysqlclient", "redis", "celery", "kombu",
+    "billiard", "vine", "amqp", "pytest", "pluggy", "iniconfig",
+    "exceptiongroup", "tomli", "coverage", "tox", "virtualenv",
+    "filelock", "platformdirs", "distlib", "pip", "wheel", "build",
+    "hatchling", "flit-core", "poetry-core", "setuptools-scm",
+    "twine", "keyring", "requests-toolbelt", "rich", "pygments",
+    "markdown-it-py", "mdurl", "typer", "shellingham", "tqdm",
+    "aiohttp", "aiosignal", "frozenlist", "multidict", "yarl",
+    "propcache", "attrs", "aiohappyeyeballs", "async-timeout",
+    "graphene", "graphql-core", "strawberry-graphql", "grpcio",
+    "protobuf", "googleapis-common-protos", "proto-plus",
+    "google-auth", "google-api-core", "google-cloud-storage",
+    "google-cloud-bigquery", "pyasn1", "rsa", "cachetools",
+    "httplib2", "uritemplate", "azure-core", "azure-identity",
+    "msal", "openai", "anthropic", "tiktoken", "tokenizers",
+    "transformers", "torch", "tensorflow", "keras", "jax",
+    "onnxruntime", "xgboost", "lightgbm", "catboost", "statsmodels",
+    "patsy", "seaborn", "plotly", "bokeh", "altair", "streamlit",
+    "gradio", "dash", "flask-cors", "djangorestframework",
+    "django-cors-headers", "channels", "daphne", "autobahn",
+    "websocket-client", "websockets", "python-socketio",
+    "python-engineio", "pydantic-settings", "python-dotenv",
+    "python-multipart", "email-validator", "dnspython", "pyjwt",
+    "passlib", "python-jose", "ecdsa", "pycryptodome",
+    "pycryptodomex", "defusedxml", "xmltodict", "feedparser",
+    "nltk", "spacy", "gensim", "scikit-image", "imageio",
+    "networkx", "numba", "llvmlite", "sympy", "mpmath", "joblib",
+    "threadpoolctl", "cloudpickle", "dill", "dask", "distributed",
+    "fsspec", "s3fs", "gcsfs", "pyarrow", "fastparquet", "thrift",
+    "avro", "kafka-python", "confluent-kafka", "pika", "pymongo",
+    "motor", "elasticsearch", "opensearch-py", "sentry-sdk",
+    "prometheus-client", "opentelemetry-api", "opentelemetry-sdk",
+    "structlog", "loguru", "python-json-logger", "watchfiles",
+    "watchdog", "psutil", "docker", "kubernetes", "python-gitlab",
+    "gitpython", "smmap", "pygithub", "jira", "slack-sdk",
+    "discord-py", "python-telegram-bot", "tweepy", "praw",
+    "spotipy", "yt-dlp", "youtube-dl", "moviepy", "pydub",
+    "librosa", "soundfile", "opencv-python",
+    "opencv-python-headless", "mediapipe", "ultralytics",
+    "easyocr", "pytesseract", "pdfminer-six", "pypdf", "pypdf2",
+    "pdfplumber", "pymupdf", "reportlab", "fpdf2", "weasyprint",
+    "pydyf", "qrcode", "python-barcode", "faker", "factory-boy",
+    "freezegun", "responses", "requests-mock", "httpretty",
+    "vcrpy", "pytest-cov", "pytest-mock", "pytest-asyncio",
+    "pytest-django", "pytest-xdist", "execnet", "hypothesis",
+    "black", "isort", "flake8", "mypy", "pyright", "ruff",
+    "pylint", "astroid", "pre-commit", "cfgv", "identify",
+    "nodeenv", "deptry", "pip-audit", "pip-licenses", "safety",
+    "bandit", "semgrep", "detect-secrets", "uv", "poetry", "pdm",
+    "hatch", "pipenv", "pip-tools", "cookiecutter", "invoke",
+    "ansible", "ansible-core", "resolvelib", "pywinrm",
+    "requests-ntlm", "ntlm-auth", "pyodbc", "cx-oracle",
+    "oracledb", "snowflake-connector-python", "databricks-sdk",
+    "airflow", "apache-airflow", "dbt-core", "great-expectations",
+    "pandera", "polars", "duckdb", "pyiceberg", "deltalake",
+    "langchain", "langchain-core", "llama-index", "chromadb",
+    "pinecone", "weaviate-client", "qdrant-client", "faiss-cpu",
+    "sentence-transformers", "huggingface-hub", "safetensors",
+    "accelerate", "datasets", "evaluate", "peft", "trl",
+    "bitsandbytes", "deepspeed", "flash-attn", "vllm", "ollama",
+    "groq", "cohere", "mistralai", "replicate", "elevenlabs",
+)
+
+_LOCKFILE_NAMES = (UV_LOCK, "poetry.lock", "Pipfile.lock",
+                   "pdm.lock", "pylock.toml")
+
+
+def _norm_dist(name):
+    return re.sub(r"[-_.]+", "-", (name or "").strip().lower())
+
+
+def _req_name(spec):
+    """Normalized distribution name from a requirement spec, or None."""
+    text = (spec or "").strip()
+    if not text or text.startswith(("#", "-")):
+        return None
+    match = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]"
+                     r"|[A-Za-z0-9])", text)
+    return _norm_dist(match.group(0)) if match else None
+
+
+def _purpose_of(comment):
+    """Purpose text from a manifest comment ('' when absent/thin)."""
+    text = (comment or "").lstrip("#").strip()
+    return text if len(text.split()) >= 2 else ""
+
+
+def _parse_requirements_text(text):
+    """[{name, spec, purpose, pinned}] from requirements content."""
+    entries, pending_purpose = [], ""
+    logical, buf = [], ""
+    for raw in text.splitlines():
+        buf = buf + raw.rstrip()
+        if buf.endswith("\\"):
+            buf = buf[:-1] + " "
+            continue
+        logical.append(buf)
+        buf = ""
+    if buf:
+        logical.append(buf)
+    for line in logical:
+        stripped = line.strip()
+        if not stripped:
+            pending_purpose = ""
+            continue
+        if stripped.startswith("#"):
+            pending_purpose = _purpose_of(stripped)
+            continue
+        spec, _, comment = line.partition(" #")
+        name = _req_name(spec)
+        if name is None:
+            pending_purpose = ""
+            continue
+        entries.append({
+            "name": name, "spec": spec.strip(),
+            "purpose": _purpose_of(comment) or pending_purpose,
+            "pinned": "==" in spec or "--hash=" in line})
+        pending_purpose = ""
+    return entries
+
+
+def _record_line_purposes(purposes, raw, pending):
+    comment = raw.partition("#")[2] if "#" in raw else ""
+    for double, single in re.findall(QUOTED_SPEC_RE, raw):
+        name = _req_name(double or single)
+        if name and name not in purposes:
+            purpose = _purpose_of(comment) or pending
+            if purpose:
+                purposes[name] = purpose
+
+
+def _manifest_purposes(text):
+    """{dist: purpose} from quoted specs + comments in a manifest."""
+    purposes, pending = {}, ""
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("#"):
+            pending = _purpose_of(stripped)
+            continue
+        _record_line_purposes(purposes, raw, pending)
+        if stripped:
+            pending = ""
+    return purposes
+
+
+def _fallback_bucket(section, key, blob, main, dev, optional):
+    names = {_req_name(a or b) for a, b in
+             re.findall(QUOTED_SPEC_RE, blob)}
+    names.discard(None)
+    if section == "project" and key == "dependencies":
+        main.update(names)
+    elif section == "project.optional-dependencies":
+        optional.update(names)
+    elif section in ("dependency-groups", "tool.uv"):
+        dev.update(names)
+
+
+def _pyproject_deps_fallback(text):
+    """Section/array scan when tomllib is unavailable (py3.10)."""
+    main, dev, optional = set(), set(), set()
+    section = ""
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        header = re.match(r"\s*\[([^\]]+)\]\s*$", lines[i])
+        if header:
+            section = header.group(1).strip()
+            i += 1
+            continue
+        assign = re.match(r"\s*([A-Za-z0-9_-]+)\s*=\s*\[(.*)$", lines[i])
+        if assign:
+            blob = assign.group(2)
+            while "]" not in blob and i + 1 < len(lines):
+                i += 1
+                blob += " " + lines[i]
+            _fallback_bucket(section, assign.group(1), blob,
+                             main, dev, optional)
+        i += 1
+    name_match = re.search(
+        r"\[project\][^\[]*?^\s*name\s*=\s*[\"']([^\"']+)[\"']",
+        text, re.MULTILINE | re.DOTALL)
+    return main, dev, optional, (name_match.group(1)
+                                if name_match else "")
+
+
+def _pyproject_deps(text):
+    """(main, dev, optional, project_name) declared in pyproject."""
+    if not text.strip():
+        return set(), set(), set(), ""
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except (ImportError, ValueError):
+        return _pyproject_deps_fallback(text)
+    project = data.get("project") or {}
+    main = {_req_name(s) for s in project.get("dependencies") or []}
+    optional = set()
+    for specs in (project.get("optional-dependencies")
+                  or {}).values():
+        optional |= {_req_name(s) for s in specs or []}
+    dev = set()
+    for specs in (data.get("dependency-groups") or {}).values():
+        dev |= {_req_name(s) for s in specs or []
+                if isinstance(s, str)}
+    tool = data.get("tool") or {}
+    uv = tool.get("uv") or {}
+    dev |= {_req_name(s) for s in uv.get("dev-dependencies") or []}
+    _poetry_deps(tool, main, dev)
+    for bucket in (main, dev, optional):
+        bucket.discard(None)
+    return main, dev, optional, str(project.get("name") or "")
+
+
+def _poetry_deps(tool, main, dev):
+    poetry = tool.get("poetry") or {}
+    main.update(_norm_dist(k) for k in
+                (poetry.get("dependencies") or {}) if k != "python")
+    for group in (poetry.get("group") or {}).values():
+        dev.update(_norm_dist(k) for k in
+                   ((group or {}).get("dependencies") or {})
+                   if k != "python")
+
+
+def _is_dev_requirements(name):
+    lowered = name.lower()
+    return any(tag in lowered
+               for tag in ("dev", "test", "lint", "docs", "ci"))
+
+
+def _declared_deps(root):
+    """Declared dependency truth under the Python root."""
+    base = pathlib.Path(root)
+    pyproject = _pyproject_text(root)
+    main, dev, optional, project_name = _pyproject_deps(pyproject)
+    purposes = _manifest_purposes(pyproject)
+    req_files = []
+    candidates = sorted(base.glob("requirements*.txt"))
+    req_dir = base / "requirements"
+    if req_dir.is_dir():
+        candidates += sorted(req_dir.glob("*.txt"))
+    for path in candidates:
+        try:
+            entries = _parse_requirements_text(
+                path.read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            continue
+        rel = path.relative_to(base).as_posix()
+        req_files.append((rel, entries))
+        bucket = dev if _is_dev_requirements(path.name) else main
+        for entry in entries:
+            bucket.add(entry["name"])
+            if entry["purpose"] and entry["name"] not in purposes:
+                purposes[entry["name"]] = entry["purpose"]
+    return {"main": main, "dev": dev, "optional": optional,
+            "purposes": purposes, "req_files": req_files,
+            "project_name": project_name}
+
+
+def _local_module_names(root, declared):
+    base = pathlib.Path(root)
+    names = set()
+    for parent in (base, base / "src"):
+        if not parent.is_dir():
+            continue
+        for child in parent.iterdir():
+            if child.name in _PROFILE_SKIP_DIRS:
+                continue
+            if child.is_file() and child.suffix == ".py":
+                names.add(child.stem.lower())
+            elif child.is_dir() and any(child.glob("*.py")):
+                names.add(child.name.lower())
+    if declared["project_name"]:
+        names.add(_norm_dist(declared["project_name"])
+                  .replace("-", "_"))
+    return names
+
+
+def _is_test_py(rel):
+    parts = rel.split("/")
+    name = parts[-1]
+    return ("tests" in parts or "test" in parts
+            or name.startswith("test_") or name.endswith("_test.py")
+            or name == "conftest.py")
+
+
+def _file_modules(path):
+    """(modules, rel, broken) imported by one .py file."""
+    import ast
+    try:
+        rel = path.resolve().relative_to(
+            pathlib.Path.cwd().resolve()).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    if rel in _VENDORED_TOOL_FILES:
+        return set(), rel, False
+    try:
+        tree = ast.parse(path.read_text(
+            encoding="utf-8", errors="ignore"))
+    except (OSError, SyntaxError):
+        return set(), rel, True
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(a.name.split(".")[0].lower()
+                           for a in node.names)
+        elif isinstance(node, ast.ImportFrom) \
+                and node.level == 0 and node.module:
+            modules.add(node.module.split(".")[0].lower())
+    return modules, rel, False
+
+
+def _scan_imports(root):
+    """({shipped modules}, {all modules}, [syntax-error files])."""
+    base = pathlib.Path(root)
+    shipped, everything, broken = set(), set(), []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _PROFILE_SKIP_DIRS
+                       and not d.endswith(".egg-info")]
+        for filename in filenames:
+            if not filename.endswith(".py"):
+                continue
+            path = pathlib.Path(dirpath) / filename
+            modules, rel, is_broken = _file_modules(path)
+            if is_broken:
+                broken.append(rel)
+                continue
+            everything.update(modules)
+            if not _is_test_py(path.relative_to(base).as_posix()):
+                shipped.update(modules)
+    return shipped, everything, broken
+
+
+def _dist_candidates(module):
+    norm = _norm_dist(module)
+    candidates = {norm, f"python-{norm}", f"{norm}-python",
+                  f"py{norm}"}
+    mapped = _IMPORT_TO_DIST.get(module.lower())
+    if mapped:
+        candidates.add(_norm_dist(mapped))
+    return candidates
+
+
+def _shipped_import_problem(module, stdlib, local, main, dev_only):
+    if module in stdlib or module in local or module == "__future__":
+        return ""
+    candidates = _dist_candidates(module)
+    if candidates & main:
+        return ""
+    if candidates & dev_only:
+        return (f"dev dependency {min(candidates & dev_only)} "
+                f"imported in shipped code (import {module}); move "
+                "it to [project] dependencies")
+    guess = _IMPORT_TO_DIST.get(module, module)
+    return (f"imported but not declared: {module} (declare "
+            f"{guess} in pyproject/requirements, or remove "
+            "the import)")
+
+
+def _deps_import_findings(root, declared):
+    """Built-in import truth: (problems, notes)."""
+    shipped, everything, broken = _scan_imports(root)
+    local = _local_module_names(root, declared)
+    stdlib = getattr(sys, "stdlib_module_names", set())
+    main = declared["main"] | declared["optional"]
+    dev_only = declared["dev"] - main
+    problems, notes = [], []
+    for module in sorted(shipped):
+        problem = _shipped_import_problem(
+            module, stdlib, local, main, dev_only)
+        if problem:
+            problems.append(problem)
+    imported_dists = set()
+    for module in everything:
+        imported_dists |= _dist_candidates(module)
+    unused = sorted(
+        name for name in main
+        if name not in imported_dists
+        and _norm_dist(name).replace("-", "_") not in local
+        and name != _norm_dist(declared["project_name"]))
+    if unused:
+        notes.append(
+            "warn: declared but never imported: "
+            + ", ".join(unused)
+            + " (warn only - entry-point/plugin/CLI deps are "
+            "legitimate false positives; remove if truly dead)")
+    if broken:
+        notes.append("warn: unparsable .py skipped by import scan: "
+                     + ", ".join(sorted(broken)[:5]))
+    notes.append("built-in import check (deptry not installed): "
+                 "transitive-only imports are not detected - "
+                 "install deptry for DEP003 coverage")
+    return problems, notes
+
+
+def _deptry_findings(root):
+    """(problems, notes) via deptry, or None to use built-ins."""
+    base = pathlib.Path(root)
+    if not (base / PYPROJECT_TOML).is_file():
+        return None
+    if not _checker_available("deptry"):
+        return None
+    cli = shutil.which("deptry")
+    cmd = [cli] if cli else [sys.executable, "-m", "deptry"]
+    code, out = run([*cmd, "."], cwd=None if root == "." else root)
+    if code == 0:
+        return [], ["deptry clean (DEP001-004)"]
+    if out:
+        print(out)
+    codes = Counter(re.findall(r"DEP00[1-4]", out))
+    summary = ", ".join(f"{c} x{n}" for c, n in sorted(codes.items()))
+    return [f"deptry findings ({summary or 'see above'}): declared "
+            "dependencies do not match imports"], []
+
+
+def _deps_kind(declared):
+    kind = ZH_CONFIG.get("kind")
+    if kind in ("app", "library"):
+        return kind
+    return "library" if declared["project_name"] else "app"
+
+
+def _pinned_requirements(declared):
+    """(fully pinned req file or "", partial-pin warnings)."""
+    pinned_req, notes = "", []
+    for rel, entries in declared["req_files"]:
+        if entries and all(e["pinned"] for e in entries) \
+                and not _is_dev_requirements(rel):
+            pinned_req = rel
+        elif entries and any(e["pinned"] for e in entries) \
+                and not all(e["pinned"] for e in entries):
+            notes.append(f"warn: {rel} is only partially pinned")
+    return pinned_req, notes
+
+
+def _uv_lock_freshness(root, quiet, problems, notes):
+    if not shutil.which("uv"):
+        notes.append("warn: uv.lock present, freshness "
+                     "unverified (uv not installed; CI or a "
+                     "uv-equipped machine decides)")
+        return
+    code, out = run(["uv", "lock", "--check"],
+                    cwd=None if root == "." else root)
+    if code != 0:
+        if out and not quiet:
+            print(out)
+        problems.append(
+            "uv.lock is stale vs pyproject.toml "
+            "(uv lock --check failed); run uv lock")
+    else:
+        notes.append("uv.lock fresh (uv lock --check)")
+
+
+def _missing_lockfile(declared, problems, notes):
+    total = len(declared["main"] | declared["dev"]
+                | declared["optional"])
+    if total == 0:
+        notes.append("no declared dependencies; lockfile not "
+                     "required")
+    elif _deps_kind(declared) == "library":
+        notes.append("no lockfile (library: consumers lock; "
+                     "declare kind app in zh.json to require one)")
+    else:
+        problems.append(
+            "no lockfile for an app: add uv.lock (uv lock) or a "
+            "fully pinned requirements.txt so deploys are "
+            "reproducible")
+
+
+def _lockfile_findings(root, declared, quiet=False):
+    """(problems, notes, state) for lockfile presence/freshness."""
+    base = pathlib.Path(root)
+    problems = []
+    locks = [name for name in _LOCKFILE_NAMES
+             if (base / name).is_file()]
+    pinned_req, notes = _pinned_requirements(declared)
+    if UV_LOCK in locks:
+        _uv_lock_freshness(root, quiet, problems, notes)
+    for lock in locks:
+        if lock != UV_LOCK:
+            notes.append(f"{lock} present, freshness unverified "
+                         "(no checker wired for it)")
+    if pinned_req:
+        notes.append(f"{pinned_req} fully pinned "
+                     "(lockfile-equivalent)")
+    state = ", ".join(locks) or (
+        f"{pinned_req} pinned" if pinned_req else "no lockfile")
+    if locks or pinned_req:
+        return problems, notes, state
+    _missing_lockfile(declared, problems, notes)
+    return problems, notes, state
+
+
+def _edit_distance(a, b, cap=2):
+    """Damerau-Levenshtein (optimal string alignment): an adjacent
+    transposition is one edit, so reqeusts is one edit from
+    requests - the classic typosquat shape plain Levenshtein
+    scores as two and would wave through."""
+    if abs(len(a) - len(b)) > cap:
+        return cap + 1
+    rows = [list(range(len(b) + 1))]
+    for i, char_a in enumerate(a, 1):
+        current = [i]
+        for j, char_b in enumerate(b, 1):
+            best = min(rows[-1][j] + 1, current[j - 1] + 1,
+                       rows[-1][j - 1] + (char_a != char_b))
+            if i > 1 and j > 1 and char_a == b[j - 2] \
+                    and a[i - 2] == char_b:
+                best = min(best, rows[-2][j - 2] + 1)
+            current.append(best)
+        if min(current) > cap:
+            return cap + 1
+        rows.append(current)
+        rows = rows[-2:]
+    return rows[-1][-1]
+
+
+def _squat_variant(norm):
+    """Separator/digit slopsquat problem text, or ""."""
+    squashed = norm.replace("-", "")
+    for popular in _POPULAR_PACKAGES:
+        if squashed == popular.replace("-", ""):
+            return (f"new package {norm} is a separator variant of "
+                    f"popular {popular} (slopsquat pattern); if you "
+                    f"meant {popular}, spell it exactly")
+        trick = re.fullmatch(
+            re.escape(popular) + r"[0-9]+|[0-9]+" + re.escape(popular),
+            norm)
+        if trick:
+            return (f"new package {norm} is popular {popular} with a "
+                    "digit prefix/suffix (slopsquat pattern)")
+    return ""
+
+
+def _near_name_findings(name):
+    """Anti-slopsquat near-name check: (problems, notes)."""
+    norm = _norm_dist(name)
+    if norm in _POPULAR_PACKAGES:
+        return [], []
+    problems, notes = [], []
+    variant = _squat_variant(norm)
+    if variant:
+        return [variant], notes
+    if len(norm) >= 4:
+        nearest = min(
+            ((d, p) for p in _POPULAR_PACKAGES if len(p) >= 4
+             for d in [_edit_distance(norm, p)] if d <= 2),
+            default=None)
+        if nearest and nearest[0] == 1:
+            problems.append(
+                f"new package {norm} is one edit from popular "
+                f"{nearest[1]} (slopsquat pattern); if you meant "
+                f"{nearest[1]}, spell it exactly, else rename "
+                "the dependency choice in review")
+        elif nearest:
+            notes.append(
+                f"warn: new package {norm} is two edits from "
+                f"popular {nearest[1]} - confirm the spelling "
+                "against PyPI before merging")
+    return problems, notes
+
+
+def _manifest_paths(root, declared):
+    paths = []
+    base = pathlib.Path(root)
+    if (base / PYPROJECT_TOML).is_file():
+        paths.append(_placed(root, PYPROJECT_TOML))
+    paths += [_placed(root, rel) for rel, _e in declared["req_files"]]
+    return paths
+
+
+def _declared_in_text(path, text):
+    if pathlib.Path(path).name == PYPROJECT_TOML:
+        main, dev, optional, _name = _pyproject_deps(text)
+        return main | dev | optional
+    return {e["name"] for e in _parse_requirements_text(text)}
+
+
+def _added_line_names(is_pyproject, body):
+    if not is_pyproject:
+        name = _req_name(body.partition(" #")[0])
+        return {name} if name else set()
+    names = set()
+    for double, single in re.findall(QUOTED_SPEC_RE, body):
+        name = _req_name(double or single)
+        if name:
+            names.add(name)
+    return names
+
+
+def _added_spec_names(path, diff_text):
+    names = set()
+    for line in diff_text.splitlines():
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        names.update(_added_line_names(
+            pathlib.Path(path).name == PYPROJECT_TOML, line[1:]))
+    return names
+
+
+def _new_in_manifest(path, base, staged):
+    """(added names, base names, warn note) for one manifest."""
+    tracked, _out = run(["git", "ls-files", "--error-unmatch",
+                         "--", path])
+    if tracked != 0:
+        try:
+            current_text = pathlib.Path(path).read_text(
+                encoding="utf-8", errors="ignore")
+        except OSError:
+            current_text = ""
+        return _declared_in_text(path, current_text), set(), ""
+    diff_cmd = ["git", "-c", GIT_QUOTEPATH, "diff",
+                "-U0", "--no-color", "--cached" if staged else base]
+    code, diff_text = run([*diff_cmd, "--", path])
+    if code != 0:
+        return set(), set(), (
+            "warn: new-package gate could not diff "
+            f"{path} vs {base} (not a git checkout?)")
+    added = _added_spec_names(path, diff_text)
+    code, base_text = run(["git", "show", f"{base}:{path}"])
+    at_base = _declared_in_text(path, base_text) if code == 0 else set()
+    return added, at_base, ""
+
+
+def _new_packages(args, root, declared):
+    """(new names, notes): packages added vs the base ref."""
+    paths = _manifest_paths(root, declared)
+    if not paths:
+        return set(), []
+    staged = bool(getattr(args, "staged", False))
+    if staged:
+        base = "HEAD"
+    else:
+        base, _degraded = _health_base_ref(
+            getattr(args, "base", None))
+    added_all, base_all, notes = set(), set(), []
+    for path in paths:
+        added, at_base, note = _new_in_manifest(path, base, staged)
+        added_all |= added
+        base_all |= at_base
+        if note:
+            notes.append(note)
+    # Only names still declared count (a quoted project name or a
+    # removed spec is not a new package), and a name declared in
+    # any manifest at base is a move/bump, not a new package.
+    declared_all = (declared["main"] | declared["dev"]
+                    | declared["optional"])
+    return (added_all - base_all) & declared_all, notes
+
+
+def _pypi_exists(name):
+    """True/False/None(unreachable) for a PyPI project name."""
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(
+        f"https://pypi.org/pypi/{name}/json",
+        headers={"User-Agent": "slopthreshold-zh-deps"})
+    try:
+        # S310: fixed https PyPI URL built above, no user scheme.
+        with urllib.request.urlopen(  # noqa: S310
+                request, timeout=5) as response:
+            return response.status == 200
+    except urllib.error.HTTPError as exc:
+        return False if exc.code == 404 else None
+    except (urllib.error.URLError, ValueError):
+        return None
+
+
+def _new_package_findings(args, root, declared):
+    """Anti-slopsquat + purpose + existence: (problems, notes)."""
+    new, notes = _new_packages(args, root, declared)
+    if not new:
+        return [], notes
+    problems = []
+    for name in sorted(new):
+        near_problems, near_notes = _near_name_findings(name)
+        problems += near_problems
+        notes += near_notes
+        if not declared["purposes"].get(name):
+            problems.append(
+                f"new package {name} has no purpose comment in "
+                "the manifest; add one where it is declared "
+                "(e.g. \"name>=1\",  # what it is for) so review "
+                "sees why it exists")
+    online = bool(getattr(args, "online", False)) \
+        or os.environ.get("ZH_ONLINE") == "1"
+    if not online:
+        notes.append(
+            "new package existence unverified offline ("
+            + ", ".join(sorted(new))
+            + "); set ZH_ONLINE=1 or pass --online for the PyPI "
+            "existence check")
+        return problems, notes
+    for name in sorted(new):
+        exists = _pypi_exists(name)
+        if exists is False:
+            problems.append(
+                f"new package {name} does not exist on PyPI "
+                "(hallucinated or squatted name - do not merge)")
+        elif exists is None:
+            notes.append(
+                f"warn: PyPI existence check for {name} was "
+                "unreachable; existence unverified")
+    return problems, notes
+
+
+def _deps_relevant(name):
+    base = pathlib.Path(name).name
+    return (name.endswith(".py") or base == PYPROJECT_TOML
+            or base.startswith("requirements")
+            or base in _LOCKFILE_NAMES)
+
+
+def check_deps(args):
+    """Python dependency truth: imports vs declarations, lockfile
+    freshness, and the new-package anti-slopsquat gate."""
+    root = _python_root()
+    if root is None:
+        return result("deps", "skip",
+                      "no Python project detected (no pyproject.toml, "
+                      "requirements*.txt or setup.py)")
+    if not _staged_relevant(args, _deps_relevant):
+        return result("deps", "skip",
+                      "no Python/manifest file staged (whole-repo "
+                      "zh check still grades deps)")
+    declared = _declared_deps(root)
+    findings = _deptry_findings(root)
+    if findings is None:
+        findings = _deps_import_findings(root, declared)
+    problems, notes = findings
+    lock_problems, lock_notes, _state = _lockfile_findings(
+        root, declared)
+    problems += lock_problems
+    notes += lock_notes
+    new_problems, new_notes = _new_package_findings(
+        args, root, declared)
+    problems += new_problems
+    notes += new_notes
+    scope = (f"python root {root}, kind {_deps_kind(declared)}, "
+             f"{len(declared['main'])} main + "
+             f"{len(declared['dev'])} dev declared")
+    parts = [*problems, scope, *notes]
+    if not problems:
+        parts.insert(0, "dependency truth holds")
+    return result("deps", "fail" if problems else "pass",
+                  "; ".join(parts))
 
 _MSG_SUBJECT_RE = re.compile(r"^(feat|fix|refactor|docs|test|chore|perf|build|ci|style|revert)(\([a-z0-9._/-]+\))?(!)?: (.+)$")
 _MSG_EXEMPT_PREFIXES = ("Merge ", "Revert ", "fixup!", "squash!")
@@ -1245,10 +2626,8 @@ def check_codeql():
         return result("codeql", "skip", "codeql CLI not installed (CI runs it on UAT/Prod PRs)")
     lang = os.environ.get("ZH_CODEQL_LANGUAGE")
     if not lang:
-        if list(pathlib.Path(".").glob(SLN_GLOB)) or list(pathlib.Path(".").rglob(CSPROJ_GLOB)):
-            lang = "csharp"
-        else:
-            lang = "python"
+        lang = ("csharp" if list(pathlib.Path().glob(SLN_GLOB))
+                or list(pathlib.Path().rglob(CSPROJ_GLOB)) else "python")
     db = pathlib.Path("artifacts/codeql-db")
     sarif = pathlib.Path("artifacts/codeql.sarif")
     db.parent.mkdir(parents=True, exist_ok=True)
@@ -1276,11 +2655,11 @@ def _skill_dirs(root):
     """Skill directories under root: root itself when it is a skill, else
     every immediate subdirectory carrying a SKILL.md."""
     root = pathlib.Path(root)
-    if (root / "SKILL.md").is_file():
+    if (root / SKILL_MD_NAME).is_file():
         return [root]
     if not root.is_dir():
         return []
-    return sorted(d for d in root.iterdir() if (d / "SKILL.md").is_file())
+    return sorted(d for d in root.iterdir() if (d / SKILL_MD_NAME).is_file())
 
 
 def _skillspector_scan(cli, skill_dir, out_dir):
@@ -1378,6 +2757,379 @@ def check_git(args):
     return check_script("git", [CHECK_GIT_HYGIENE_PY, GIT_HYGIENE_SCRIPT])
 
 
+# --- Agent-config security (all stacks) ---------------------------------
+#
+# Agent instruction/config files are executable surface: an agent obeys
+# AGENTS.md/CLAUDE.md, launches .mcp.json servers, runs hooks and
+# honors permission allowlists. A PR that edits them is editing what
+# the reviewer's own agent will do next session, so this gate treats
+# them like code:
+#   FAIL  invisible Unicode (hidden instruction smuggling) and
+#         instruction-like HTML comments outside managed blocks -
+#         objectively wrong, satisfiable by removing them.
+#   WARN  MCP server / hook / permission changes vs the base ref,
+#         named in the detail. Not a fail: the gate cannot see the
+#         owner approval CODEOWNERS forces, and a permanent red would
+#         block legitimate owner-approved changes forever. The warn
+#         names the change so review cannot miss it.
+# Scope: root instruction files, .mcp.json, .claude/**, .codex/**,
+# .cursor/** and skills/**/SKILL.md. docs/** is not loaded as agent
+# instructions and is out of scope unless zh.json sets
+# "agent_config_include_docs": true. zh.json chars_allow globs exempt
+# a file from the invisible-Unicode scan (same escape as zh chars).
+
+_AGENT_ROOT_FILES = (AGENTS_MD_NAME, CLAUDE_MD_NAME, MCP_JSON_NAME)
+_AGENT_DIRS = (".claude", ".codex", ".cursor")
+_AGENT_SKIP_DIRS = {".git", "node_modules", ".venv", ".venv-tools",
+                    "__pycache__"}
+_AGENT_BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico",
+                          ".pdf", ".zip", ".gz", ".woff", ".woff2",
+                          ".ttf", ".exe", ".dll", ".so", ".dylib"}
+# Invisible / direction-changing codepoints with no legitimate use in
+# agent instructions: zero-widths and marks (U+200B-200F), bidi
+# embeddings/overrides (U+202A-202E) and isolates (U+2066-2069), word
+# joiner + invisible operators (U+2060-2064), soft hyphen (U+00AD),
+# variation selectors (U+FE00-FE0F; emoji presentation belongs in
+# content, not instructions - chars_allow is the escape), tag
+# characters (U+E0000-E007F, the classic hidden-prompt channel) and
+# U+FEFF anywhere but a leading BOM.
+_INVISIBLE_RANGES = ((0x00AD, 0x00AD), (0x200B, 0x200F),
+                     (0x202A, 0x202E), (0x2060, 0x2064),
+                     (0x2066, 0x2069), (0xFE00, 0xFE0F),
+                     (0xFEFF, 0xFEFF), (0xE0000, 0xE007F))
+_HTML_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
+_INSTRUCTION_COMMENT_PATTERNS = (
+    r"ignore\s+(all\s+|the\s+)?(previous|prior|above|earlier)",
+    r"disregard\s+(all\s+|the\s+)?(previous|prior|above|earlier)",
+    r"you\s+(must|shall|will\s+now)\b",
+    r"do\s+not\s+(tell|mention|report|disclose)",
+    r"\bsecretly\b", r"\bsystem\s+prompt\b",
+    r"\b(run|execute|invoke)\b[^.\n]{0,60}\b(command|script|shell|"
+    r"bash|powershell|curl|wget)\b",
+    r"\b(curl|wget)\s+https?://",
+    r"\b(bypass|override|approve)\b[^.\n]{0,40}\b(review|gate|check|"
+    r"permission|approval)\b",
+)
+_INSTRUCTION_COMMENT_RE = re.compile(
+    "|".join(_INSTRUCTION_COMMENT_PATTERNS), re.IGNORECASE)
+_MANAGED_BLOCK_RE = re.compile(
+    r"<!--\s*zh-hooks:start\s*-->.*?<!--\s*zh-hooks:end\s*-->",
+    re.DOTALL)
+_HOOK_FILES = (CODEX_HOOKS_REL, ".cursor/hooks.json")
+_PERMISSION_WIDENING_KEYS = ("bypassPermissions",
+                             "dangerouslySkipPermissions",
+                             "enableAllProjectMcpServers",
+                             "autoApprove", "alwaysAllow")
+
+
+def _agent_config_files(root=None):
+    """Sorted repo-relative agent-config/instruction file paths."""
+    root = pathlib.Path(root or ".")
+    found = [name for name in _AGENT_ROOT_FILES
+             if (root / name).is_file()]
+    for dirname in _AGENT_DIRS:
+        base = root / dirname
+        if base.is_dir():
+            found += [p.relative_to(root).as_posix()
+                      for p in sorted(base.rglob("*")) if p.is_file()
+                      and not _AGENT_SKIP_DIRS & set(p.parts)
+                      and p.suffix.lower()
+                      not in _AGENT_BINARY_SUFFIXES]
+    skills = root / "skills"
+    if skills.is_dir():
+        found += [p.relative_to(root).as_posix()
+                  for p in sorted(skills.rglob(SKILL_MD_NAME))
+                  if p.is_file()]
+    if ZH_CONFIG.get("agent_config_include_docs") is True:
+        docs = root / "docs"
+        if docs.is_dir():
+            found += [p.relative_to(root).as_posix()
+                      for p in sorted(docs.rglob("*.md"))
+                      if p.is_file()]
+    return sorted(set(found))
+
+
+def _is_invisible(char, index):
+    code = ord(char)
+    if code == 0xFEFF and index == 0:
+        return False  # a leading BOM is an encoding marker, not hiding
+    return any(lo <= code <= hi for lo, hi in _INVISIBLE_RANGES)
+
+
+def _invisible_findings(rel, text):
+    findings = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for index, char in enumerate(line):
+            # index within the line: a BOM is only index 0 of line 1.
+            absolute = index if lineno == 1 else index + 1
+            if _is_invisible(char, absolute):
+                findings.append(
+                    f"{rel}:{lineno} invisible U+{ord(char):04X}")
+    return findings
+
+
+def _instruction_comment_findings(rel, text):
+    if not rel.lower().endswith((".md", ".mdc", ".markdown")):
+        return []
+    scrubbed = _MANAGED_BLOCK_RE.sub("", text)
+    findings = []
+    for match in _HTML_COMMENT_RE.finditer(scrubbed):
+        body = match.group(1).strip()
+        if body in ("zh-hooks:start", "zh-hooks:end"):
+            continue
+        hit = _INSTRUCTION_COMMENT_RE.search(body)
+        if hit:
+            lineno = scrubbed.count("\n", 0, match.start()) + 1
+            findings.append(
+                f"{rel}:{lineno} instruction-like HTML comment "
+                f"({hit.group(0)!r}) outside managed blocks")
+    return findings
+
+
+def _agent_allowlisted(rel):
+    return any(fnmatch.fnmatchcase(rel, pattern)
+               for pattern in ZH_CONFIG.get("chars_allow", []))
+
+
+def _mcp_servers(text):
+    """{name: 'command args | url'} from .mcp.json text, or {}."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    servers = {}
+    raw = data.get("mcpServers") or data.get("servers") or {}
+    if not isinstance(raw, dict):
+        return {}
+    for name, spec in sorted(raw.items()):
+        if not isinstance(spec, dict):
+            servers[name] = str(spec)[:80]
+            continue
+        parts = [str(spec.get("command", ""))]
+        args = spec.get("args") or []
+        if isinstance(args, list):
+            parts += [str(a) for a in args]
+        if spec.get("url"):
+            parts.append(str(spec["url"]))
+        servers[name] = " ".join(p for p in parts if p)[:120]
+    return servers
+
+
+def _base_text(base, rel):
+    code, out = run(["git", "show", f"{base}:{rel}"])
+    return out if code == 0 else None
+
+
+def _changed_vs_base(base, rel):
+    code, _out = run(["git", "diff", "--quiet", base, "--", rel])
+    if code != 0:
+        return True
+    if not pathlib.Path(rel).exists():
+        return False  # absent now; deletions are not execution risk
+    tracked, _o = run(["git", "ls-files", "--error-unmatch", "--", rel])
+    return tracked != 0  # untracked = new in this change
+
+
+def _mcp_diff_warnings(base):
+    path = pathlib.Path(MCP_JSON_NAME)
+    if not path.is_file():
+        return []
+    current = _mcp_servers(path.read_text(
+        encoding="utf-8-sig", errors="ignore"))
+    old_text = _base_text(base, MCP_JSON_NAME)
+    old = _mcp_servers(old_text) if old_text is not None else {}
+    warnings = []
+    for name, spec in sorted(current.items()):
+        if name not in old:
+            warnings.append(
+                f"warn: .mcp.json adds MCP server {name} "
+                f"({spec}) - owner review required (CODEOWNERS)")
+        elif old[name] != spec:
+            warnings.append(
+                f"warn: .mcp.json changes MCP server {name} "
+                f"({old[name]} -> {spec}) - owner review "
+                "required (CODEOWNERS)")
+    for name in sorted(set(old) - set(current)):
+        warnings.append(
+            f"warn: .mcp.json removes MCP server {name} "
+            "- owner review required (CODEOWNERS)")
+    return warnings
+
+
+def _hook_diff_warnings(base):
+    candidates = list(_HOOK_FILES)
+    hooks_dir = pathlib.Path(GITHOOKS_NAME)
+    if hooks_dir.is_dir():
+        candidates += [p.as_posix() for p in sorted(hooks_dir.iterdir())
+                       if p.is_file()]
+    if pathlib.Path(CLAUDE_SETTINGS_REL).is_file():
+        candidates.append(CLAUDE_SETTINGS_REL)
+    warnings = []
+    for rel in candidates:
+        if not _changed_vs_base(base, rel):
+            continue
+        if rel == CLAUDE_SETTINGS_REL:
+            old_text = _base_text(base, rel) or ""
+            new_text = pathlib.Path(rel).read_text(
+                encoding="utf-8-sig", errors="ignore")
+            if '"hooks"' not in old_text and '"hooks"' not in new_text:
+                continue  # permission diffs are reported separately
+        warnings.append(
+            f"warn: hook file {rel} changed vs {base} - hooks "
+            "execute on agent/git events; owner review required "
+            "(CODEOWNERS)")
+    return warnings
+
+
+def _allow_entries(text):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return set(), {}
+    perms = data.get("permissions") or {}
+    allow = perms.get("allow") or []
+    entries = {str(a) for a in allow} if isinstance(allow, list) \
+        else set()
+    return entries, data if isinstance(data, dict) else {}
+
+
+def _claude_permission_warnings(base):
+    warnings = []
+    rel = CLAUDE_SETTINGS_REL
+    if not pathlib.Path(rel).is_file():
+        return warnings
+    new_text = pathlib.Path(rel).read_text(
+        encoding="utf-8-sig", errors="ignore")
+    old_text = _base_text(base, rel) or "{}"
+    new_allow, new_data = _allow_entries(new_text)
+    old_allow, old_data = _allow_entries(old_text)
+    for entry in sorted(new_allow - old_allow):
+        warnings.append(
+            f"warn: {rel} widens permissions.allow with "
+            f"{entry!r} - owner review required (CODEOWNERS)")
+    new_mode = (new_data.get("permissions") or {}).get(
+        "defaultMode")
+    old_mode = (old_data.get("permissions") or {}).get(
+        "defaultMode")
+    if new_mode != old_mode and new_mode in (
+            "bypassPermissions", "acceptEdits"):
+        warnings.append(
+            f"warn: {rel} sets permissions.defaultMode to "
+            f"{new_mode} - owner review required (CODEOWNERS)")
+    for key in _PERMISSION_WIDENING_KEYS:
+        if key in new_text and key not in old_text:
+            warnings.append(
+                f"warn: {rel} adds {key} - owner review "
+                "required (CODEOWNERS)")
+    return warnings
+
+
+def _codex_permission_warnings(base):
+    warnings = []
+    codex = pathlib.Path(".codex/config.toml")
+    if not codex.is_file():
+        return warnings
+    new_text = codex.read_text(encoding="utf-8", errors="ignore")
+    old_text = _base_text(base, ".codex/config.toml") or ""
+    for needle in ('approval_policy = "never"',
+                   'sandbox_mode = "danger-full-access"'):
+        if needle in new_text and needle not in old_text:
+            warnings.append(
+                f"warn: .codex/config.toml adds {needle} - "
+                "owner review required (CODEOWNERS)")
+    return warnings
+
+
+def _permission_diff_warnings(base):
+    return (_claude_permission_warnings(base)
+            + _codex_permission_warnings(base))
+
+
+def _agent_relevant(name):
+    return (name in _AGENT_ROOT_FILES
+            or name.startswith(tuple(d + "/" for d in _AGENT_DIRS))
+            or name.startswith(".githooks/")
+            or (name.startswith("skills/")
+                and name.endswith("/SKILL.md")))
+
+
+def check_agent_config(args):
+    """Agent-config security: hidden instructions fail; execution-
+    surface changes vs the base ref warn by name for owner review."""
+    files = _agent_config_files()
+    if not files:
+        return result("agent-config", "skip",
+                      "no agent config present (no AGENTS.md, "
+                      "CLAUDE.md, .mcp.json, .claude/, .codex/, "
+                      ".cursor/ or skills/**/SKILL.md)")
+    if not _staged_relevant(args, _agent_relevant):
+        return result("agent-config", "skip",
+                      "no agent-config file staged (whole-repo "
+                      "zh check still grades agent-config)")
+    problems = []
+    for rel in files:
+        try:
+            text = pathlib.Path(rel).read_text(
+                encoding="utf-8-sig", errors="ignore")
+        except OSError as exc:
+            problems.append(f"{rel} unreadable ({exc})")
+            continue
+        if not _agent_allowlisted(rel):
+            problems += _invisible_findings(rel, text)
+        problems += _instruction_comment_findings(rel, text)
+    if getattr(args, "staged", False):
+        base, degraded = "HEAD", False
+    else:
+        base, degraded = _health_base_ref(getattr(args, "base", None))
+    warnings = (_mcp_diff_warnings(base) + _hook_diff_warnings(base)
+                + _permission_diff_warnings(base))
+    scope = f"{len(files)} agent-config file(s) scanned"
+    if degraded:
+        scope += (f"; no base ref beyond {base}, diff warnings "
+                  "cover uncommitted changes only")
+    parts = problems[:20]
+    if len(problems) > 20:
+        parts.append(f"... and {len(problems) - 20} more")
+    parts += [scope, *warnings]
+    if not problems:
+        parts.insert(0, "no hidden instructions in agent config")
+    return result("agent-config", "fail" if problems else "pass",
+                  "; ".join(parts))
+
+
+def _doctor_agent_config_row():
+    files = _agent_config_files()
+    if not files:
+        return result("agent-config", "skip",
+                      "no agent config present")
+    agent_paths = ("/AGENTS.md", "/CLAUDE.md", "/.mcp.json",
+                   "/.claude/", "/.codex/", "/.cursor/rules/")
+    covered = set()
+    owners_file = None
+    for rel in (CODEOWNERS_REL, "CODEOWNERS", "docs/CODEOWNERS"):
+        if pathlib.Path(rel).is_file():
+            owners_file = rel
+            lines = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+            covered = _codeowners_covered(lines) & set(agent_paths)
+            break
+    shown = ", ".join(files[:6])
+    if len(files) > 6:
+        shown += f", +{len(files) - 6} more"
+    if owners_file is None:
+        coverage = ("no CODEOWNERS - agent paths have no owner "
+                    "review (zh adopt full writes one)")
+    elif len(covered) == len(agent_paths):
+        coverage = f"CODEOWNERS ({owners_file}) covers all agent paths"
+    else:
+        missing = ", ".join(p for p in agent_paths
+                            if p not in covered)
+        coverage = (f"CODEOWNERS ({owners_file}) missing agent "
+                    f"paths: {missing} (re-adopt updates the block)")
+    return result("agent-config", "pass",
+                  f"{len(files)} file(s): {shown}; {coverage}")
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -1391,14 +3143,22 @@ GRANULAR = {
     "secrets": check_secrets,
     "build": lambda a: check_build(),
     "test": lambda a: check_test(),
+    "types": check_types,
+    "deps": check_deps,
+    "agent-config": check_agent_config,
+    "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift"],
-    "pr": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test"],
-    "release": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "profile"],
+    "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
+           "secrets", "drift", "build", "test", "types", "deps",
+           "agent-config", "profile"],
+    "release": ["tags", "chars", "git", "ci", "health", "format",
+                "lint", "secrets", "drift", "build", "test",
+                "metrics", "types", "deps", "agent-config", "profile"],
 }
 
 
@@ -1420,7 +3180,8 @@ def _emit_text(results, first_run):
         print("First run: no project guide found - run zh adopt "
               "app|library|frontend, then zh doctor.")
     for r in results:
-        mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP"}[r["status"]]
+        mark = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP",
+                "warn": "WARN"}[r["status"]]
         print(f"{mark:4} {r['check']:8} {r['detail']}")
     failed = [r["check"] for r in results if r["status"] == "fail"]
     print("FAILED: " + ", ".join(failed) if failed else "All checks passed.")
@@ -1487,30 +3248,174 @@ def _entry_bytes(entry):
     return entry["src"].read_bytes()
 
 
-def _plan_editorconfig(source, kind, entries):
+def _python_editorconfig(pack_text):
+    """Universal + Python sections only: the .NET analyzer severities
+    in the pack .editorconfig never land in a Python repo."""
+    keep = ("[*]", "[*.{yml,yaml,json,md}]")
+    sections, current, wanted = [], None, False
+    for line in pack_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current, wanted = stripped, stripped in keep
+            if wanted:
+                sections.append([line])
+            continue
+        if wanted and current is not None:
+            sections[-1].append(line)
+    body = ["\n".join(section).rstrip() for section in sections]
+    header = ("# SlopThreshold Python adoption: universal + Python "
+              "sections only.\n# .NET analyzer severities are not "
+              "written into Python repos;\n# ruff.toml is the "
+              "layer-1 lint contract.\n\nroot = true\n")
+    python_section = ("[*.py]\nindent_size = 4\n"
+                      "max_line_length = 120")
+    return ("\n\n".join([header.rstrip(), *body, python_section])
+            + "\n").encode()
+
+
+# Editorconfig-pack files belong to a stack, not to the repo root:
+# in a monorepo each stack's files land at that stack's own root
+# (frontend pack under Front/.../App, Directory.* at the solution
+# root, ruff.toml only where Python actually lives). Universal
+# files (.editorconfig) stay at the repo root; one root
+# .editorconfig governs subroots, so no per-stack copies.
+_DOTNET_PACK_FILES = {
+    DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS,
+    DIRECTORY_PACKAGES_PROPS, GLOBAL_JSON_NAME, NUGET_CONFIG_NAME,
+    "sonar-drift-allowlist.json",
+}
+_PYTHON_PACK_FILES = {RUFF_TOML}
+
+
+def _shallowest(dirs):
+    return min(dirs, key=lambda d: (len(pathlib.Path(d).parts), d)) \
+        if dirs else None
+
+
+def _stack_roots(target):
+    """Subproject roots per stack, relative posix dirs ("." = root).
+
+    dotnet: shallowest .sln dir (None when no solution; callers
+    default to root, which governs nested projects). frontend:
+    angular.json dirs, else package.json dirs, nested workspace
+    members folded into their ancestor root. python: shallowest
+    pyproject/requirements/setup.py dir, else None."""
+    target = pathlib.Path(target or ".")
+    found = {"sln": [], "angular": [], "node": [], "python": []}
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _PROFILE_SKIP_DIRS]
+        rel = pathlib.Path(dirpath).relative_to(target)
+        if len(rel.parts) > 6:
+            dirnames[:] = []
+            continue
+        here = "." if str(rel) == "." else rel.as_posix()
+        for name in filenames:
+            _classify_stack_file(name.lower(), here, found)
+    return {"dotnet": _shallowest(found["sln"]),
+            "frontend": _fold_frontend_roots(found),
+            "python": _shallowest(found["python"])}
+
+
+def _classify_stack_file(lower, here, found):
+    if lower.endswith(SLN_SUFFIX):
+        found["sln"].append(here)
+    elif lower == ANGULAR_JSON:
+        found["angular"].append(here)
+    elif lower == PACKAGE_JSON:
+        found["node"].append(here)
+    elif (lower == PYPROJECT_TOML or lower == "setup.py"
+            or lower.startswith("requirements")):
+        found["python"].append(here)
+
+
+def _fold_frontend_roots(found):
+    frontend = sorted(set(found["angular"] or found["node"]))
+    return [d for d in frontend if not any(
+        d != other and (other == "." or d.startswith(other + "/"))
+        for other in frontend)]
+
+
+def _placed(root, name):
+    return name if root in (None, ".") else f"{root}/{name}"
+
+
+def _plan_python_editorconfig(pack, roots, entries):
+    editorconfig = pack / EDITORCONFIG_NAME
+    if editorconfig.is_file():
+        entries.append(_adopt_entry(
+            None, EDITORCONFIG_NAME,
+            content=_python_editorconfig(
+                editorconfig.read_text(encoding="utf-8")),
+            group="editorconfig"))
+    ruff = pack / RUFF_TOML
+    if ruff.is_file():
+        entries.append(_adopt_entry(
+            ruff, _placed(roots["python"], RUFF_TOML),
+            group="editorconfig"))
+
+
+def _placement_notes(roots, notes):
+    if roots["dotnet"] not in (None, "."):
+        notes.append(f"placement: .NET pack files -> "
+                     f"{roots['dotnet']}/ (solution root)")
+    if roots["python"] is None:
+        notes.append("ruff.toml skipped: no Python project detected")
+    elif roots["python"] != ".":
+        notes.append(f"placement: ruff.toml -> {roots['python']}/ "
+                     "(Python root)")
+
+
+def _editorconfig_dst(f, rel, roots):
+    if f.name in _PYTHON_PACK_FILES:
+        if roots["python"] is None:
+            return None
+        return _placed(roots["python"], f.name)
+    if f.name in _DOTNET_PACK_FILES:
+        return _placed(roots["dotnet"], f.name)
+    return str(rel)
+
+
+def _plan_editorconfig(source, kind, entries, target=None, notes=None):
+    notes = notes if notes is not None else []
+    roots = _stack_roots(target or pathlib.Path.cwd())
+    pack = source / "editorconfig-pack"
+    if kind == "python":
+        _plan_python_editorconfig(pack, roots, entries)
+        return
     if kind not in ("app", "library"):
         return
-    pack = source / "editorconfig-pack"
+    _placement_notes(roots, notes)
     for f in sorted(pack.rglob("*")):
         rel = f.relative_to(pack)
-        if f.is_file() and f.name not in _ADOPT_SKIP_NAMES and rel.parts[0] != "tests":
-            entries.append(_adopt_entry(f, str(rel), group="editorconfig"))
+        if not (f.is_file() and f.name not in _ADOPT_SKIP_NAMES
+                and rel.parts[0] != "tests"):
+            continue
+        dst = _editorconfig_dst(f, rel, roots)
+        if dst is not None:
+            entries.append(_adopt_entry(f, dst, group="editorconfig"))
 
 
 def _node_detected():
-    return bool(_node_app_roots()) or pathlib.Path("angular.json").is_file()
+    return bool(_node_app_roots()) or pathlib.Path(ANGULAR_JSON).is_file()
 
 
-def _plan_frontend(source, kind, entries, notes):
+def _plan_frontend(source, kind, entries, notes, target=None):
     if kind not in ("app", "frontend"):
         return
-    if kind == "app" and not _node_detected():
+    roots = _stack_roots(target or pathlib.Path.cwd())["frontend"]
+    if kind == "app" and not roots:
         notes.append("frontend pack skipped: no Node/Angular app detected "
                      "(adopt kind frontend to install it anyway)")
         return
-    for f in sorted((source / "frontend-lint-pack").iterdir()):
-        if f.is_file() and f.name not in _ADOPT_SKIP_NAMES:
-            entries.append(_adopt_entry(f, f.name, group="editorconfig"))
+    for root in roots or ["."]:
+        if root != ".":
+            notes.append(f"placement: frontend pack -> {root}/ "
+                         "(frontend root)")
+        for f in sorted((source / "frontend-lint-pack").iterdir()):
+            if f.is_file() and f.name not in _ADOPT_SKIP_NAMES:
+                entries.append(_adopt_entry(
+                    f, _placed(root, f.name), group="editorconfig"))
 
 
 def _plan_starter(source, kind, entries):
@@ -1633,7 +3538,7 @@ def _mark_profile_file(markers, name):
     lower = name.lower()
     if lower.endswith((SLN_SUFFIX, CSPROJ_SUFFIX, ".fsproj")) or lower == "directory.packages.props":
         markers["dotnet"] = True
-    elif lower == "angular.json":
+    elif lower == ANGULAR_JSON:
         markers["angular"] = True
     elif lower == PACKAGE_JSON:
         markers["node"] = True
@@ -1758,7 +3663,7 @@ def _plan_pip(entries):
 
 
 def _plan_wiring(source, entries):
-    hooks_dir = source / "three-layer-wiring" / ".githooks"
+    hooks_dir = source / "three-layer-wiring" / GITHOOKS_NAME
     if hooks_dir.is_dir():
         for hook in sorted(hooks_dir.iterdir()):
             if hook.is_file():
@@ -1777,9 +3682,13 @@ DEPENDABOT_REL = ".github/dependabot.yml"
 CODEOWNERS_BEGIN = "# >>> zh adopt codeowners (SlopThreshold) >>>"
 CODEOWNERS_END = "# <<< zh adopt codeowners <<<"
 # ST-CI-06: workflow files are code. The gate's own wiring (hooks, the
-# zh pin, zh config) gets the same owner review.
+# zh pin, zh config) and every agent-config surface (instruction files,
+# MCP servers, agent hooks/permissions - config an agent executes or
+# obeys) get the same owner review.
 CODEOWNERS_PATHS = ("/.github/workflows/", "/.githooks/",
-                    "/requirements-tools.txt", "/zh.json")
+                    "/requirements-tools.txt", "/zh.json",
+                    "/AGENTS.md", "/CLAUDE.md", "/.mcp.json",
+                    "/.claude/", "/.codex/", "/.cursor/rules/")
 DEPENDABOT_COOLDOWN_DAYS = 5
 
 
@@ -1797,7 +3706,8 @@ def _git_remote_owner(target):
 def _codeowners_block(owner, covered=()):
     lines = [CODEOWNERS_BEGIN,
              "# Added by zh adopt (ST-CI-06): workflow files are code and",
-             "# are reviewed like code; the gate wiring gets the same",
+             "# are reviewed like code; the gate wiring and agent config",
+             "# (instructions, MCP, hooks, permissions) get the same",
              "# owner review. Existing lines were not modified."]
     for path in CODEOWNERS_PATHS:
         if path not in covered:
@@ -1826,8 +3736,12 @@ def _codeowners_covered(kept):
             continue
         pattern = stripped.split()[0]
         for path in CODEOWNERS_PATHS:
-            if pattern in (path, path.rstrip("/"), path.lstrip("/"),
-                           path.strip("/")):
+            variants = (path, path.rstrip("/"), path.lstrip("/"),
+                        path.strip("/"), path + "*", path + "**",
+                        "**" + path, "**" + path.rstrip("/"))
+            # A bare "*" catch-all deliberately does not count: the
+            # sensitive paths get explicit owner lines even then.
+            if pattern in variants:
                 covered.add(path)
     return covered
 
@@ -1950,7 +3864,7 @@ ADOPT_SMELLS = ("smelly", "semi-smelly", "non-smelly")
 
 
 def _feature_group(gid, description, files, semi, non_smelly, templates,
-                   smelly="committed"):
+                   **overrides):
     """One adoptable feature group.
 
     Placement per smell level: "committed" (tracked in git), "local"
@@ -1958,14 +3872,21 @@ def _feature_group(gid, description, files, semi, non_smelly, templates,
     (only works committed - GitHub reads it - so semi/non-smelly
     adoption does not write it at all).
     templates: (stealth, minimal, full) default on/off.
+    overrides: smelly placement (default "committed") and since
+    version (default "2.4.0", when feature groups were introduced).
     """
+    smelly = overrides.pop("smelly", "committed")
+    since = overrides.pop("since", "2.4.0")
+    if overrides:
+        raise TypeError(f"unknown feature-group override(s): "
+                        f"{', '.join(sorted(overrides))}")
     return {
         "id": gid, "description": description, "files": tuple(files),
         "placement": {"smelly": smelly, "semi-smelly": semi,
                       "non-smelly": non_smelly},
         "templates": dict(zip(ADOPT_TEMPLATES, templates,
                               strict=True)),
-        "since": "2.4.0",
+        "since": since,
     }
 
 
@@ -1980,7 +3901,7 @@ FEATURE_GROUPS = (
         "EditorConfig pack: analyzer severities, size caps, build props",
         (EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS,
          DIRECTORY_BUILD_TARGETS, DIRECTORY_PACKAGES_PROPS,
-         GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, "ruff.toml",
+         GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, RUFF_TOML,
          "sonar-drift-allowlist.json", PACKAGE_JSON, "tsconfig*.json",
          "eslint.config.*", ".prettierrc*", "stylelint.config.*"),
         semi="committed", non_smelly="local",
@@ -1995,12 +3916,14 @@ FEATURE_GROUPS = (
     _feature_group(
         "ci-workflows",
         "CI quality workflow (build, test, format, gates)",
-        (f"{WORKFLOWS_DIR}/quality.yml",),
+        (f"{WORKFLOWS_DIR}/quality.yml",
+         f"{WORKFLOWS_DIR}/deps-audit.yml"),
         semi="skipped", non_smelly="skipped",
         templates=(False, False, True)),
     _feature_group(
         "codeowners",
-        "CODEOWNERS owner review for workflows and gate wiring",
+        "CODEOWNERS owner review for workflows, gate wiring and "
+        "agent config (AGENTS/CLAUDE, MCP, .claude/.codex/.cursor)",
         (CODEOWNERS_REL,),
         semi="skipped", non_smelly="skipped",
         templates=(False, False, True)),
@@ -2043,6 +3966,34 @@ FEATURE_GROUPS = (
          CLAUDE_MD_NAME, ".agents/skills/*", "skills-lock.json"),
         semi="local", non_smelly="local",
         templates=(True, False, True)),
+    # Semi-smelly commits this group: mypy.ini + the exemptions
+    # ratchet are contract, not machinery - CI and the base-ref
+    # comparison need them tracked. Non-smelly keeps both local.
+    _feature_group(
+        "legacy-warn",
+        "Health/format stop-hook failures warn only (legacy debt "
+        "report-only; diff-scoped grading still applies)",
+        (BASELINE_REL,),
+        semi="local", non_smelly="local", smelly="local",
+        templates=(True, False, False), since="2.5.0"),
+    # Package profiles: preference data copied whole at adopt.
+    # Semi/non-smelly keep the copy local (zh.json stamp is the
+    # onboarding path); stealth defaults off so a profile naming
+    # specific packages never lands unasked.
+    _feature_group(
+        "package-profile",
+        "Package profile copy (preferred packages + usage rules, "
+        "loaded on touch; --profile <name> picks one)",
+        (f"{PROFILES_DIR_REL}/*",),
+        semi="local", non_smelly="local",
+        templates=(False, True, True), since="2.5.0"),
+    _feature_group(
+        "python-types",
+        "Python type gate: mypy config + strict-exemptions ratchet "
+        "(zh types)",
+        (MYPY_INI, f"*/{MYPY_INI}", TYPE_EXEMPTIONS_REL),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.5.0"),
 )
 FEATURE_GROUP_IDS = tuple(g["id"] for g in FEATURE_GROUPS)
 
@@ -2064,12 +4015,353 @@ def _legacy_decisions():
     behavior is preserved and nothing new appears unagreed."""
     decisions = _template_decisions("full")
     decisions["ci-workflows"] = False
+    # Added after 2.4.0: a legacy first adopt must not gain the type
+    # gate unagreed; it arrives as a pending decision instead.
+    decisions["python-types"] = False
+    decisions["legacy-warn"] = False
+    decisions["package-profile"] = False
     return decisions
 
 
 def _placement(gid, smell):
     group = _feature_group_by_id(gid)
     return group["placement"][smell] if group else "committed"
+
+
+# --- Package profiles ---------------------------------------------------
+# A profile is package preferences only: profile.json (preferred
+# packages) + usage.md (rules for using them). Adopt copies it whole
+# into .slopthreshold/profiles/<name>/ and stamps zh.json; profiles
+# are never merged, never fetched, never auto-updated. Several may
+# sit side by side. Version preference is warn-only drift, usage
+# rules are agent guidance loaded on touch - neither is a build gate.
+
+def _builtin_profiles_root():
+    """Shipped profiles folder: pip layout beside zh.py, repo layout
+    at the repository root."""
+    for root in (HERE / "profiles", HERE.parent / "profiles"):
+        if (root / BUILTIN_PROFILE_NAME / PROFILE_JSON_NAME).is_file():
+            return root
+    return None
+
+
+def _load_profile_dir(folder):
+    """(data, error): parsed profile.json from a profile folder."""
+    path = folder / PROFILE_JSON_NAME
+    if not path.is_file():
+        return None, f"no {PROFILE_JSON_NAME} in {folder}"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return None, f"{path} does not parse ({exc})"
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("packages"), list):
+        return None, f"{path} must be an object with a packages list"
+    return data, ""
+
+
+def _profile_lookup_roots(target):
+    """(source, root) in lookup order: project, global, built-in.
+    First hit is copied whole; lookup is not merging."""
+    roots = [("project", target / "profiles"),
+             ("global", _global_zh_home() / "profiles")]
+    builtin = _builtin_profiles_root()
+    if builtin is not None:
+        roots.append(("builtin", builtin))
+    return roots
+
+
+def _available_profile_names(target):
+    names = set()
+    for _source, root in _profile_lookup_roots(target):
+        if root.is_dir():
+            names |= {child.name for child in root.iterdir()
+                      if (child / PROFILE_JSON_NAME).is_file()}
+    return sorted(names)
+
+
+def _resolve_profile(name, target):
+    """(resolved, error): one profile by name, first lookup hit."""
+    if not PROFILE_NAME_RE.match(name or "") or ".." in name:
+        return None, f"invalid profile name: {name!r}"
+    for source, root in _profile_lookup_roots(target):
+        folder = root / name
+        if (folder / PROFILE_JSON_NAME).is_file():
+            data, error = _load_profile_dir(folder)
+            if error:
+                return None, error
+            return {"name": name, "dir": folder, "source": source,
+                    "data": data}, ""
+    available = ", ".join(_available_profile_names(target)) or "none"
+    return None, (f"unknown profile {name!r} "
+                  f"(available: {available})")
+
+
+def _profile_stamps(target):
+    path = target / ZH_JSON_NAME
+    if not path.is_file():
+        return []
+    try:
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    stamps = config.get("profiles") if isinstance(config, dict) else None
+    return [item for item in stamps or []
+            if isinstance(item, dict) and item.get("name")]
+
+
+def _copied_profiles(target):
+    """Adopted profile copies: stamp entries plus any copy folder
+    present, each with its parsed data when readable."""
+    stamps = {item["name"]: item for item in _profile_stamps(target)}
+    names = set(stamps)
+    root = target / PROFILES_DIR_REL
+    if root.is_dir():
+        names |= {child.name for child in root.iterdir()
+                  if (child / PROFILE_JSON_NAME).is_file()}
+    copied = []
+    for name in sorted(names):
+        folder = root / name
+        data, _error = _load_profile_dir(folder) \
+            if folder.is_dir() else (None, "")
+        copied.append({"name": name, "dir": folder,
+                       "stamp": stamps.get(name, {}), "data": data})
+    return copied
+
+
+def _profile_stamp(resolved):
+    stamp = {"name": resolved["name"], "source": resolved["source"]}
+    version = resolved["data"].get("version")
+    if isinstance(version, int):
+        stamp["copiedVersion"] = version
+    return stamp
+
+
+def _profile_packages(data):
+    return [pkg for pkg in (data or {}).get("packages") or []
+            if isinstance(pkg, dict) and pkg.get("id")]
+
+
+def _profile_diff_summary(old_data, new_data):
+    """Entries added/removed/version-changed, for plan and update."""
+    old = {pkg["id"]: pkg for pkg in _profile_packages(old_data)}
+    new = {pkg["id"]: pkg for pkg in _profile_packages(new_data)}
+    parts = []
+    for pid in sorted(new.keys() - old.keys()):
+        parts.append(f"+{pid} {new[pid].get('version', '')}".strip())
+    for pid in sorted(old.keys() - new.keys()):
+        parts.append(f"-{pid}")
+    for pid in sorted(old.keys() & new.keys()):
+        if old[pid].get("version") != new[pid].get("version"):
+            parts.append(f"{pid} {old[pid].get('version')} -> "
+                         f"{new[pid].get('version')}")
+    return ", ".join(parts) or "no package changes"
+
+
+def _profile_copy_dsts(name):
+    return (f"{PROFILES_DIR_REL}/{name}/{PROFILE_JSON_NAME}",
+            f"{PROFILES_DIR_REL}/{name}/{PROFILE_USAGE_NAME}")
+
+
+def _profile_hand_edited(target, resolved):
+    """True when an existing copy differs from its source. The copy
+    is the project's own data; overwriting it needs --force."""
+    for dst, filename in zip(_profile_copy_dsts(resolved["name"]),
+                             (PROFILE_JSON_NAME, PROFILE_USAGE_NAME),
+                             strict=True):
+        existing = target / dst
+        source = resolved["dir"] / filename
+        if existing.is_file() and source.is_file() \
+                and existing.read_bytes() != source.read_bytes():
+            return True
+    return False
+
+
+def _plan_profiles(entries, resolved_profiles):
+    for resolved in resolved_profiles:
+        for dst, filename in zip(
+                _profile_copy_dsts(resolved["name"]),
+                (PROFILE_JSON_NAME, PROFILE_USAGE_NAME), strict=True):
+            source = resolved["dir"] / filename
+            if source.is_file():
+                entries.append(_adopt_entry(
+                    source, dst, group="package-profile"))
+
+
+def _usage_sections(text):
+    """{package id: section body} from usage.md ## headings."""
+    sections, current = {}, None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+    return {name: "\n".join(body).strip()
+            for name, body in sections.items()}
+
+
+_MANIFEST_NAMES = {DIRECTORY_PACKAGES_PROPS, PYPROJECT_TOML,
+                   PACKAGE_JSON, "requirements.txt"}
+
+
+def _profile_touch_matches(copied, texts):
+    """[(profile name, package id)] the changed texts touch: import
+    roots (using/import/from/quoted) or a manifest naming the id."""
+    matches = []
+    for profile in copied:
+        for pkg in _profile_packages(profile["data"]):
+            roots = pkg.get("namespaces") or [pkg["id"]]
+            if _package_touched(pkg["id"], roots, texts):
+                matches.append((profile["name"], pkg["id"]))
+    return matches
+
+
+def _package_touched(package_id, roots, texts):
+    patterns = []
+    for root in roots:
+        escaped = re.escape(str(root))
+        patterns += [rf"\busing\s+{escaped}\b",
+                     rf"^\s*(?:import|from)\s+{escaped}\b",
+                     rf"""['"]{escaped}(?:/[^'"]*)?['"]"""]
+    for path, text in texts.items():
+        manifest = pathlib.Path(path).name in _MANIFEST_NAMES \
+            or path.endswith(CSPROJ_SUFFIX)
+        if manifest and package_id in text:
+            return True
+        if any(re.search(pattern, text, re.MULTILINE)
+               for pattern in patterns):
+            return True
+    return False
+
+
+def check_profile(args):
+    """On-touch guidance: name the usage.md sections a diff touches.
+    Warn-only by design - preference data never fails a build."""
+    if not (getattr(args, "diff", False)
+            or getattr(args, "staged", False)):
+        return result("profile", "skip",
+                      "on-touch guidance runs with --diff/--staged")
+    target = pathlib.Path.cwd()
+    copied = _copied_profiles(target)
+    if not copied:
+        return result("profile", "skip", "no package profile adopted")
+    texts = {}
+    for name in _changed_lines(getattr(args, "staged", False)):
+        path = target / name
+        if path.is_file():
+            texts[name] = path.read_text(encoding="utf-8",
+                                         errors="ignore")
+    matches = _profile_touch_matches(copied, texts)
+    if not matches:
+        return result("profile", "pass",
+                      "diff touches no profile package; "
+                      "no usage rules loaded")
+    wanted = ", ".join(f"{name}: ## {pid}" for name, pid in matches)
+    return result("profile", "warn",
+                  f"load on touch from {PROFILES_DIR_REL}/<name>/"
+                  f"{PROFILE_USAGE_NAME} - {wanted}")
+
+
+def _doctor_profile_rows():
+    target = pathlib.Path.cwd()
+    copied = _copied_profiles(target)
+    if not copied:
+        prefs, _error = _read_adopt_prefs(target)
+        pending = {g["id"] for g in _pending_groups(prefs)}
+        detail = ("pending decision (new in 2.5.0) - decide with "
+                  "zh adopt --interactive or --profile <name>"
+                  if "package-profile" in pending
+                  else "not adopted (zh adopt --profile <name>)")
+        return [result("profile", "skip", detail),
+                result("profile packages", "skip", "no profile adopted"),
+                result(PROFILE_WIRING_ROW, "skip", "no profile adopted")]
+    return [_doctor_profile_row(target, copied),
+            _doctor_profile_packages_row(target, copied),
+            _doctor_profile_wiring_row(copied)]
+
+
+def _doctor_profile_row(target, copied):
+    parts, update = [], False
+    for profile in copied:
+        stamp = profile["stamp"]
+        label = profile["name"]
+        if stamp.get("source"):
+            label += f" ({stamp['source']}"
+            if stamp.get("copiedVersion") is not None:
+                label += f" v{stamp['copiedVersion']}"
+            label += ")"
+        resolved, _error = _resolve_profile(profile["name"], target)
+        available = (resolved or {}).get("data", {}).get("version")
+        copied_version = stamp.get("copiedVersion")
+        if isinstance(available, int) \
+                and isinstance(copied_version, int) \
+                and available > copied_version:
+            update = True
+            label += (f" update available (v{copied_version} -> "
+                      f"v{available}, run zh adopt --profile "
+                      f"{profile['name']} --update)")
+        parts.append(label)
+    return result("profile", "warn" if update else "pass",
+                  "; ".join(parts))
+
+
+def _doctor_profile_packages_row(target, copied):
+    versions, _files = _inline_package_versions(target)
+    present = {pid.lower(): found for pid, found in versions.items()}
+    props = target / DIRECTORY_PACKAGES_PROPS
+    if props.is_file():
+        with contextlib.suppress(ValueError):
+            for pid, version in _props_pins(props.read_text(
+                    encoding="utf-8", errors="ignore")).items():
+                present.setdefault(pid.lower(), {version})
+    referenced = _referenced_packages(target)
+    parts, drift = [], False
+    for profile in copied:
+        for pkg in _profile_packages(profile["data"]):
+            parts.append(_profile_package_state(
+                pkg, present, referenced))
+            drift = drift or parts[-1].endswith("(warn)")
+    return result("profile packages", "warn" if drift else "pass",
+                  "; ".join(parts) or "no packages in profile")
+
+
+def _profile_package_state(pkg, present, referenced):
+    pid, wanted = pkg["id"], pkg.get("version")
+    status = pkg.get("status") or "stable"
+    found = present.get(pid.lower())
+    if found:
+        if wanted and wanted not in found:
+            return (f"{pid} present at {', '.join(sorted(found))}, "
+                    f"profile prefers {wanted} (warn)")
+        return f"{pid} present at preferred {wanted}"
+    if pid.lower() in referenced:
+        return f"{pid} referenced (version managed elsewhere)"
+    if status in ("planned", "prerelease"):
+        return f"{pid} {status}, not yet on the public feed (info)"
+    note = f" - {pkg['notes']}" if pkg.get("notes") else ""
+    return f"{pid} absent (preference, not a requirement){note}"
+
+
+def _doctor_profile_wiring_row(copied):
+    problems = []
+    for profile in copied:
+        usage = profile["dir"] / PROFILE_USAGE_NAME
+        sections = _usage_sections(usage.read_text(
+            encoding="utf-8", errors="ignore")) \
+            if usage.is_file() else {}
+        ids = {pkg["id"] for pkg in _profile_packages(profile["data"])}
+        for pid in sorted(ids - sections.keys()):
+            problems.append(f"{profile['name']}: no usage section "
+                            f"for {pid}")
+        for heading in sorted(sections.keys() - ids):
+            problems.append(f"{profile['name']}: usage section "
+                            f"{heading} has no profile entry")
+    if problems:
+        return result(PROFILE_WIRING_ROW, "warn", "; ".join(problems))
+    return result(PROFILE_WIRING_ROW, "pass",
+                  "on-touch detection armed; usage sections match "
+                  "profile entries")
 
 
 def _read_adopt_prefs(target):
@@ -2096,7 +4388,7 @@ def _pending_groups(prefs):
     return [g for g in FEATURE_GROUPS if g["id"] not in decided]
 
 
-def _record_adopt_prefs(target, selection):
+def _record_adopt_prefs(target, selection, stamps=()):
     """Merge the selection into zh.json, preserving every other key.
     Returns an error string, or "" on success."""
     path = target / ZH_JSON_NAME
@@ -2116,6 +4408,11 @@ def _record_adopt_prefs(target, selection):
         "features": {gid: bool(selection["decisions"].get(gid, False))
                      for gid in FEATURE_GROUP_IDS},
     }
+    if stamps:
+        kept = [item for item in config.get("profiles") or []
+                if isinstance(item, dict)
+                and item.get("name") not in {st["name"] for st in stamps}]
+        config["profiles"] = kept + list(stamps)
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return ""
 
@@ -2430,14 +4727,84 @@ def _checkbox_selection(prefs):
                       state["decisions"], "interactive")
 
 
-def _plan_ci_workflows(source, entries):
+def _plan_ci_workflows(source, entries, kind=None):
     workflows = source / "three-layer-wiring" / ".github" / "workflows"
-    if workflows.is_dir():
-        for workflow in sorted(workflows.iterdir()):
+    if not workflows.is_dir():
+        return
+    if kind == "python":
+        # Quality gate plus the weekly scheduled pip-audit: new
+        # CVEs land between PRs, so dependency audit cannot be
+        # PR-only. Both live in ci-workflows, so semi/non-smelly
+        # adoption skips them like every GitHub-only group.
+        for template, dst in (("quality-python.yml", "quality.yml"),
+                              ("deps-audit-python.yml",
+                               "deps-audit.yml")):
+            workflow = workflows / template
             if workflow.is_file():
                 entries.append(_adopt_entry(
-                    workflow, f"{WORKFLOWS_DIR}/{workflow.name}",
+                    workflow, f"{WORKFLOWS_DIR}/{dst}",
                     group="ci-workflows"))
+        return
+    for workflow in sorted(workflows.iterdir()):
+        if workflow.is_file() and workflow.name not in (
+                "quality-python.yml", "deps-audit-python.yml"):
+            entries.append(_adopt_entry(
+                workflow, f"{WORKFLOWS_DIR}/{workflow.name}",
+                group="ci-workflows"))
+
+
+_MYPY_INI_CONTENT = f"""# SlopThreshold Python type gate (zh types).
+# mypy is the default checker: zh ships pip-only, and mypy installs
+# from PyPI beside it (pyright needs Node). Pin parity: CI installs
+# {MYPY_PIN}; bump the pin and this file's expectations together.
+# Whole-root runs use this config (annotated code is checked;
+# untyped legacy defs are grandfathered here and forced strict
+# only when changed). Files changed vs the base ref additionally
+# run mypy --strict. Legacy modules exempt from the strict pass
+# only are listed in {TYPE_EXEMPTIONS_REL}. The exclude drops
+# vendored zh tooling under tools/ - zh's code, not yours.
+[mypy]
+warn_unused_ignores = True
+warn_redundant_casts = True
+warn_unused_configs = True
+strict_optional = True
+no_implicit_optional = True
+exclude = (?x)(^|/)(\\.venv|\\.venv-tools|build|dist)/.*|tools/(zh|check_characters|check_ci_config|check_git_hygiene|check_package_health|validate_guide_tags)\\.py$
+"""
+
+_TYPE_EXEMPTIONS_STARTER = """# Python modules exempt from the zh types strict-on-changed pass
+# (the whole-root project-config run still covers them).
+# One path per line, reason comment required:
+#   legacy/module.py  # untyped vendor shim, tracked in issue 123
+# Ratchet: this list may only shrink. Growth vs the base ref fails
+# zh types; removing an entry always passes.
+"""
+
+
+def _plan_python_types(entries, target=None, notes=None):
+    """mypy.ini (only when no checker config exists - an existing
+    mypy/pyright config is respected, never merged into) plus the
+    exemptions starter, at the Python root in a monorepo."""
+    notes = notes if notes is not None else []
+    base = target or pathlib.Path.cwd()
+    root = _python_root(base)
+    if root is None:
+        notes.append("python-types skipped: no Python project detected")
+        return
+    config = _type_config(base / root)
+    existing = config["pyright"] or config["mypy"]
+    if existing:
+        notes.append(f"python-types: existing {existing} respected; "
+                     f"no {MYPY_INI} written")
+    else:
+        entries.append(_adopt_entry(
+            None, _placed(root, MYPY_INI),
+            content=_MYPY_INI_CONTENT.encode(), group="python-types"))
+    if not (base / TYPE_EXEMPTIONS_REL).is_file():
+        entries.append(_adopt_entry(
+            None, TYPE_EXEMPTIONS_REL,
+            content=_TYPE_EXEMPTIONS_STARTER.encode(),
+            group="python-types"))
 
 
 def _wiring_template_dir():
@@ -2782,7 +5149,7 @@ def _doctor_wiring_row():
                       "agent hooks + AGENTS.md block current; "
                       + script_detail + legacy_note)
     adopted = any((root / marker).exists() for marker in
-                  (".githooks", ZH_JSON_NAME, REQ_TOOLS_NAME, TOOLS_ZH_PY_REL))
+                  (GITHOOKS_NAME, ZH_JSON_NAME, REQ_TOOLS_NAME, TOOLS_ZH_PY_REL))
     detail = "; ".join(f"{name} {state}" for name, (state, _d)
                        in states.items() if state != "current")
     if not adopted and all(state == "missing" for state, _d in states.values()):
@@ -2822,7 +5189,8 @@ def _collect_install_entries(source, pip_mode, enabled, entries,
     return entries
 
 
-def _collect_plan(source, kind, pip_mode, target=None, selection=None):
+def _collect_plan(source, kind, pip_mode, target=None, selection=None,
+                  profiles=()):
     entries, notes = [], []
     enabled = _enabled_groups(selection) if selection else None
 
@@ -2830,8 +5198,9 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None):
         return _group_on(enabled, selection, gid, notes)
 
     if on("editorconfig"):
-        _plan_editorconfig(source, kind, entries)
-        _plan_frontend(source, kind, entries, notes)
+        _plan_editorconfig(source, kind, entries, target=target,
+                           notes=notes)
+        _plan_frontend(source, kind, entries, notes, target=target)
     if on("style-guide"):
         _plan_starter(source, kind, entries)
     entries = _collect_install_entries(
@@ -2841,7 +5210,11 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None):
     if on("skill-install"):
         _plan_ai_pack(entries)
     if on("ci-workflows"):
-        _plan_ci_workflows(source, entries)
+        _plan_ci_workflows(source, entries, kind=kind)
+    if on("python-types"):
+        _plan_python_types(entries, target=target, notes=notes)
+    if profiles:
+        _plan_profiles(entries, profiles)
     if on("gitignore"):
         _plan_git_files(entries, target=target, notes=notes)
     security_enabled = None if enabled is None else {
@@ -3202,7 +5575,8 @@ def _nuget_sources(text):
     attribute order or quoting (XML-parsed, regex fallback)."""
     import xml.etree.ElementTree as ET
     try:
-        root = ET.fromstring(text.encode())
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        root = ET.fromstring(text.encode())  # noqa: S314
         sources = []
         for elem in root.iter():
             if elem.tag.rsplit("}", 1)[-1] == "add" and \
@@ -3246,7 +5620,7 @@ def _merge_nuget_config(existing, incoming):
     marker = "</packageSources>"
     idx = text.find(marker)
     if idx == -1:
-        return None, notes + ["no <packageSources> section to merge into"]
+        return None, [*notes, "no <packageSources> section to merge into"]
     merged = text[:idx] + "\n".join(additions) + "\n  " + text[idx:]
     return merged.encode(), notes
 
@@ -3402,6 +5776,10 @@ def _classify(entry, target, dirty):
     incoming = _entry_bytes(entry)
     if existing == incoming:
         return "identical", None, []
+    if entry.get("group") == "package-profile":
+        return "conflict", None, [
+            "profile copy differs from source; hand-edits are kept "
+            "(zh adopt --profile <name> --update --force replaces)"]
     if entry["dst"] in dirty:
         return "conflict", None, ["uncommitted changes in the existing file"]
     merger = _merger_for(entry["dst"])
@@ -3630,7 +6008,7 @@ def _central_versions(props_bytes):
 
 def _dirty_among(target, relpaths):
     """Relpaths (posix) with uncommitted changes, per git porcelain."""
-    code, out = run(["git", "status", "--porcelain", "--"] + list(relpaths),
+    code, out = run(["git", "status", "--porcelain", "--", *relpaths],
                     cwd=str(target))
     if code != 0:
         return []
@@ -3678,7 +6056,7 @@ def _migrate_cpm(target):
         return migrated, drifted, conflicts, ""
     migrated_ids = {name for name, _ in migrated}
     touched = sorted({rel for name in migrated_ids for rel in files[name]})
-    dirty = _dirty_among(target, touched + [DIRECTORY_PACKAGES_PROPS])
+    dirty = _dirty_among(target, [*touched, DIRECTORY_PACKAGES_PROPS])
     if dirty:
         return [], drifted, conflicts, (
             "uncommitted changes in " + ", ".join(sorted(dirty)[:3])
@@ -3895,8 +6273,9 @@ def _report_tracked_ignores(target):
 def _prepare_adopt_plan(source, kind, pip_mode, target, selection, args,
                         force):
     """Collect + localize + classify the adopt plan (writes nothing)."""
-    entries, notes = _collect_plan(source, kind, pip_mode, target=target,
-                                   selection=selection)
+    entries, notes = _collect_plan(
+        source, kind, pip_mode, target=target, selection=selection,
+        profiles=getattr(args, "_resolved_profiles", ()))
     entries, git_exclude, git_attributes, git_notes = \
         _localize_git_entries(entries, selection)
     notes += git_notes
@@ -3930,13 +6309,96 @@ def _adopt_next_step(pip_mode):
               "python3 tools/zh.py doctor")
 
 
+ADOPT_KINDS = ("app", "library", "frontend", "python")
+
+
+def _detect_python_kind(target):
+    """Python markers + .py majority and no .NET project files."""
+    markers = _scan_profile_markers(target)
+    if markers.get("dotnet"):
+        return False
+    has_marker = markers.get("python") or (target / "setup.py").is_file()
+    if not has_marker:
+        return False
+    py_count = cs_count = seen = 0
+    for _dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _PROFILE_SKIP_DIRS]
+        for name in filenames:
+            seen += 1
+            if seen > 20000:
+                return py_count > 0 and py_count >= cs_count
+            if name.endswith(".py"):
+                py_count += 1
+            elif name.endswith(".cs"):
+                cs_count += 1
+    return py_count > 0 and py_count >= cs_count
+
+
+def _resolve_adopt_kind(kind, target):
+    if kind in ADOPT_KINDS:
+        return kind
+    return "python" if _detect_python_kind(target) else "app"
+
+
+def _prepare_profiles(args, target, selection, force):
+    """Resolve --profile names (or the group default) for this adopt.
+
+    Explicit --profile is opt-in even when the group is off (stealth).
+    Hand-edited copies are kept: --update refuses without --force,
+    plain re-adopt warns and skips that profile. Returns an error
+    string, or "" with args._resolved_profiles set."""
+    names = list(getattr(args, "profile", None) or [])
+    if not names and "package-profile" in _enabled_groups(selection):
+        names = [BUILTIN_PROFILE_NAME]
+    resolved_profiles = []
+    for name in dict.fromkeys(names):
+        resolved, error = _resolve_profile(name, target)
+        if error:
+            return error
+        existing = {c["name"]: c for c in _copied_profiles(target)}
+        old = existing.get(name, {}).get("data")
+        summary = _profile_diff_summary(old, resolved["data"]) \
+            if old else "new copy"
+        print(f"profile {name} ({resolved['source']}): {summary}")
+        if _profile_hand_edited(target, resolved) and not force:
+            if getattr(args, "update", False) \
+                    and not getattr(args, "plan", False):
+                return (f"profile {name} copy was hand-edited; "
+                        "refusing to overwrite without --force")
+            print(f"note: profile {name} copy differs from source; "
+                  "keeping the local copy (zh adopt --profile "
+                  f"{name} --update --force replaces it)")
+            continue
+        resolved_profiles.append(resolved)
+    args._resolved_profiles = resolved_profiles
+    return ""
+
+
+def _applied_profile_stamps(args, plan):
+    """Stamps for profiles whose copy actually landed (no conflict)."""
+    conflicted = {entry["dst"] for entry, action, _m, _n in plan
+                  if action == "conflict"}
+    force = getattr(args, "force", False)
+    stamps = []
+    for resolved in getattr(args, "_resolved_profiles", ()):
+        if force or not any(dst in conflicted
+                            for dst in _profile_copy_dsts(
+                                resolved["name"])):
+            stamps.append(_profile_stamp(resolved))
+    return stamps
+
+
 def adopt(args):
     source = pack_source()
     if not source:
         print("zh adopt: pack source not found (run from the staging tree or a repo with style-guide/)")
         return 2
     target = pathlib.Path.cwd()
-    kind = args.kind
+    kind = _resolve_adopt_kind(getattr(args, "kind", None), target)
+    if kind == "python":
+        print("adopt kind: python (universal+Python editorconfig, "
+              "ruff.toml, Python quality workflow; no .NET artifacts)")
     pip_mode = getattr(args, "pip", False)
     force = getattr(args, "force", False)
     selection = _resolve_adopt_selection(args, target)
@@ -3944,6 +6406,10 @@ def adopt(args):
         print("zh adopt: cancelled; nothing written.")
         return 2
     prefs, _prefs_error = _read_adopt_prefs(target)
+    profile_error = _prepare_profiles(args, target, selection, force)
+    if profile_error:
+        print(f"zh adopt: {profile_error}", file=sys.stderr)
+        return 2
     entries, notes, git_exclude, git_attributes, plan = \
         _prepare_adopt_plan(source, kind, pip_mode, target, selection,
                             args, force)
@@ -3964,7 +6430,8 @@ def adopt(args):
     if _ADOPT_CONTEXT.get("neutral"):
         merge_notes += _write_git_exclude(
             target, [".venv-tools/", ".slopthreshold/"])
-    record_error = _record_adopt_prefs(target, selection)
+    record_error = _record_adopt_prefs(
+        target, selection, stamps=_applied_profile_stamps(args, plan))
     if record_error:
         print(f"WARNING: {record_error}", file=sys.stderr)
     legacy_notes = _legacy_cursor_rule_step(target, force)
@@ -4063,6 +6530,13 @@ def _adopt_baseline_step(target, force):
                          cwd=target)
         blocking, pre_existing = _classify_format_diagnostics(out, {})
         counts["format"] = blocking + pre_existing
+    health_script = find_tool(CHECK_PACKAGE_HEALTH_PY,
+                              HEALTH_GATE_CHECKER_SCRIPT)
+    if health_script:
+        _changed, total, _base, _deg, _err, _drift = \
+            _changed_pins_vs_base(None)
+        if total:
+            counts["health"] = total
     if not counts:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -4082,6 +6556,7 @@ RULE_CONTEXT = {
     YAML_SUFFIX: "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
     PROPS_SUFFIX: "ST-DEP-02/03 package health gate; ST-DEP-04 pin evidence comments",
     JSON_SUFFIX: "ST-DEP-02/03 package health gate for dependency files; ST-FMT-13 ASCII only",
+    ".py": "python reference: no mutable defaults/bare excepts, subprocess list-form, path containment, annotations on public functions",
     ".md": "ST-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
 }
 
@@ -4346,6 +6821,23 @@ def _hook_ruff_findings(files):
     return [line for line in out.splitlines() if line.strip()][:20]
 
 
+def _hook_agent_findings(files):
+    findings = []
+    for rel in files:
+        name = rel.replace("\\", "/")
+        if not _agent_relevant(name):
+            continue
+        try:
+            text = pathlib.Path(rel).read_text(
+                encoding="utf-8-sig", errors="ignore")
+        except OSError:
+            continue
+        if not _agent_allowlisted(name):
+            findings += _invisible_findings(name, text)
+        findings += _instruction_comment_findings(name, text)
+    return [f"agent-config: {f}" for f in findings[:20]]
+
+
 def _collect_hook_findings(files):
     findings = []
     _append_finding(findings, _hook_chars_finding(files))
@@ -4354,6 +6846,7 @@ def _collect_hook_findings(files):
     findings += _hook_pkg_findings(files)
     findings += _hook_cs_findings(files)
     findings += _hook_ruff_findings(files)
+    findings += _hook_agent_findings(files)
     return findings
 
 
@@ -4417,7 +6910,63 @@ def doctor(args):
     rows.append(_doctor_preferences_row())
     rows.append(_doctor_contract_row())
     rows.append(_doctor_adopt_row())
+    rows.append(_doctor_stack_row())
+    rows.append(_doctor_types_row())
+    rows.append(_doctor_deps_row())
+    rows.append(_doctor_agent_config_row())
+    rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)
+
+
+def _doctor_stack_row():
+    markers = _repo_markers()
+    stacks = [name for name in ("dotnet", "angular", "node", "python")
+              if markers.get(name)]
+    if not stacks:
+        return result("stack", "skip", "no stack markers detected")
+    detail = ", ".join(stacks)
+    if _is_python_repo(markers):
+        detail += (" (python gates: ruff + unittest + types + deps; drift "
+                   "skips without Sonar)")
+    return result("stack", "pass", detail)
+
+
+def _doctor_types_row():
+    root = _python_root()
+    if root is None:
+        return result("types", "skip", "no Python project detected")
+    checker, config = _type_checker(root)
+    exemptions, _problems = _type_exemptions()
+    config_label = config[checker] if checker else (
+        config["pyright"] or config["mypy"] or "none")
+    detail = (f"python root {root}, config {config_label}, "
+              f"{len(exemptions)} exemption(s)")
+    if checker is None:
+        wanted = "pyright" if config["pyright"] else "mypy"
+        return result("types", "skip", "; ".join([
+            _not_checked_detail(wanted, wanted, "type checking"),
+            detail]))
+    return result("types", "pass", f"{checker} available; {detail}")
+
+
+def _doctor_deps_row():
+    root = _python_root()
+    if root is None:
+        return result("deps", "skip", "no Python project detected")
+    declared = _declared_deps(root)
+    _problems, _notes, state = _lockfile_findings(
+        root, declared, quiet=True)
+    deptry = ("deptry available" if _checker_available("deptry")
+              else "deptry not installed (built-in import check "
+              "runs; transitive-only imports undetected)")
+    audit = ("pip-audit available"
+             if _checker_available("pip-audit")
+             else "pip-audit not installed locally (the generated "
+             "CI + scheduled deps-audit workflow run it pinned)")
+    return result("deps", "pass",
+                  f"python root {root}, kind "
+                  f"{_deps_kind(declared)}, lockfile: {state}; "
+                  f"{deptry}; {audit}")
 
 
 STARTER_MARKERS = ("<Project>", "<one or two sentences>")
@@ -5077,7 +7626,8 @@ def _purge_registry_items(root, prefs, tracked_paths):
 
 
 def _purge_registry_file(items, seen, gid, rel, tracked_paths):
-    tracked = rel in tracked_paths
+    tracked = rel in tracked_paths or any(
+        path.startswith(rel + "/") for path in tracked_paths)
     if rel in _PURGE_BLOCK_FILES:
         _purge_item(items, seen, gid, rel, "block", tracked)
     elif rel in _PURGE_JSON_WIRING:
@@ -5092,12 +7642,29 @@ def _purge_registry_file(items, seen, gid, rel, tracked_paths):
         _purge_item(items, seen, gid, rel, "delete", tracked)
 
 
+def _purge_profile_items(root, items, seen, tracked_paths):
+    """Profile copies purge even when the group decision is off: an
+    explicit --profile opt-in (stealth) still adopted them. Global
+    ~/.zh/profiles is never touched - only project copies."""
+    profiles_root = root / PROFILES_DIR_REL
+    if not profiles_root.is_dir():
+        return
+    for child in sorted(profiles_root.iterdir()):
+        if child.is_dir():
+            rel = child.relative_to(root).as_posix()
+            tracked = any(path.startswith(rel + "/")
+                          for path in tracked_paths)
+            _purge_item(items, seen, "package-profile", rel,
+                        "delete", tracked)
+
+
 def _purge_items(root):
     """Every adoption artifact purge may touch, grouped by feature."""
     prefs, _error = _read_adopt_prefs(root)
     smell = (prefs or {}).get("smell") or "smelly"
     tracked_paths = _tracked_paths(root)
     items, seen = _purge_registry_items(root, prefs, tracked_paths)
+    _purge_profile_items(root, items, seen, tracked_paths)
     for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
                      (SLOPTHRESHOLD_DIR, "baseline")):
         if (root / rel).exists():
@@ -5121,7 +7688,7 @@ _PURGE_VERBS = {
     "attributes": "remove zh attribute lines from",
     "pin": "remove slopthreshold pin from",
     "git-info": "remove zh lines from",
-    "adopt-key": "remove adopt decisions from",
+    "adopt-key": "remove adopt decisions + profile stamps from",
 }
 
 
@@ -5315,9 +7882,11 @@ def _purge_adopt_key(root, rel):
         config = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return "skipped (zh.json does not parse)"
-    if not isinstance(config, dict) or "adopt" not in config:
+    if not isinstance(config, dict) or not (
+            "adopt" in config or "profiles" in config):
         return "unchanged"
-    del config["adopt"]
+    config.pop("adopt", None)
+    config.pop("profiles", None)
     if not config:
         path.unlink()
         return "deleted"
@@ -5571,8 +8140,8 @@ def _pin_lines(version, hashes):
 def _skip_continuations(lines, index):
     while index < len(lines) and (
             lines[index].strip().startswith("--hash")
-            or lines[index - 1].rstrip().endswith("\\")
-            and lines[index].startswith((" ", "\t"))):
+            or (lines[index - 1].rstrip().endswith("\\")
+            and lines[index].startswith((" ", "\t")))):
         index += 1
     return index
 
@@ -5829,7 +8398,7 @@ _RULE_BULLET_RE = re.compile(r"^- \*\*(ST-[A-Z]+-\d+)\s*(\[[A-Z]+\])?")
 
 
 def _pack_git(root, args):
-    return run(["git", "-C", str(root)] + args)
+    return run(["git", "-C", str(root), *args])
 
 
 def _pack_root():
@@ -6016,7 +8585,7 @@ def _pack_untracked_diff(root, path, limit):
     """(diff text, ok) for an untracked file, or an omission note."""
     target = root / path
     if target.is_symlink():
-        return f"(symlink to {os.readlink(target)} - target not followed)", True
+        return f"(symlink to {target.readlink()} - target not followed)", True
     if not target.is_file():
         return "(omitted: not a regular file)", True
     try:
@@ -6140,7 +8709,7 @@ def _pack_check_output(root):
     body = out_lines
     marker = ""
     if len(body) > 120:
-        body = body[:60] + ["... (output truncated by pack cap) ..."] + body[-40:]
+        body = [*body[:60], "... (output truncated by pack cap) ...", *body[-40:]]
         marker = " (truncated; SKIP/FAIL lines below are complete)"
     sections = [f"### zh check (exit {code}){marker}\n\n```\n"
                 + "\n".join(body) + "\n```"]
@@ -6257,7 +8826,7 @@ def _pack_write(root, out_path, pack):
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(pack, encoding="utf-8")
-        os.replace(tmp, target)
+        tmp.replace(target)
     except OSError as exc:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
@@ -6405,7 +8974,7 @@ def review_pack(args):
     lines = _pack_header(root, base, base_ref, changed, omitted, incomplete)
     lines += ["", "## Diff", "", diff_text]
     lines += _pack_guide_section(root, diff_text)
-    lines += ["", "## Deterministic checks", ""] + _pack_check_output(root)
+    lines += ["", "## Deterministic checks", "", *_pack_check_output(root)]
     commands = _pack_verify_commands(root)
     if commands:
         lines += ["", "## Verification evidence to demand", "",
@@ -6427,7 +8996,7 @@ def review_pack(args):
 def _build_parser():
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
     ap.add_argument("command", nargs="?", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "hooks", "pdf", "skillspector", "review-pack", "self-install", "self-uninstall", "update", "version", "purge"])
-    ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend), msg file path, or skills root (skillspector)")
+    ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend|python; default: detected, python repos adopt as python), msg file path, or skills root (skillspector)")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
     ap.add_argument("--staged", action="store_true", help="scope file checks to staged files")
@@ -6444,6 +9013,8 @@ def _build_parser():
     ap.add_argument("--template", choices=list(ADOPT_TEMPLATES), help="adopt: feature-group preset (stealth|minimal|full); non-interactive agent path")
     ap.add_argument("--smell", choices=list(ADOPT_SMELLS), help="adopt: where artifacts live (smelly|semi-smelly|non-smelly)")
     ap.add_argument("--interactive", action="store_true", help="adopt: open the checkbox feature editor (TTY)")
+    ap.add_argument("--profile", action="append", metavar="NAME", help="adopt: copy this package profile whole (repeatable; project profiles/, then ~/.zh/profiles/, then built-in)")
+    ap.add_argument("--update", action="store_true", help="adopt --profile: re-copy the profile from its source (hand-edited copies need --force)")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written); self-install: overwrite a non-wrapper zh on PATH")
     ap.add_argument("--purge", action="store_true", help="self-uninstall: also remove the ~/.zh global fallback")
     ap.add_argument("--yes", action="store_true", help="purge: execute local machinery removal (default is plan only)")
@@ -6454,6 +9025,10 @@ def _build_parser():
     ap.add_argument("--version", action="store_true", help="print zh version and which zh answered (repo pin or global)")
     ap.add_argument("--with-house-packages", action="store_true", help="adopt: include ZhEaIsNsAaBn.* pins and the house feed (house mode)")
     ap.add_argument("--migrate-cpm", action="store_true", help="adopt: move inline PackageReference versions into Directory.Packages.props")
+    ap.add_argument("--online", action="store_true",
+                    help="deps: also verify new packages exist on "
+                    "PyPI (default gate is offline; ZH_ONLINE=1 "
+                    "does the same)")
     ap.add_argument("--base", help="base ref to diff against - review-pack: branch, tag or commit SHA (default HEAD; use the target branch for PR review); health: base for changed-pin grading (default merge-base origin/Dev, else HEAD)")
     ap.add_argument("--out", help="review-pack: pack output path (default .slopthreshold/review-pack.md)")
     ap.add_argument("--max-bytes", type=int, help="review-pack: diff byte cap (default 60000)")
@@ -6467,8 +9042,8 @@ def _run_msg(args):
 
 
 def _run_adopt(args):
-    if args.kind not in ("app", "library", "frontend"):
-        args.kind = "app"
+    if args.kind not in ADOPT_KINDS:
+        args.kind = None
     return adopt(args)
 
 

@@ -1,9 +1,16 @@
 # >>> zh adopt codeowners (SlopThreshold) >>>
 # Added by zh adopt (ST-CI-06): workflow files are code and
-# are reviewed like code; the gate wiring gets the same
+# are reviewed like code; the gate wiring and agent config
+# (instructions, MCP, hooks, permissions) get the same
 # owner review. Existing lines were not modified.
 /.github/workflows/ @HASSANRAGAI
 /.githooks/ @HASSANRAGAI
 /requirements-tools.txt @HASSANRAGAI
 /zh.json @HASSANRAGAI
+/AGENTS.md @HASSANRAGAI
+/CLAUDE.md @HASSANRAGAI
+/.mcp.json @HASSANRAGAI
+/.claude/ @HASSANRAGAI
+/.codex/ @HASSANRAGAI
+/.cursor/rules/ @HASSANRAGAI
 # <<< zh adopt codeowners <<<

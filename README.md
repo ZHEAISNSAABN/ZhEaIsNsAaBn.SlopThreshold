@@ -15,6 +15,13 @@ the rest with an AI skill that reports only judgment calls.
 
 Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
 
+> **Status:** 2.5.0 is in preparation on Dev/UAT; 2.4.0 is still
+> the live release on PyPI until 2.5.0 publishes. Python support,
+> the `zh types` / `zh deps` / `zh agent-config` gates, diff-scoped
+> stop hooks and package profiles ship in 2.5.0 and are not in the
+> 2.4.0 package; where this README describes them, it describes
+> the upcoming release.
+
 ## Start here
 
 1. **Pick your review edition.** Three editions, one question decides:
@@ -35,7 +42,7 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    Swap `-s slopthreshold-review` for your edition.
 3. **Run your first review:** open your AI tool in the repo and ask
    "Review this pull request with SlopThreshold."
-4. **Install the `zh` CLI** (2.4.0). Bootstrap once, then plain
+4. **Install the `zh` CLI** (2.5.0). Bootstrap once, then plain
    `zh` works anywhere:
 
    ```bash
@@ -72,9 +79,34 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    which records identical decisions:
    `zh adopt app --template stealth --smell non-smelly`.
    `zh adopt app --plan` shows groups and files and writes nothing.
+   Kinds: `app`, `library`, `frontend`, `python` — with no kind,
+   a Python repo (pyproject/requirements, mostly `.py`, no .NET
+   project) is detected and adopts Python-only artifacts,
+   including the `zh types` type gate (mypy by default — zh is
+   pip-only and pyright needs Node; a pyright-configured project
+   with pyright installed gets pyright). Changed files run
+   strict, legacy exemptions ratchet down only. `zh deps` holds
+   dependency truth: declared vs imported (deptry when installed,
+   built-in otherwise), lockfile freshness, and an
+   anti-slopsquatting gate on packages added in the diff
+   (near-name of a popular package or a missing purpose comment
+   fails; PyPI existence only with `--online`). The generated
+   Python CI runs pip-audit pinned, plus a weekly scheduled
+   deps-audit workflow. `zh agent-config` (all stacks, in
+   `check`/`pr`/`release`) guards the agent surface itself:
+   invisible Unicode and instruction-like HTML comments in
+   instruction/config files fail, while MCP server, hook and
+   permission changes vs the base ref warn by name for the owner
+   review CODEOWNERS forces — adopt's `codeowners` group covers
+   `AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.claude/`, `.codex/`
+   and `.cursor/rules/` beside workflows and gate wiring.
    A feature group added in a newer version arrives as a pending
    decision, default off — updates never add anything you did not
-   agree to.
+   agree to. Package profiles (`zh adopt --profile <name>`,
+   repeatable) copy preferred-package data plus usage rules whole
+   into the project — built-in, project-local or your own
+   `~/.zh/profiles/`; usage rules load on touch only, version drift
+   warns in `zh doctor`, and a profile never fails a build.
 
    Removing an adoption is `zh purge`: plan by default,
    `--yes` removes the local machinery, `--tracked` also removes
@@ -89,7 +121,11 @@ troubleshooting.
 `zh hook` enforces the deterministic rules at the moment an AI agent
 edits code (Claude Code, Codex, Cursor configs in
 `packs/ai-hooks-pack`, copied by `zh adopt`). Findings are
-rule-tagged and block the agent until fixed.
+rule-tagged and block the agent until fixed. Stop hooks are
+diff-scoped (`zh check --diff`): only what the change touched is
+graded, so pre-existing findings in untouched code do not block
+the agent; the opt-in `legacy-warn` group downgrades health/format
+findings on legacy code to warnings in diff/staged mode.
 
 ## Layout
 
@@ -106,5 +142,8 @@ rule-tagged and block the agent until fixed.
 
 ## Branches
 
-Dev → UAT → Prod; feature branches open PRs to Dev. The docs site
-serves Prod with Dev fallback.
+Dev → UAT → Prod; feature branches open PRs to Dev. Cloudflare
+publishing (docs and build reports) is Prod-only: a Prod push
+publishes automatically, a manual workflow dispatch may publish
+UAT for a deliberate preview, and Dev/feature branches only build
+the sites in CI for validation — they never deploy.

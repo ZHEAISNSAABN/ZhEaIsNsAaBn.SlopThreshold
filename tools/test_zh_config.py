@@ -734,7 +734,7 @@ class FreshReviewFixTests(unittest.TestCase):
         (root / "Directory.Packages.props").write_text(
             '<Project><ItemGroup><PackageVersion Include="Serilog" '
             'Version="3.0.0" /></ItemGroup></Project>\n', encoding="utf-8")
-        migrated, drifted, conflicts, aborted = zh._migrate_cpm(root)
+        migrated, _drifted, conflicts, aborted = zh._migrate_cpm(root)
         self.assertEqual(migrated, [])
         self.assertEqual(conflicts, {"Serilog": ("4.0.0", "3.0.0")})
         self.assertEqual(aborted, "")
@@ -1043,13 +1043,39 @@ class FreshReviewFixTests(unittest.TestCase):
         subprocess.run([git, "add", "-A"], cwd=root, check=True,
                        capture_output=True)
         changed, _total = zh._changed_pins(["Directory.Packages.props"])
-        # property-indirected version: every pin grades conservatively
-        self.assertEqual(changed, [("Dapper", "2.0.0"),
-                                   ("Serilog", "$(SerilogVersion)")])
+        # Moved-pins-only: staged text equals HEAD and the property
+        # did not move, so unchanged pins grade nothing.
+        self.assertEqual(changed, [])
         subprocess.run([git, "rm", "-q", "Directory.Packages.props"],
                        cwd=root, check=True, capture_output=True)
         changed, total = zh._changed_pins(["Directory.Packages.props"])
         self.assertEqual((changed, total), ([], 0))
+
+    def test_changed_pins_staged_property_bump_alone(self):
+        root = self._git_repo()
+        git = shutil.which("git")
+        (root / "Directory.Build.props").write_text(
+            "<Project><PropertyGroup>"
+            "<SerilogVersion>3.0.0</SerilogVersion>"
+            "</PropertyGroup></Project>\n", encoding="utf-8")
+        (root / "Directory.Packages.props").write_text(
+            '<Project><ItemGroup>'
+            '<PackageVersion Include="Serilog" Version="$(SerilogVersion)" />'
+            '<PackageVersion Include="Dapper" Version="2.0.0" />'
+            '</ItemGroup></Project>\n', encoding="utf-8")
+        subprocess.run([git, "add", "-A"], cwd=root, check=True,
+                       capture_output=True)
+        subprocess.run([git, "commit", "-qm", "pins"], cwd=root,
+                       check=True, capture_output=True)
+        (root / "Directory.Build.props").write_text(
+            "<Project><PropertyGroup>"
+            "<SerilogVersion>4.0.0</SerilogVersion>"
+            "</PropertyGroup></Project>\n", encoding="utf-8")
+        subprocess.run([git, "add", "Directory.Build.props"], cwd=root,
+                       check=True, capture_output=True)
+        changed, total = zh._changed_pins(["Directory.Build.props"])
+        self.assertEqual(changed, [("Serilog", "4.0.0")])
+        self.assertEqual(total, 2)
 
     def test_changed_lines_parses_hunks(self):
         root = self._git_repo()
@@ -1094,7 +1120,7 @@ class FreshReviewFixTests(unittest.TestCase):
             '<Project><ItemGroup>'
             '<PackageVersion Include="Serilog" Version="4.0.0" />'
             '</ItemGroup></Project>\n', encoding="utf-8")
-        changed, total, base, _degraded, errors, _drift = zh._changed_pins_vs_base("HEAD")
+        changed, total, _base, _degraded, errors, _drift = zh._changed_pins_vs_base("HEAD")
         self.assertEqual(errors, [])
         self.assertEqual(changed, [("Serilog", "4.0.0")])
         self.assertEqual(total, 1)
@@ -1483,7 +1509,7 @@ class FreshReviewFixTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("not a regular file", text)
         try:
-            os.symlink("app.py", root / "link.py")
+            (root / "link.py").symlink_to("app.py")
         except OSError:
             self.skipTest("symlinks unavailable")
         text, ok = zh._pack_untracked_diff(root, "link.py", 100)
@@ -1494,7 +1520,7 @@ class FreshReviewFixTests(unittest.TestCase):
         root = self._git_repo()
         with mock.patch.object(zh, "_pack_git", return_value=(1, "")):
             self.assertIsNone(zh._pack_numstat(root, "HEAD"))
-            text, ok = zh._pack_file_diff(root, "HEAD", "app.py", "1")
+            _text, ok = zh._pack_file_diff(root, "HEAD", "app.py", "1")
             self.assertFalse(ok)
             self.assertIsNone(zh._pack_resolve_base(root, "main"))
             self.assertIsNone(

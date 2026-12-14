@@ -40,14 +40,14 @@ class CodeownersTests(unittest.TestCase):
         with mock.patch.object(
                 zh, "run",
                 return_value=(0, "git@github.com:ZHEAISNSAABN/repo.git\n")):
-            self.assertEqual(zh._git_remote_owner(pathlib.Path(".")),
+            self.assertEqual(zh._git_remote_owner(pathlib.Path()),
                              "ZHEAISNSAABN")
         with mock.patch.object(
                 zh, "run",
                 return_value=(0, "https://github.com/octo/repo.git\n")):
-            self.assertEqual(zh._git_remote_owner(pathlib.Path(".")), "octo")
+            self.assertEqual(zh._git_remote_owner(pathlib.Path()), "octo")
         with mock.patch.object(zh, "run", return_value=(1, "")):
-            self.assertIsNone(zh._git_remote_owner(pathlib.Path(".")))
+            self.assertIsNone(zh._git_remote_owner(pathlib.Path()))
 
 
 class DependabotTests(unittest.TestCase):
@@ -81,7 +81,7 @@ class PlanTests(unittest.TestCase):
     def test_plan_writes_both_files_with_owner(self):
         entries, notes = [], []
         with mock.patch.object(zh, "_git_remote_owner", return_value="octo"):
-            zh._plan_security_files(entries, target=pathlib.Path("."),
+            zh._plan_security_files(entries, target=pathlib.Path(),
                                     notes=notes)
         dsts = [e["dst"] for e in entries]
         self.assertIn(".github/CODEOWNERS", dsts)
@@ -90,7 +90,7 @@ class PlanTests(unittest.TestCase):
     def test_plan_without_owner_notes_skip(self):
         entries, notes = [], []
         with mock.patch.object(zh, "_git_remote_owner", return_value=None):
-            zh._plan_security_files(entries, target=pathlib.Path("."),
+            zh._plan_security_files(entries, target=pathlib.Path(),
                                     notes=notes)
         dsts = [e["dst"] for e in entries]
         self.assertNotIn(".github/CODEOWNERS", dsts)

@@ -12,8 +12,11 @@ findings the agent must fix in the same turn:
   affected project so analyzer findings surface immediately
 
 `zh hook --context` prints the guide rules that apply to the edited file
-types (soft enforcement for judgment rules). A Stop hook runs the full
-`zh check` so nothing leaves a session un-gated.
+types (soft enforcement for judgment rules). A Stop hook runs `zh check --diff --skip drift`: diff-scoped, so it
+grades the session's changes (changed pins, changed lines), not repo
+history. Legacy health/format debt is report-only in the stealth
+template (the `legacy-warn` adopt decision warns instead of blocking;
+existing adopters get it as a pending decision, default off).
 
 Install with `zh adopt`, which writes the wiring and the managed
 zh-hooks block in `AGENTS.md` (the single instruction file; `CLAUDE.md`

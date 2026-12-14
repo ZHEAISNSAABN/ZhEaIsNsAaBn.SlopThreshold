@@ -200,7 +200,7 @@ def _final_newline_finding(result, path, text, last_lineno, only_lines):
 def looks_like_text(path):
     """Git's text heuristic: no NUL byte in the first 8000 bytes."""
     try:
-        with open(path, "rb") as fh:
+        with pathlib.Path(path).open("rb") as fh:
             return b"\0" not in fh.read(8000)
     except OSError:
         return False

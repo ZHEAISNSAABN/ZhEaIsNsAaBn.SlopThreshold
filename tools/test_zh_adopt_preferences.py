@@ -75,7 +75,8 @@ class RegistryTests(unittest.TestCase):
             set(zh.FEATURE_GROUP_IDS),
             {"gitignore", "editorconfig", "hooks-wiring", "ci-workflows",
              "codeowners", "dependabot", "baseline", "lockfiles", "docs",
-             "style-guide", "skill-install"})
+             "style-guide", "skill-install", "python-types", "legacy-warn",
+             "package-profile"})
 
     def test_every_group_declares_files_placement_templates(self):
         for group in zh.FEATURE_GROUPS:
@@ -89,7 +90,10 @@ class RegistryTests(unittest.TestCase):
     def test_semi_smelly_commits_only_the_contract_groups(self):
         committed = {g["id"] for g in zh.FEATURE_GROUPS
                      if g["placement"]["semi-smelly"] == "committed"}
-        self.assertEqual(committed, {"editorconfig", "style-guide"})
+        # python-types commits too: mypy.ini + the exemptions
+        # ratchet are contract CI/base-ref comparison needs tracked.
+        self.assertEqual(committed, {"editorconfig", "style-guide",
+                                     "python-types"})
 
     def test_github_only_groups_skip_when_not_smelly(self):
         for gid in ("ci-workflows", "codeowners", "dependabot"):
@@ -105,13 +109,20 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(decisions["hooks-wiring"])
 
     def test_full_template_enables_everything(self):
-        self.assertTrue(all(zh._template_decisions("full").values()))
+        # legacy-warn is stealth-only by design: full keeps
+        # health/format strict, so it enables everything else.
+        decisions = zh._template_decisions("full")
+        self.assertFalse(decisions.pop("legacy-warn"))
+        self.assertTrue(all(decisions.values()))
 
     def test_legacy_decisions_match_pre_24_install(self):
         decisions = zh._legacy_decisions()
         self.assertFalse(decisions["ci-workflows"])
         self.assertTrue(decisions["codeowners"])
         self.assertTrue(decisions["skill-install"])
+        # Post-2.4.0 group: legacy adopt must not gain it unagreed.
+        self.assertFalse(decisions["python-types"])
+        self.assertFalse(decisions["package-profile"])
 
     def test_semi_editorconfig_pack_machinery_stays_local(self):
         entry = zh._adopt_entry(None, "Directory.Build.props",
@@ -251,7 +262,7 @@ class CheckboxTests(unittest.TestCase):
         lines = zh._checkbox_render(self._state())
         text = "\n".join(lines)
         self.assertIn("> [x] gitignore", text)
-        self.assertIn("showing 1-4 of 11", text)
+        self.assertIn("showing 1-4 of 14", text)
         self.assertIn("template: full", text)
         self.assertIn("smell: smelly", text)
 
@@ -266,9 +277,9 @@ class CheckboxTests(unittest.TestCase):
         zh._checkbox_key(state, "pgdn")
         self.assertEqual(state["cursor"], 9)
         zh._checkbox_key(state, "pgdn")
-        self.assertEqual(state["cursor"], 10)
+        self.assertEqual(state["cursor"], 13)
         zh._checkbox_key(state, "pgup")
-        self.assertEqual(state["cursor"], 6)
+        self.assertEqual(state["cursor"], 9)
 
     def test_space_toggles_and_clears_pending(self):
         state = zh._checkbox_new({}, "legacy", "smelly",

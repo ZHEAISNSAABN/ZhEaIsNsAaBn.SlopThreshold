@@ -10,7 +10,7 @@
 - After editing any file, run `bash scripts/zh.sh hook <edited-files>` and
   fix every finding before continuing. Findings carry guide rule IDs
   (ST-FMT-13 human characters, ST-SEC-15 CI config, ST-DEP package health).
-- Before finishing a task, run `bash scripts/zh.sh check --skip drift`.
+- Before finishing a task, run `bash scripts/zh.sh check --diff --skip drift`.
   Local hooks are the fast loop; CI is the hard gate.
 - The style guide (docs/style-guide.md or the project STYLE_GUIDE.md) is the
   source of truth; deterministic checks outrank style preferences.

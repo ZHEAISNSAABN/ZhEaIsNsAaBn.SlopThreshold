@@ -3,8 +3,7 @@ import pathlib
 import tempfile
 import unittest
 
-from build_reports_site import (_skillspector_report, build_manifest,
-                                collect_reports, write_outputs)
+from build_reports_site import _skillspector_report, build_manifest, collect_reports, write_outputs
 
 
 def _report(slug, status, code=0, output="ok"):

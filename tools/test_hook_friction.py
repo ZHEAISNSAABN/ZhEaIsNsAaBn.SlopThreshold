@@ -32,7 +32,7 @@ class TempCwd(unittest.TestCase):
 
 class TestHookScriptState(TempCwd):
     def test_missing_script(self):
-        state, _detail = zh._hook_script_state(pathlib.Path("."))
+        state, _detail = zh._hook_script_state(pathlib.Path())
         self.assertEqual(state, "missing")
 
     def test_present_script_parses(self):
@@ -40,20 +40,22 @@ class TestHookScriptState(TempCwd):
         scripts.mkdir()
         (scripts / "zh.sh").write_text("#!/usr/bin/env bash\nexit 0\n",
                                        encoding="utf-8")
-        state, _detail = zh._hook_script_state(pathlib.Path("."))
+        state, _detail = zh._hook_script_state(pathlib.Path())
         self.assertEqual(state, "current")
 
 
 class TestStagedRelevance(TempCwd):
     def test_tags_skip_when_no_guide_staged(self):
-        args = Args(); args.staged = True
+        args = Args()
+        args.staged = True
         with mock.patch.object(zh, "staged_files",
                                return_value=["src/A.cs"]):
             row = zh.check_tags(args)
         self.assertEqual(row["status"], "skip")
 
     def test_ci_skip_when_no_pipeline_staged(self):
-        args = Args(); args.staged = True
+        args = Args()
+        args.staged = True
         with mock.patch.object(zh, "staged_files",
                                return_value=["src/A.cs"]):
             row = zh.check_ci(args)
@@ -96,7 +98,7 @@ class TestArabicProfile(TempCwd):
         pathlib.Path("A.cs").write_text(f'var s = "{arabic}";\n',
                                         encoding="utf-8")
         with redirect_stdout(io.StringIO()):
-            zh._adopt_language_step(pathlib.Path("."))
+            zh._adopt_language_step(pathlib.Path())
         config = json.loads(pathlib.Path("zh.json").read_text(
             encoding="utf-8"))
         self.assertEqual(config["languages"], ["ar"])
@@ -107,7 +109,7 @@ class TestArabicProfile(TempCwd):
                                         encoding="utf-8")
         pathlib.Path("zh.json").write_text('{"languages": ["fr"]}\n',
                                            encoding="utf-8")
-        zh._adopt_language_step(pathlib.Path("."))
+        zh._adopt_language_step(pathlib.Path())
         config = json.loads(pathlib.Path("zh.json").read_text(
             encoding="utf-8"))
         self.assertEqual(config["languages"], ["fr"])
@@ -132,13 +134,13 @@ class TestHookScriptStateMore(TempCwd):
 
     def test_broken_script_fails(self):
         self._script("if [ ; then\n")
-        state, _detail = zh._hook_script_state(pathlib.Path("."))
+        state, _detail = zh._hook_script_state(pathlib.Path())
         self.assertEqual(state, "fail")
 
     def test_no_bash_skips(self):
         self._script("exit 0\n")
         with mock.patch.object(zh.shutil, "which", return_value=None):
-            state, _detail = zh._hook_script_state(pathlib.Path("."))
+            state, _detail = zh._hook_script_state(pathlib.Path())
         self.assertEqual(state, "skip")
 
 
@@ -147,7 +149,8 @@ class TestStagedRelevanceMore(TempCwd):
         self.assertTrue(zh._staged_relevant(Args(), lambda n: False))
 
     def test_tags_run_when_guide_staged(self):
-        args = Args(); args.staged = True
+        args = Args()
+        args.staged = True
         with mock.patch.object(zh, "staged_files",
                                return_value=["docs/STYLE_GUIDE.md"]), \
                 mock.patch.object(zh, "find_tool", return_value=None):
@@ -201,15 +204,15 @@ class TestBaselineMore(TempCwd):
                     1, "ERROR CRLF (ST-FMT-16): 7 in 2 file(s)")), \
                 mock.patch.object(zh.shutil, "which", return_value=None), \
                 redirect_stdout(io.StringIO()):
-            zh._adopt_baseline_step(pathlib.Path("."), False)
-            zh._adopt_baseline_step(pathlib.Path("."), False)
+            zh._adopt_baseline_step(pathlib.Path(), False)
+            zh._adopt_baseline_step(pathlib.Path(), False)
         counts = zh._load_baseline()
         self.assertEqual(counts, {"chars": 7})
 
     def test_adopt_baseline_step_no_tools_no_file(self):
         with mock.patch.object(zh, "find_tool", return_value=None), \
                 mock.patch.object(zh.shutil, "which", return_value=None):
-            zh._adopt_baseline_step(pathlib.Path("."), False)
+            zh._adopt_baseline_step(pathlib.Path(), False)
         self.assertFalse(pathlib.Path(zh.BASELINE_REL).exists())
 
     def test_classify_format_diagnostics(self):
@@ -225,7 +228,7 @@ class TestBaselineMore(TempCwd):
 class TestArabicMore(TempCwd):
     def test_no_arabic_no_config(self):
         pathlib.Path("A.cs").write_text("var s = 1;\n", encoding="utf-8")
-        zh._adopt_language_step(pathlib.Path("."))
+        zh._adopt_language_step(pathlib.Path())
         self.assertFalse(pathlib.Path("zh.json").exists())
 
     def test_unparseable_config_untouched(self):
@@ -233,7 +236,7 @@ class TestArabicMore(TempCwd):
         pathlib.Path("A.cs").write_text(arabic + "\n", encoding="utf-8")
         pathlib.Path("zh.json").write_text("{broken", encoding="utf-8")
         with redirect_stdout(io.StringIO()):
-            zh._adopt_language_step(pathlib.Path("."))
+            zh._adopt_language_step(pathlib.Path())
         self.assertEqual(pathlib.Path("zh.json").read_text(
             encoding="utf-8"), "{broken")
 
@@ -241,7 +244,7 @@ class TestArabicMore(TempCwd):
         vendor = pathlib.Path("node_modules")
         vendor.mkdir()
         (vendor / "A.cs").write_text(chr(0x645) + "\n", encoding="utf-8")
-        self.assertFalse(zh._detect_arabic(pathlib.Path(".")))
+        self.assertFalse(zh._detect_arabic(pathlib.Path()))
 
 
 class TestEmitMore(unittest.TestCase):

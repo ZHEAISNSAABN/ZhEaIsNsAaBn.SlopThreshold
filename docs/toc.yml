@@ -8,6 +8,8 @@
   href: first-review.md
 - name: Adopt in a repo
   href: adopt.md
+- name: Package profiles
+  href: profiles.md
 - name: SonarQube
   href: sonar.md
 - name: Troubleshooting

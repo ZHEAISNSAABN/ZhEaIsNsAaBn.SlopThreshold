@@ -31,7 +31,136 @@ Pick the shape that matches your repo:
 zh adopt app        # a .NET application
 zh adopt library    # a .NET library
 zh adopt frontend   # a web frontend
+zh adopt python     # a Python repo
 ```
+
+With no kind, adopt detects: a repo with `pyproject.toml` /
+`requirements*.txt` / `setup.py`, mostly `.py` files and no
+`.sln`/`.csproj` adopts as **python**. Python adoption writes a
+universal+Python `.editorconfig` (no .NET analyzer severities),
+`ruff.toml`, the Python style-guide starter and a Python quality
+workflow (ruff + mypy + unittest) — never `Directory.*`,
+`global.json` or `nuget.config`. Templates and smell levels work
+the same. In a Python repo `zh check` grades CI on ruff+tests
+presence, `drift` skips with a reason when Sonar is absent, and
+`zh doctor` reports the detected stack.
+
+Python repos also get a type gate, `zh types` (in `check`, `pr`
+and `release`; it skips with a reason when no Python project is
+detected, including in a monorepo where it targets the Python
+subroot). The default checker is **mypy**: zh ships pip-only, and
+mypy installs from PyPI beside it, supports `warn_unused_ignores`
+and per-invocation strict flags, and takes plugins — pyright's
+distribution needs Node, which a pip-only tool cannot assume. A
+project that already configures pyright (`pyrightconfig.json` or
+`[tool.pyright]`) and has it installed gets pyright instead; an
+existing mypy config (`mypy.ini`, `.mypy.ini`, `[tool.mypy]`) is
+respected as-is. The whole Python root runs under the project
+config, and `.py` files changed vs the base ref additionally run
+strict (`mypy --strict`, unused ignores included). A bare
+`# type: ignore` without an error code on a changed line fails.
+Legacy modules can be exempted from the strict pass only via
+`.slopthreshold/type-exemptions.txt` (one path per line, a
+`# reason` comment required); the list is a ratchet — growth vs
+the base ref fails, shrinking passes. A publishable package
+missing `py.typed` is a note, and a failure only for a declared
+library (`"kind": "library"` in `zh.json` or a
+`[tool.slopthreshold]` marker). Adopt writes `mypy.ini` only when
+no checker config exists, plus the exemptions starter, under the
+`python-types` feature group (minimal/full templates; existing
+adopters get it as a pending decision, default off; semi-smelly
+commits both files because CI and the ratchet need them tracked,
+non-smelly keeps them local). The generated Python workflow
+installs mypy pinned and runs the gate against the PR base.
+
+Python repos also get a dependency-truth gate, `zh deps` (in
+`check`, `pr` and `release`; it skips with a reason when no Python
+project is detected, and targets the Python subroot in a monorepo).
+Declared dependencies must match imported ones: when **deptry** is
+installed it runs in the Python root (DEP001–004, including
+transitive-only imports); otherwise built-in checks parse imports
+and compare them against `pyproject.toml` `[project]` dependencies
+and dependency-groups plus `requirements*.txt`, with the common
+import-name mapping (`yaml`→PyYAML, `PIL`→Pillow,
+`sklearn`→scikit-learn, …). Imported-but-undeclared and
+dev-group dependencies imported in shipped code fail;
+declared-but-never-imported only warns in the detail, because
+entry-point/plugin/CLI dependencies are legitimate false
+positives — and the built-in path states its limit: transitive-only
+imports need deptry. The lockfile must be fresh: `uv.lock` is
+verified with `uv lock --check` when uv is installed (noted as
+unverified when it is not), a fully pinned `requirements.txt`
+counts as lockfile-equivalent, and no lockfile at all fails for an
+app while staying a note for a library (kind from `zh.json`
+`"kind"`, else a publishable `[project]` name means library).
+Packages **added in the diff** face an anti-slopsquatting gate:
+a near-name of a popular package (embedded top-PyPI list;
+Damerau-Levenshtein distance 1 — `reqeusts` — or a digit
+prefix/suffix trick fails, distance 2 warns) and a missing purpose
+comment in the manifest both fail, so whoever adds a dependency
+says why, in the diff. Existence on PyPI is checked only with
+`ZH_ONLINE=1` or `--online`; the default gate is deterministic and
+offline and says existence is unverified. Vulnerability audit is
+CI's job: the generated Python workflow runs **pip-audit** pinned
+on every PR, and adopt (full template, `ci-workflows` group —
+skipped under semi/non-smelly like every GitHub-only group) also
+writes a weekly scheduled `deps-audit.yml`, because new CVEs land
+against unchanged code between PRs. `zh doctor` reports
+deptry/pip-audit presence and lockfile state.
+
+Every repo also gets an agent-config security gate, `zh agent-config`
+(in `check`, `pr` and `release`, all stacks; it skips with a reason
+when no agent config is present). Agent instruction and config files
+are executable surface — an agent obeys `AGENTS.md`/`CLAUDE.md`,
+launches `.mcp.json` servers, runs hooks and honors permission
+allowlists — so a change to them is reviewed like code. Two findings
+**fail**: invisible Unicode in agent config, root instruction files
+and `skills/**/SKILL.md` (zero-widths U+200B–200F, bidi controls
+U+202A–202E/U+2066–2069, word joiner and invisible operators
+U+2060–2064, soft hyphen U+00AD, variation selectors U+FE00–FE0F,
+tag characters U+E0000–E007F, and U+FEFF anywhere but a leading BOM;
+reported as `file:line` + codepoint, with `chars_allow` globs in
+`zh.json` as the file-level escape) and instruction-like HTML
+comments in those files outside managed `zh-hooks` blocks. Three
+changes **warn by name** in the detail instead of failing — MCP
+servers added/changed/removed in `.mcp.json` (name plus
+command/args/URL), hook files changed (`.githooks/`,
+`.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`),
+and permission widening (new `permissions.allow` entries,
+auto-approval modes/flags, weakened Codex approval/sandbox settings)
+— because the gate cannot see the owner approval that CODEOWNERS
+forces, and a permanent red would block legitimate owner-approved
+changes forever. The warning names the change so review cannot miss
+it. `docs/**` is not loaded as agent instructions and stays out of
+scope unless `zh.json` sets `"agent_config_include_docs": true`.
+The adopt `codeowners` group (full template) now covers the agent
+surface too — `/AGENTS.md`, `/CLAUDE.md`, `/.mcp.json`, `/.claude/`,
+`/.codex/`, `/.cursor/rules/` beside workflows, hooks and gate
+wiring. Existing adopters keep their recorded decision (the group
+was already decided; the new paths ride it), and re-running
+`zh adopt` updates the managed CODEOWNERS block in place. `zh doctor`
+reports the agent-config files found and whether CODEOWNERS covers
+the agent paths.
+
+The adopted `ruff.toml` pins an **explicit rule selection** (E/F
+basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
+RUF, I) — never `ALL` and never Ruff's defaults, which widened
+from 59 to 413 rules in Ruff 0.16 and would silently change the
+gate on upgrade. Keep the Ruff version identical everywhere it
+runs — lockfile, pre-commit and CI pin the same version (pin
+parity) and bump them together. Test files keep unittest style:
+PT009/PT027 are ignored for `tools/test_*.py` only, with the
+reason recorded in the file.
+
+Adopt is stack-aware in monorepos: it detects subproject roots
+(solution, `angular.json`/`package.json`, Python markers) and
+places each stack's files at its own root — the frontend pack
+under the frontend root (e.g. `Front/Online/GeneralMotors/`),
+`Directory.*`/`global.json`/`nuget.config` at the solution root,
+`ruff.toml` only where a Python project exists. Stacks that are
+not present are skipped, and the plan shows the placed paths.
+One root `.editorconfig` governs subroots, so no per-stack copies
+are written.
 
 `zh adopt` installs the packs and starter files into your repo: the
 EditorConfig pack (analyzer severities and size caps), the project
@@ -60,7 +189,7 @@ writing anything:
   until you do.
 
 Adopt also records a violation baseline in
-`.slopthreshold/baseline.json`: pre-existing chars/format debt is
+`.slopthreshold/baseline.json`: pre-existing chars/format/health debt is
 grandfathered and whole-repo checks fail only when the count grows
 (`zh adopt --force` re-baselines; `zh doctor` shows the baseline).
 Hook and staged checks judge the change itself — findings on
@@ -85,7 +214,10 @@ choices decide what adopt writes and where it lives:
 - **Template** — which feature groups are on: `stealth`, `minimal`
   or `full`. Groups: gitignore catalog, editorconfig, hooks wiring,
   CI workflows, CODEOWNERS, dependabot, baseline, lockfiles, docs,
-  style guide, skill install.
+  style guide, skill install, python-types, legacy-warn
+  (stealth only: health/format stop-hook failures warn, not block),
+  package-profile (minimal/full: preferred packages + usage rules
+  copied whole; see [Package profiles](profiles.md)).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
   contract — `zh.json`, the project style guide and `.editorconfig` —
@@ -209,7 +341,7 @@ invent around.
 ## 4. Check and gate
 
 ```bash
-zh check   # tags, characters, CI config, package health, format, lint, secrets, drift
+zh check   # tags, characters, CI config, package health, format, lint, secrets, drift, types, deps, agent-config
 zh pr      # zh check + build + test — what CI runs
 ```
 
