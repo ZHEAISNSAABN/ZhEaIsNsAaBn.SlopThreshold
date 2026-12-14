@@ -103,6 +103,9 @@ PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
 PYPROJECT_TOML = "pyproject.toml"
+GIT_QUOTEPATH = "core.quotepath=false"
+UV_LOCK = "uv.lock"
+QUOTED_SPEC_RE = r'"([^"]+)"|\'([^\']+)\''
 RUFF_TOML = "ruff.toml"
 ANGULAR_JSON = "angular.json"
 JSON_SUFFIX = ".json"
@@ -881,7 +884,7 @@ def _changed_lines(staged_mode):
     """{path: {line numbers}} added/changed vs HEAD (staged) or
     working tree vs HEAD (--diff). Untracked files count as fully
     changed in working-tree mode."""
-    cmd = ["git", "-c", "core.quotepath=false", "diff", "-U0", "--no-color"]
+    cmd = ["git", "-c", GIT_QUOTEPATH, "diff", "-U0", "--no-color"]
     cmd += ["--cached"] if staged_mode else ["HEAD"]
     code, out = run(cmd)
     if code != 0:
@@ -1487,7 +1490,7 @@ def _changed_py_lines(args):
         changed = _changed_lines(True)
     else:
         base, _degraded = _health_base_ref(getattr(args, "base", None))
-        code, out = run(["git", "-c", "core.quotepath=false", "diff",
+        code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
                          "-U0", "--no-color", base, "--", "*.py"])
         changed = _parse_diff_hunks(out) if code == 0 else {}
         _add_untracked_files(changed)
@@ -1818,7 +1821,7 @@ _POPULAR_PACKAGES = (
     "groq", "cohere", "mistralai", "replicate", "elevenlabs",
 )
 
-_LOCKFILE_NAMES = ("uv.lock", "poetry.lock", "Pipfile.lock",
+_LOCKFILE_NAMES = (UV_LOCK, "poetry.lock", "Pipfile.lock",
                    "pdm.lock", "pylock.toml")
 
 
@@ -1876,6 +1879,16 @@ def _parse_requirements_text(text):
     return entries
 
 
+def _record_line_purposes(purposes, raw, pending):
+    comment = raw.partition("#")[2] if "#" in raw else ""
+    for double, single in re.findall(QUOTED_SPEC_RE, raw):
+        name = _req_name(double or single)
+        if name and name not in purposes:
+            purpose = _purpose_of(comment) or pending
+            if purpose:
+                purposes[name] = purpose
+
+
 def _manifest_purposes(text):
     """{dist: purpose} from quoted specs + comments in a manifest."""
     purposes, pending = {}, ""
@@ -1884,17 +1897,22 @@ def _manifest_purposes(text):
         if stripped.startswith("#"):
             pending = _purpose_of(stripped)
             continue
-        quoted = re.findall(r'"([^"]+)"|\'([^\']+)\'', raw)
-        comment = raw.partition("#")[2] if "#" in raw else ""
-        for double, single in quoted:
-            name = _req_name(double or single)
-            if name and name not in purposes:
-                purpose = _purpose_of(comment) or pending
-                if purpose:
-                    purposes[name] = purpose
+        _record_line_purposes(purposes, raw, pending)
         if stripped:
             pending = ""
     return purposes
+
+
+def _fallback_bucket(section, key, blob, main, dev, optional):
+    names = {_req_name(a or b) for a, b in
+             re.findall(QUOTED_SPEC_RE, blob)}
+    names.discard(None)
+    if section == "project" and key == "dependencies":
+        main |= names
+    elif section == "project.optional-dependencies":
+        optional |= names
+    elif section in ("dependency-groups", "tool.uv"):
+        dev |= names
 
 
 def _pyproject_deps_fallback(text):
@@ -1915,15 +1933,8 @@ def _pyproject_deps_fallback(text):
             while "]" not in blob and i + 1 < len(lines):
                 i += 1
                 blob += " " + lines[i]
-            names = {_req_name(a or b) for a, b in
-                     re.findall(r'"([^"]+)"|\'([^\']+)\'', blob)}
-            names.discard(None)
-            if section == "project" and assign.group(1) == "dependencies":
-                main |= names
-            elif section == "project.optional-dependencies":
-                optional |= names
-            elif section in ("dependency-groups", "tool.uv"):
-                dev |= names
+            _fallback_bucket(section, assign.group(1), blob,
+                             main, dev, optional)
         i += 1
     name_match = re.search(
         r"\[project\][^\[]*?^\s*name\s*=\s*[\"']([^\"']+)[\"']",
@@ -1954,6 +1965,13 @@ def _pyproject_deps(text):
     tool = data.get("tool") or {}
     uv = tool.get("uv") or {}
     dev |= {_req_name(s) for s in uv.get("dev-dependencies") or []}
+    _poetry_deps(tool, main, dev)
+    for bucket in (main, dev, optional):
+        bucket.discard(None)
+    return main, dev, optional, str(project.get("name") or "")
+
+
+def _poetry_deps(tool, main, dev):
     poetry = tool.get("poetry") or {}
     main |= {_norm_dist(k) for k in
              (poetry.get("dependencies") or {}) if k != "python"}
@@ -1961,9 +1979,6 @@ def _pyproject_deps(text):
         dev |= {_norm_dist(k) for k in
                 ((group or {}).get("dependencies") or {})
                 if k != "python"}
-    for bucket in (main, dev, optional):
-        bucket.discard(None)
-    return main, dev, optional, str(project.get("name") or "")
 
 
 def _is_dev_requirements(name):
@@ -2080,6 +2095,22 @@ def _dist_candidates(module):
     return candidates
 
 
+def _shipped_import_problem(module, stdlib, local, main, dev_only):
+    if module in stdlib or module in local or module == "__future__":
+        return ""
+    candidates = _dist_candidates(module)
+    if candidates & main:
+        return ""
+    if candidates & dev_only:
+        return (f"dev dependency {min(candidates & dev_only)} "
+                f"imported in shipped code (import {module}); move "
+                "it to [project] dependencies")
+    guess = _IMPORT_TO_DIST.get(module, module)
+    return (f"imported but not declared: {module} (declare "
+            f"{guess} in pyproject/requirements, or remove "
+            "the import)")
+
+
 def _deps_import_findings(root, declared):
     """Built-in import truth: (problems, notes)."""
     shipped, everything, broken = _scan_imports(root)
@@ -2089,23 +2120,10 @@ def _deps_import_findings(root, declared):
     dev_only = declared["dev"] - main
     problems, notes = [], []
     for module in sorted(shipped):
-        if module in stdlib or module in local \
-                or module == "__future__":
-            continue
-        candidates = _dist_candidates(module)
-        if candidates & main:
-            continue
-        if candidates & dev_only:
-            problems.append(
-                f"dev dependency {sorted(candidates & dev_only)[0]} "
-                f"imported in shipped code (import {module}); move "
-                "it to [project] dependencies")
-        else:
-            guess = _IMPORT_TO_DIST.get(module, module)
-            problems.append(
-                f"imported but not declared: {module} (declare "
-                f"{guess} in pyproject/requirements, or remove "
-                "the import)")
+        problem = _shipped_import_problem(
+            module, stdlib, local, main, dev_only)
+        if problem:
+            problems.append(problem)
     imported_dists = set()
     for module in everything:
         imported_dists |= _dist_candidates(module)
@@ -2169,40 +2187,25 @@ def _pinned_requirements(declared):
     return pinned_req, notes
 
 
-def _lockfile_findings(root, declared, quiet=False):
-    """(problems, notes, state) for lockfile presence/freshness."""
-    base = pathlib.Path(root)
-    problems = []
-    locks = [name for name in _LOCKFILE_NAMES
-             if (base / name).is_file()]
-    pinned_req, notes = _pinned_requirements(declared)
-    if "uv.lock" in locks:
-        if shutil.which("uv"):
-            code, out = run(["uv", "lock", "--check"],
-                            cwd=None if root == "." else root)
-            if code != 0:
-                if out and not quiet:
-                    print(out)
-                problems.append(
-                    "uv.lock is stale vs pyproject.toml "
-                    "(uv lock --check failed); run uv lock")
-            else:
-                notes.append("uv.lock fresh (uv lock --check)")
-        else:
-            notes.append("warn: uv.lock present, freshness "
-                         "unverified (uv not installed; CI or a "
-                         "uv-equipped machine decides)")
-    for lock in locks:
-        if lock != "uv.lock":
-            notes.append(f"{lock} present, freshness unverified "
-                         "(no checker wired for it)")
-    if pinned_req:
-        notes.append(f"{pinned_req} fully pinned "
-                     "(lockfile-equivalent)")
-    state = ", ".join(locks) or (
-        f"{pinned_req} pinned" if pinned_req else "no lockfile")
-    if locks or pinned_req:
-        return problems, notes, state
+def _uv_lock_freshness(root, quiet, problems, notes):
+    if not shutil.which("uv"):
+        notes.append("warn: uv.lock present, freshness "
+                     "unverified (uv not installed; CI or a "
+                     "uv-equipped machine decides)")
+        return
+    code, out = run(["uv", "lock", "--check"],
+                    cwd=None if root == "." else root)
+    if code != 0:
+        if out and not quiet:
+            print(out)
+        problems.append(
+            "uv.lock is stale vs pyproject.toml "
+            "(uv lock --check failed); run uv lock")
+    else:
+        notes.append("uv.lock fresh (uv lock --check)")
+
+
+def _missing_lockfile(declared, problems, notes):
     total = len(declared["main"] | declared["dev"]
                 | declared["optional"])
     if total == 0:
@@ -2216,6 +2219,29 @@ def _lockfile_findings(root, declared, quiet=False):
             "no lockfile for an app: add uv.lock (uv lock) or a "
             "fully pinned requirements.txt so deploys are "
             "reproducible")
+
+
+def _lockfile_findings(root, declared, quiet=False):
+    """(problems, notes, state) for lockfile presence/freshness."""
+    base = pathlib.Path(root)
+    problems = []
+    locks = [name for name in _LOCKFILE_NAMES
+             if (base / name).is_file()]
+    pinned_req, notes = _pinned_requirements(declared)
+    if UV_LOCK in locks:
+        _uv_lock_freshness(root, quiet, problems, notes)
+    for lock in locks:
+        if lock != UV_LOCK:
+            notes.append(f"{lock} present, freshness unverified "
+                         "(no checker wired for it)")
+    if pinned_req:
+        notes.append(f"{pinned_req} fully pinned "
+                     "(lockfile-equivalent)")
+    state = ", ".join(locks) or (
+        f"{pinned_req} pinned" if pinned_req else "no lockfile")
+    if locks or pinned_req:
+        return problems, notes, state
+    _missing_lockfile(declared, problems, notes)
     return problems, notes, state
 
 
@@ -2243,28 +2269,32 @@ def _edit_distance(a, b, cap=2):
     return rows[-1][-1]
 
 
+def _squat_variant(norm):
+    """Separator/digit slopsquat problem text, or ""."""
+    squashed = norm.replace("-", "")
+    for popular in _POPULAR_PACKAGES:
+        if squashed == popular.replace("-", ""):
+            return (f"new package {norm} is a separator variant of "
+                    f"popular {popular} (slopsquat pattern); if you "
+                    f"meant {popular}, spell it exactly")
+        trick = re.fullmatch(
+            re.escape(popular) + r"[0-9]+|[0-9]+" + re.escape(popular),
+            norm)
+        if trick:
+            return (f"new package {norm} is popular {popular} with a "
+                    "digit prefix/suffix (slopsquat pattern)")
+    return ""
+
+
 def _near_name_findings(name):
     """Anti-slopsquat near-name check: (problems, notes)."""
     norm = _norm_dist(name)
     if norm in _POPULAR_PACKAGES:
         return [], []
     problems, notes = [], []
-    squashed = norm.replace("-", "")
-    for popular in _POPULAR_PACKAGES:
-        if squashed == popular.replace("-", ""):
-            problems.append(
-                f"new package {norm} is a separator variant of "
-                f"popular {popular} (slopsquat pattern); if you "
-                f"meant {popular}, spell it exactly")
-            return problems, notes
-        trick = re.fullmatch(
-            re.escape(popular) + r"[0-9]+|[0-9]+" + re.escape(popular),
-            norm)
-        if trick:
-            problems.append(
-                f"new package {norm} is popular {popular} with a "
-                "digit prefix/suffix (slopsquat pattern)")
-            return problems, notes
+    variant = _squat_variant(norm)
+    if variant:
+        return [variant], notes
     if len(norm) >= 4:
         nearest = min(
             ((d, p) for p in _POPULAR_PACKAGES if len(p) >= 4
@@ -2307,8 +2337,7 @@ def _added_spec_names(path, diff_text):
             continue
         body = line[1:]
         if pathlib.Path(path).name == PYPROJECT_TOML:
-            for double, single in re.findall(
-                    r'"([^"]+)"|\'([^\']+)\'', body):
+            for double, single in re.findall(QUOTED_SPEC_RE, body):
                 name = _req_name(double or single)
                 if name:
                     names.add(name)
@@ -2317,6 +2346,30 @@ def _added_spec_names(path, diff_text):
             if name:
                 names.add(name)
     return names
+
+
+def _new_in_manifest(path, base, staged):
+    """(added names, base names, warn note) for one manifest."""
+    tracked, _out = run(["git", "ls-files", "--error-unmatch",
+                         "--", path])
+    if tracked != 0:
+        try:
+            current_text = pathlib.Path(path).read_text(
+                encoding="utf-8", errors="ignore")
+        except OSError:
+            current_text = ""
+        return _declared_in_text(path, current_text), set(), ""
+    diff_cmd = ["git", "-c", GIT_QUOTEPATH, "diff",
+                "-U0", "--no-color", "--cached" if staged else base]
+    code, diff_text = run([*diff_cmd, "--", path])
+    if code != 0:
+        return set(), set(), (
+            "warn: new-package gate could not diff "
+            f"{path} vs {base} (not a git checkout?)")
+    added = _added_spec_names(path, diff_text)
+    code, base_text = run(["git", "show", f"{base}:{path}"])
+    at_base = _declared_in_text(path, base_text) if code == 0 else set()
+    return added, at_base, ""
 
 
 def _new_packages(args, root, declared):
@@ -2332,32 +2385,11 @@ def _new_packages(args, root, declared):
             getattr(args, "base", None))
     added_all, base_all, notes = set(), set(), []
     for path in paths:
-        tracked, _out = run(["git", "ls-files", "--error-unmatch",
-                             "--", path])
-        if tracked != 0:
-            try:
-                current_text = pathlib.Path(path).read_text(
-                    encoding="utf-8", errors="ignore")
-            except OSError:
-                current_text = ""
-            added_all |= _declared_in_text(path, current_text)
-            continue
-        diff_cmd = ["git", "-c", "core.quotepath=false", "diff",
-                    "-U0", "--no-color"]
-        if staged:
-            diff_cmd.append("--cached")
-        else:
-            diff_cmd.append(base)
-        code, diff_text = run([*diff_cmd, "--", path])
-        if code != 0:
-            notes.append(
-                "warn: new-package gate could not diff "
-                f"{path} vs {base} (not a git checkout?)")
-            continue
-        added_all |= _added_spec_names(path, diff_text)
-        code, base_text = run(["git", "show", f"{base}:{path}"])
-        if code == 0:
-            base_all |= _declared_in_text(path, base_text)
+        added, at_base, note = _new_in_manifest(path, base, staged)
+        added_all |= added
+        base_all |= at_base
+        if note:
+            notes.append(note)
     # Only names still declared count (a quoted project name or a
     # removed spec is not a new package), and a name declared in
     # any manifest at base is a move/bump, not a new package.
@@ -2380,7 +2412,7 @@ def _pypi_exists(name):
             return response.status == 200
     except urllib.error.HTTPError as exc:
         return False if exc.code == 404 else None
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, ValueError):
         return None
 
 
