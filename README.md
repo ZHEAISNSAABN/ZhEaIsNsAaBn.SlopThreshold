@@ -35,13 +35,50 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    Swap `-s slopthreshold-review` for your edition.
 3. **Run your first review:** open your AI tool in the repo and ask
    "Review this pull request with SlopThreshold."
-4. **Adopt it in a repo** so the automatic layers carry the load:
+4. **Install the `zh` CLI** (2.4.0). Bootstrap once, then plain
+   `zh` works anywhere:
 
    ```bash
-   pip install slopthreshold
+   pipx run slopthreshold self-install
+   # or: py -m pip install --user slopthreshold && zh self-install
+   zh doctor
+   ```
+
+   `zh self-install` puts a small delegating wrapper on PATH plus a
+   per-user global fallback in `~/.zh`. Inside a repo that pins zh
+   in `.venv-tools`, the wrapper runs the repo's pinned version;
+   outside one it runs the global fallback and says so, with its
+   version. `zh update` refreshes the global fallback only — a
+   repo's local version never moves on its own; `zh update --local`
+   moves its pin to the global version explicitly.
+   `zh self-uninstall` removes the wrapper.
+5. **Adopt it in a repo** so the automatic layers carry the load.
+   In a terminal, `zh adopt` opens a checkbox editor over the
+   feature groups; templates pre-select, you adjust:
+
+   ```bash
    zh adopt app
    zh check
    ```
+
+   Two choices are recorded in `zh.json` and respected on every
+   update: the **template** (`stealth`, `minimal` or `full` —
+   which feature groups are on) and the **smell** (where artifacts
+   live). `smelly` commits everything, for your own repos.
+   `semi-smelly` commits only the contract — `zh.json`, the project
+   style guide, `.editorconfig` — and keeps the machinery local.
+   `non-smelly` commits nothing and touches nothing shared, for
+   employer and client repos. Agents use the non-interactive form,
+   which records identical decisions:
+   `zh adopt app --template stealth --smell non-smelly`.
+   `zh adopt app --plan` shows groups and files and writes nothing.
+   A feature group added in a newer version arrives as a pending
+   decision, default off — updates never add anything you did not
+   agree to.
+
+   Removing an adoption is `zh purge`: plan by default,
+   `--yes` removes the local machinery, `--tracked` also removes
+   committed artifacts and stages the deletions for your own commit.
 
 The docs walk through each step: choosing an edition, installing,
 reading your first report, adopting, SonarQube setup, and

@@ -144,7 +144,10 @@ or surgically un-blocks them (zh blocks leave shared files like
 and prints the staged diff summary — the commit is yours, with your
 message, unless `--commit` says otherwise. Purge refuses when an
 affected tracked path has uncommitted edits, naming the paths, so it
-cannot eat work it cannot tell apart from its own deletions. In a
+cannot eat work it cannot tell apart from its own deletions. Every
+purge delete and write first proves the resolved target is inside
+the repo root and refuses anything outside it, symlinks included.
+In a
 non-smelly repo `zh purge --yes` returns the repo to its
 pre-adoption state with a clean `git status`. The global wrapper is
 a separate, per-user thing: `zh self-uninstall [--purge]`.
