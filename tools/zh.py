@@ -116,6 +116,9 @@ CLAUDE_SETTINGS_REL = ".claude/settings.json"
 CODEX_HOOKS_REL = ".codex/hooks.json"
 AGENTS_MD_NAME = "AGENTS.md"
 CLAUDE_MD_NAME = "CLAUDE.md"
+SKILL_MD_NAME = "SKILL.md"
+MCP_JSON_NAME = ".mcp.json"
+GITHOOKS_NAME = ".githooks"
 AGENTS_IMPORT = "@AGENTS.md"
 SLOPTHRESHOLD_DIR = ".slopthreshold"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
@@ -2499,11 +2502,11 @@ def _skill_dirs(root):
     """Skill directories under root: root itself when it is a skill, else
     every immediate subdirectory carrying a SKILL.md."""
     root = pathlib.Path(root)
-    if (root / "SKILL.md").is_file():
+    if (root / SKILL_MD_NAME).is_file():
         return [root]
     if not root.is_dir():
         return []
-    return sorted(d for d in root.iterdir() if (d / "SKILL.md").is_file())
+    return sorted(d for d in root.iterdir() if (d / SKILL_MD_NAME).is_file())
 
 
 def _skillspector_scan(cli, skill_dir, out_dir):
@@ -2622,7 +2625,7 @@ def check_git(args):
 # "agent_config_include_docs": true. zh.json chars_allow globs exempt
 # a file from the invisible-Unicode scan (same escape as zh chars).
 
-_AGENT_ROOT_FILES = (AGENTS_MD_NAME, CLAUDE_MD_NAME, ".mcp.json")
+_AGENT_ROOT_FILES = (AGENTS_MD_NAME, CLAUDE_MD_NAME, MCP_JSON_NAME)
 _AGENT_DIRS = (".claude", ".codex", ".cursor")
 _AGENT_SKIP_DIRS = {".git", "node_modules", ".venv", ".venv-tools",
                     "__pycache__"}
@@ -2682,7 +2685,7 @@ def _agent_config_files(root=None):
     skills = root / "skills"
     if skills.is_dir():
         found += [p.relative_to(root).as_posix()
-                  for p in sorted(skills.rglob("SKILL.md"))
+                  for p in sorted(skills.rglob(SKILL_MD_NAME))
                   if p.is_file()]
     if ZH_CONFIG.get("agent_config_include_docs") is True:
         docs = root / "docs"
@@ -2775,12 +2778,12 @@ def _changed_vs_base(base, rel):
 
 
 def _mcp_diff_warnings(base):
-    path = pathlib.Path(".mcp.json")
+    path = pathlib.Path(MCP_JSON_NAME)
     if not path.is_file():
         return []
     current = _mcp_servers(path.read_text(
         encoding="utf-8-sig", errors="ignore"))
-    old_text = _base_text(base, ".mcp.json")
+    old_text = _base_text(base, MCP_JSON_NAME)
     old = _mcp_servers(old_text) if old_text is not None else {}
     warnings = []
     for name, spec in sorted(current.items()):
@@ -2802,7 +2805,7 @@ def _mcp_diff_warnings(base):
 
 def _hook_diff_warnings(base):
     candidates = list(_HOOK_FILES)
-    hooks_dir = pathlib.Path(".githooks")
+    hooks_dir = pathlib.Path(GITHOOKS_NAME)
     if hooks_dir.is_dir():
         candidates += [p.as_posix() for p in sorted(hooks_dir.iterdir())
                        if p.is_file()]
@@ -2837,44 +2840,56 @@ def _allow_entries(text):
     return entries, data if isinstance(data, dict) else {}
 
 
-def _permission_diff_warnings(base):
+def _claude_permission_warnings(base):
     warnings = []
     rel = CLAUDE_SETTINGS_REL
-    if pathlib.Path(rel).is_file():
-        new_text = pathlib.Path(rel).read_text(
-            encoding="utf-8-sig", errors="ignore")
-        old_text = _base_text(base, rel) or "{}"
-        new_allow, new_data = _allow_entries(new_text)
-        old_allow, old_data = _allow_entries(old_text)
-        for entry in sorted(new_allow - old_allow):
+    if not pathlib.Path(rel).is_file():
+        return warnings
+    new_text = pathlib.Path(rel).read_text(
+        encoding="utf-8-sig", errors="ignore")
+    old_text = _base_text(base, rel) or "{}"
+    new_allow, new_data = _allow_entries(new_text)
+    old_allow, old_data = _allow_entries(old_text)
+    for entry in sorted(new_allow - old_allow):
+        warnings.append(
+            f"warn: {rel} widens permissions.allow with "
+            f"{entry!r} - owner review required (CODEOWNERS)")
+    new_mode = (new_data.get("permissions") or {}).get(
+        "defaultMode")
+    old_mode = (old_data.get("permissions") or {}).get(
+        "defaultMode")
+    if new_mode != old_mode and new_mode in (
+            "bypassPermissions", "acceptEdits"):
+        warnings.append(
+            f"warn: {rel} sets permissions.defaultMode to "
+            f"{new_mode} - owner review required (CODEOWNERS)")
+    for key in _PERMISSION_WIDENING_KEYS:
+        if key in new_text and key not in old_text:
             warnings.append(
-                f"warn: {rel} widens permissions.allow with "
-                f"{entry!r} - owner review required (CODEOWNERS)")
-        new_mode = (new_data.get("permissions") or {}).get(
-            "defaultMode")
-        old_mode = (old_data.get("permissions") or {}).get(
-            "defaultMode")
-        if new_mode != old_mode and new_mode in (
-                "bypassPermissions", "acceptEdits"):
-            warnings.append(
-                f"warn: {rel} sets permissions.defaultMode to "
-                f"{new_mode} - owner review required (CODEOWNERS)")
-        for key in _PERMISSION_WIDENING_KEYS:
-            if key in new_text and key not in old_text:
-                warnings.append(
-                    f"warn: {rel} adds {key} - owner review "
-                    "required (CODEOWNERS)")
-    codex = pathlib.Path(".codex/config.toml")
-    if codex.is_file():
-        new_text = codex.read_text(encoding="utf-8", errors="ignore")
-        old_text = _base_text(base, ".codex/config.toml") or ""
-        for needle in ('approval_policy = "never"',
-                       'sandbox_mode = "danger-full-access"'):
-            if needle in new_text and needle not in old_text:
-                warnings.append(
-                    f"warn: .codex/config.toml adds {needle} - "
-                    "owner review required (CODEOWNERS)")
+                f"warn: {rel} adds {key} - owner review "
+                "required (CODEOWNERS)")
     return warnings
+
+
+def _codex_permission_warnings(base):
+    warnings = []
+    codex = pathlib.Path(".codex/config.toml")
+    if not codex.is_file():
+        return warnings
+    new_text = codex.read_text(encoding="utf-8", errors="ignore")
+    old_text = _base_text(base, ".codex/config.toml") or ""
+    for needle in ('approval_policy = "never"',
+                   'sandbox_mode = "danger-full-access"'):
+        if needle in new_text and needle not in old_text:
+            warnings.append(
+                f"warn: .codex/config.toml adds {needle} - "
+                "owner review required (CODEOWNERS)")
+    return warnings
+
+
+def _permission_diff_warnings(base):
+    return (_claude_permission_warnings(base)
+            + _codex_permission_warnings(base))
 
 
 def _agent_relevant(name):
@@ -3493,7 +3508,7 @@ def _plan_pip(entries):
 
 
 def _plan_wiring(source, entries):
-    hooks_dir = source / "three-layer-wiring" / ".githooks"
+    hooks_dir = source / "three-layer-wiring" / GITHOOKS_NAME
     if hooks_dir.is_dir():
         for hook in sorted(hooks_dir.iterdir()):
             if hook.is_file():
@@ -4618,7 +4633,7 @@ def _doctor_wiring_row():
                       "agent hooks + AGENTS.md block current; "
                       + script_detail + legacy_note)
     adopted = any((root / marker).exists() for marker in
-                  (".githooks", ZH_JSON_NAME, REQ_TOOLS_NAME, TOOLS_ZH_PY_REL))
+                  (GITHOOKS_NAME, ZH_JSON_NAME, REQ_TOOLS_NAME, TOOLS_ZH_PY_REL))
     detail = "; ".join(f"{name} {state}" for name, (state, _d)
                        in states.items() if state != "current")
     if not adopted and all(state == "missing" for state, _d in states.values()):
