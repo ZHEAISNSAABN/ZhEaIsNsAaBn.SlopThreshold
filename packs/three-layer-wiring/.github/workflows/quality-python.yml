@@ -34,6 +34,23 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+      # Dependency audit (zh deps companion): pip-audit pinned, pin
+      # parity with zh PIP_AUDIT_PIN - bump together. Runs before
+      # test tools install so the audited environment is the
+      # project's own dependencies, not the tooling. The weekly
+      # deps-audit workflow repeats this between PRs, when new
+      # CVEs land against unchanged code.
+      - name: Dependency audit (pip-audit, pinned)
+        run: |
+          python3 -m pip install --quiet pip-audit==2.7.3
+          if [ -f requirements.txt ]; then
+            python3 -m pip-audit -r requirements.txt
+          elif grep -q '^\[project\]' pyproject.toml 2>/dev/null; then
+            python3 -m pip install --quiet .
+            python3 -m pip-audit --skip-editable
+          else
+            echo "no requirements.txt or [project] - nothing to audit"
+          fi
       - name: Install test tools (hash-pinned when the repo pins them)
         run: |
           if [ -f tools/requirements-test.txt ]; then

@@ -78,7 +78,14 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    including the `zh types` type gate (mypy by default — zh is
    pip-only and pyright needs Node; a pyright-configured project
    with pyright installed gets pyright). Changed files run
-   strict, legacy exemptions ratchet down only.
+   strict, legacy exemptions ratchet down only. `zh deps` holds
+   dependency truth: declared vs imported (deptry when installed,
+   built-in otherwise), lockfile freshness, and an
+   anti-slopsquatting gate on packages added in the diff
+   (near-name of a popular package or a missing purpose comment
+   fails; PyPI existence only with `--online`). The generated
+   Python CI runs pip-audit pinned, plus a weekly scheduled
+   deps-audit workflow.
    A feature group added in a newer version arrives as a pending
    decision, default off — updates never add anything you did not
    agree to.

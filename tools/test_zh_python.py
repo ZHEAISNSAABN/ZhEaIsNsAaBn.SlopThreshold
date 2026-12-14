@@ -101,7 +101,8 @@ class PythonAdoptPlanTests(unittest.TestCase):
         entries = []
         zh._plan_ci_workflows(ROOT / "packs", entries, kind="python")
         self.assertEqual([e["dst"] for e in entries],
-                         [".github/workflows/quality.yml"])
+                         [".github/workflows/quality.yml",
+                          ".github/workflows/deps-audit.yml"])
         text = zh._entry_bytes(entries[0]).decode()
         self.assertIn("ruff", text)
         self.assertIn("unittest", text)
