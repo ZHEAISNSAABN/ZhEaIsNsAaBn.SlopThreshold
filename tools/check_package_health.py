@@ -35,8 +35,8 @@ import urllib.error
 import urllib.parse
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from safe_paths import read_text_under, resolve_under, write_text_under  # noqa: E402
-from http_util import open_https  # noqa: E402
+from http_util import open_https
+from safe_paths import read_text_under, resolve_under, write_text_under
 
 PERMISSIVE = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD"}
 COMPAT_TFMS = {"netstandard2.0", "netstandard2.1"}
@@ -101,7 +101,7 @@ def _github_cache():
 
 def _github_cache_store(key, data):
     cache = _github_cache()
-    cache[key] = {"date": datetime.date.today().isoformat(), "data": data}
+    cache[key] = {"date": datetime.datetime.now(tz=datetime.timezone.utc).date().isoformat(), "data": data}
     with contextlib.suppress(OSError):
         path = _cache_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,7 +121,7 @@ def fetch_github(owner, repo):
     cached = _github_cache().get(key)
     if isinstance(cached, dict) and isinstance(cached.get("data"), dict):
         try:
-            age = (datetime.date.today()
+            age = (datetime.datetime.now(tz=datetime.timezone.utc).date()
                    - datetime.date.fromisoformat(cached["date"])).days
         except (KeyError, TypeError, ValueError):
             age = None
@@ -193,7 +193,7 @@ def _fetch_github_live(owner, repo):
         issues, _ = http_json(
             f"https://api.github.com/repos/{owner}/{repo}/issues?state=open&sort=created&direction=desc&per_page=10",
             gh_headers())
-        cutoff = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
+        cutoff = (datetime.datetime.now(tz=datetime.timezone.utc).date() - datetime.timedelta(days=30)).isoformat()
         data["unanswered_recent"] = sum(
             1 for i in issues if "pull_request" not in i and i.get("comments", 0) == 0 and i["created_at"][:10] < cutoff)
     return data
@@ -586,10 +586,12 @@ def _parse_xml_root(text):
     import xml.etree.ElementTree as ET
     data = text.encode("utf-8")
     try:
-        return ET.fromstring(data)
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        return ET.fromstring(data)  # noqa: S314
     except ET.ParseError:
         try:
-            return ET.fromstring(b"<Project>" + data + b"</Project>")
+            # S314: parses local repo XML (csproj/props/config), not untrusted input
+            return ET.fromstring(b"<Project>" + data + b"</Project>")  # noqa: S314
         except ET.ParseError:
             return None
 
@@ -717,12 +719,12 @@ def apply_bypass(package_id, verdict, reasons, exemptions, today):
     try:
         review_date = datetime.date.fromisoformat(review)
     except ValueError:
-        return verdict, reasons + [f"bypass for {package_id} has no valid review date; FAIL stands"]
+        return verdict, [*reasons, f"bypass for {package_id} has no valid review date; FAIL stands"]
     if not approver:
-        return verdict, reasons + [f"bypass for {package_id} has no approver; FAIL stands"]
+        return verdict, [*reasons, f"bypass for {package_id} has no approver; FAIL stands"]
     if review_date < today:
-        return verdict, reasons + [f"bypass for {package_id} expired {review}; FAIL stands"]
-    return "WARN", reasons + [f"FAIL downgraded by recorded bypass (approved: {approver}, review: {review})"]
+        return verdict, [*reasons, f"bypass for {package_id} expired {review}; FAIL stands"]
+    return "WARN", [*reasons, f"FAIL downgraded by recorded bypass (approved: {approver}, review: {review})"]
 
 
 def fetch_nuspec_facts(package_id, version):
@@ -759,7 +761,8 @@ def _nuget_config_sources(path):
     disabledPackageSources entries with value="true"."""
     import xml.etree.ElementTree as ET
     try:
-        root = ET.fromstring(path.read_bytes())
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        root = ET.fromstring(path.read_bytes())  # noqa: S314
     except (OSError, ET.ParseError):
         return None  # unreadable config: unknown, not "no sources"
     disabled = set()
@@ -826,7 +829,8 @@ def discover_repo_tfms(root="."):
         if not path.is_file():
             continue
         try:
-            tree = ET.fromstring(path.read_bytes())
+            # S314: parses local repo XML (csproj/props/config), not untrusted input
+            tree = ET.fromstring(path.read_bytes())  # noqa: S314
         except (OSError, ET.ParseError):
             continue
         for elem in tree.iter():
@@ -992,7 +996,7 @@ def _write_evidence_if_requested(args, evidence, today):
 
 def main(argv=None):
     args = _parse_args(argv)
-    today = datetime.date.fromisoformat(args.today) if args.today else datetime.date.today()
+    today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(tz=datetime.timezone.utc).date()
     exemptions = load_exemptions(args.props or args.npm)
     results = []
     repo_tfms = discover_repo_tfms()

@@ -20,7 +20,7 @@ import sys
 import urllib.error
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from http_util import open_https  # noqa: E402
+from http_util import open_https
 
 SHA_PIN = re.compile(r"uses:\s*([^\s#]+)")
 # owner/repo[/path...]@<40-hex>: plain actions, subpath actions

@@ -14,7 +14,7 @@ class RedirectRefusedError(RuntimeError):
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args):  # noqa: D102 - refuse redirects
+    def redirect_request(self, *args):  # refuse redirects
         raise RedirectRefusedError("redirect refused; verify the endpoint")
 
 
@@ -41,9 +41,9 @@ def open_https(url, data=None, headers=None, timeout=30, opener=None, request_ho
     if scheme != "https":
         raise ValueError(f"refusing non-https URL: {url!r}")
     # Scheme validated above; this Request can only target https.
-    req = urllib.request.Request(url, data=data, headers=headers or {})  # noqa: S310 - https scheme enforced above
+    req = urllib.request.Request(url, data=data, headers=headers or {})  # noqa: S310 - https enforced above
     if request_hook is not None:
         request_hook(req)
     if opener is not None:
         return opener.open(req, timeout=timeout)
-    return urllib.request.urlopen(req, timeout=timeout)  # noqa: S310 - https scheme enforced above
+    return urllib.request.urlopen(req, timeout=timeout)  # noqa: S310 - https enforced above

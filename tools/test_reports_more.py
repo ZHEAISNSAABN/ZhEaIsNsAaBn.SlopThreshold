@@ -10,6 +10,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import typing
 import unittest
 from unittest import mock
 
@@ -195,7 +196,7 @@ HAS_REPORTLAB = importlib.util.find_spec("reportlab") is not None
 
 @unittest.skipUnless(HAS_REPORTLAB, "reportlab not installed")
 class ReportPdfTests(unittest.TestCase):
-    MANIFEST = {"project": {"name": "ZhEaIsNsAaBn.SlopThreshold", "version": "2.1.0",
+    MANIFEST: typing.ClassVar = {"project": {"name": "ZhEaIsNsAaBn.SlopThreshold", "version": "2.1.0",
                             "branch": "Dev", "commit": "abc123def456", "status": "passed"},
                 "reports": [{"title": "Health", "status": "pass", "summary": "exit code 0"}],
                 "coverage": {"percent": 87.5, "threshold": 80}}

@@ -27,8 +27,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import os
+import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
@@ -36,9 +36,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from safe_paths import read_text_under, resolve_under  # noqa: E402
-from http_util import open_https  # noqa: E402
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+from http_util import open_https
+from safe_paths import read_text_under, resolve_under
 
 BASE_URL = "https://sonar.hassanragai.dev"
 CONNECTOR_NAME = "custom.sonarqube"
@@ -48,7 +52,7 @@ BROWSER_UA = (
 )
 
 # House projects (keys verified against the live server).
-PROJECTS: Dict[str, str] = {
+PROJECTS: dict[str, str] = {
     "Essentials": "ZHEAISNSAABN_ZhEaIsNsAaBn.Essentials_46150f9b-9ffd-49a9-96d1-3241c6e39fd0",
     "Libraries.V1": "ZHEAISNSAABN_ZhEaIsNsAaBn.Libraries.V1_0acb29d0-de5a-4470-8561-ba6218da007b",
     "MarketPulse": "ZHEAISNSAABN_ZhEaIsNsAaBn.MarketPulse_294a1803-0b28-4363-bd29-bb25f32f9158",
@@ -60,7 +64,7 @@ PROJECTS: Dict[str, str] = {
 # projects), from editorconfig-pack/README.md. Keyed by short rule id.
 # Used only as a reference column in reports, never in trend maths.
 BASELINE_DATE = "2026-12-02"
-BASELINE_COUNTS: Dict[str, int] = {
+BASELINE_COUNTS: dict[str, int] = {
     "S2306": 82, "S6966": 51, "IDE0022": 20, "S3776": 16, "S3358": 16,
     "CA1031": 16, "S107": 14, "S4136": 12, "IDE0028": 8, "S2326": 8,
     "IDE0007": 7, "S101": 6, "S1192": 6, "S1135": 5, "S3267": 4,
@@ -115,14 +119,14 @@ def is_dotnet_rule(rule_key: str) -> bool:
 # Pure parsing / aggregation logic (no network)
 # --------------------------------------------------------------------------
 
-def parse_facet_rules(payload: Dict[str, Any]) -> Tuple[Dict[str, int], int, int]:
+def parse_facet_rules(payload: dict[str, Any]) -> tuple[dict[str, int], int, int]:
     """Extract per-rule counts from an /api/issues/search facets payload.
 
     Returns (counts, paging_total, facet_sum). Callers compare paging_total
     with facet_sum as an integrity check: if they differ the facet was
     truncated and counts must be rebuilt by paging the issues themselves.
     """
-    counts: Dict[str, int] = {}
+    counts: dict[str, int] = {}
     facet_sum = 0
     for facet in payload.get("facets", []):
         if facet.get("property") == "rules":
@@ -136,9 +140,9 @@ def parse_facet_rules(payload: Dict[str, Any]) -> Tuple[Dict[str, int], int, int
     return counts, paging_total, facet_sum
 
 
-def count_rules_from_issues(issues: Iterable[Dict[str, Any]]) -> Dict[str, int]:
+def count_rules_from_issues(issues: Iterable[dict[str, Any]]) -> dict[str, int]:
     """Fallback counter: tally the 'rule' field of raw issue objects."""
-    counts: Dict[str, int] = defaultdict(int)
+    counts: dict[str, int] = defaultdict(int)
     for issue in issues:
         rule = issue.get("rule")
         if rule:
@@ -151,12 +155,12 @@ _DIAGNOSTIC_RE = re.compile(
 )
 
 
-def _style_severity(text: str, key: str) -> Optional[str]:
+def _style_severity(text: str, key: str) -> str | None:
     match = re.search(rf"^\s*{re.escape(key)}\s*=\s*[^:\n]+:(\w+)", text, re.MULTILINE)
     return match.group(1).lower() if match else None
 
 
-def parse_editorconfig_severities(text: str) -> Dict[str, str]:
+def parse_editorconfig_severities(text: str) -> dict[str, str]:
     """Parse rule severities declared in an .editorconfig file.
 
     Primary source: ``dotnet_diagnostic.<RULE>.severity`` lines. A few IDE
@@ -171,7 +175,7 @@ def parse_editorconfig_severities(text: str) -> Dict[str, str]:
     Returns {short_rule_id: severity} with severity in
     error|warning|suggestion|silent|none|default (as written, lower-cased).
     """
-    severities: Dict[str, str] = {}
+    severities: dict[str, str] = {}
     for rule, severity in _DIAGNOSTIC_RE.findall(text):
         severities[rule] = severity.lower()
 
@@ -190,13 +194,13 @@ def parse_editorconfig_severities(text: str) -> Dict[str, str]:
 
 
 def aggregate_counts(
-    per_project: Dict[str, Dict[str, Dict[str, int]]]
-) -> Dict[str, Dict[str, Any]]:
+    per_project: dict[str, dict[str, dict[str, int]]]
+) -> dict[str, dict[str, Any]]:
     """Aggregate {project: {open|resolved: {rule: count}}} into per-rule totals.
 
     Returns {rule_key: {open, resolved, total, projects: {name: {open, resolved}}}}.
     """
-    totals: Dict[str, Dict[str, Any]] = {}
+    totals: dict[str, dict[str, Any]] = {}
     for project, split in per_project.items():
         for state in ("open", "resolved"):
             for rule, count in split.get(state, {}).items():
@@ -214,10 +218,10 @@ def aggregate_counts(
 class SnapshotData:
     """Mined inputs for one snapshot (counts, keys, rule metadata)."""
 
-    per_project: Dict[str, Dict[str, Dict[str, int]]]
-    project_keys: Dict[str, str]
-    rule_metadata: Dict[str, Dict[str, str]]
-    editorconfig_severities: Dict[str, str]
+    per_project: dict[str, dict[str, dict[str, int]]]
+    project_keys: dict[str, str]
+    rule_metadata: dict[str, dict[str, str]]
+    editorconfig_severities: dict[str, str]
 
 
 @dataclass
@@ -225,16 +229,16 @@ class SnapshotMeta:
     """Provenance recorded beside the mined counts in a snapshot."""
 
     editorconfig_path: str = ""
-    server: Optional[Dict[str, str]] = None
-    mining_meta: Optional[Dict[str, Any]] = None
-    generated_at: Optional[str] = None
+    server: dict[str, str] | None = None
+    mining_meta: dict[str, Any] | None = None
+    generated_at: str | None = None
 
 
-def build_snapshot(date: str, data: SnapshotData, meta: Optional[SnapshotMeta] = None) -> Dict[str, Any]:
+def build_snapshot(date: str, data: SnapshotData, meta: SnapshotMeta | None = None) -> dict[str, Any]:
     """Assemble the dated snapshot document (see README for the schema)."""
     meta = meta or SnapshotMeta()
     per_rule = aggregate_counts(data.per_project)
-    projects_doc: Dict[str, Any] = {}
+    projects_doc: dict[str, Any] = {}
     for project, split in data.per_project.items():
         open_counts = dict(sorted(split.get("open", {}).items()))
         resolved_counts = dict(sorted(split.get("resolved", {}).items()))
@@ -286,13 +290,13 @@ def build_snapshot(date: str, data: SnapshotData, meta: Optional[SnapshotMeta] =
     }
 
 
-def _per_rule(snapshot: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+def _per_rule(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return snapshot.get("totals", {}).get("per_rule", {})
 
 
 def compute_trend(
-    current: Dict[str, Any], previous: Optional[Dict[str, Any]]
-) -> Dict[str, Any]:
+    current: dict[str, Any], previous: dict[str, Any] | None
+) -> dict[str, Any]:
     """Compare two snapshots.
 
     Returns previous_date (None on the first run), per-rule deltas, the list
@@ -312,10 +316,10 @@ def compute_trend(
             "falling": [],
         }
     prev = _per_rule(previous)
-    deltas: Dict[str, Dict[str, int]] = {}
-    new_rules: List[str] = []
-    gone_quiet: List[str] = []
-    disappeared: List[str] = []
+    deltas: dict[str, dict[str, int]] = {}
+    new_rules: list[str] = []
+    gone_quiet: list[str] = []
+    disappeared: list[str] = []
     for rule in sorted(set(curr) | set(prev)):
         c = curr.get(rule, {"open": 0, "resolved": 0, "total": 0})
         p = prev.get(rule, {"open": 0, "resolved": 0, "total": 0})
@@ -353,7 +357,7 @@ def compute_trend(
     }
 
 
-def _suggested_severity(entry: Dict[str, Any]) -> str:
+def _suggested_severity(entry: dict[str, Any]) -> str:
     sonar_sev = (entry.get("sonar_severity") or "").upper()
     if sonar_sev in ("BLOCKER", "CRITICAL"):
         return "error"
@@ -363,9 +367,9 @@ def _suggested_severity(entry: Dict[str, Any]) -> str:
 
 
 def _index_by_short(
-    per_rule: Dict[str, Dict[str, Any]]
-) -> Dict[str, Dict[str, int]]:
-    by_short: Dict[str, Dict[str, int]] = defaultdict(
+    per_rule: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, int]]:
+    by_short: dict[str, dict[str, int]] = defaultdict(
         lambda: {"open": 0, "resolved": 0, "total": 0}
     )
     for rule, entry in per_rule.items():
@@ -377,8 +381,8 @@ def _index_by_short(
 
 
 def _short_deltas(
-    deltas: Dict[str, Dict[str, int]], short: str
-) -> Tuple[int, int]:
+    deltas: dict[str, dict[str, int]], short: str
+) -> tuple[int, int]:
     total_delta = sum(
         d["total_delta"] for r, d in deltas.items() if short_rule_id(r) == short
     )
@@ -391,10 +395,10 @@ def _short_deltas(
 def _relax_candidate_with_previous(
     short: str,
     severity: str,
-    counts: Dict[str, int],
-    deltas: Dict[str, Dict[str, int]],
+    counts: dict[str, int],
+    deltas: dict[str, dict[str, int]],
     previous_date: Any,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     total_delta, open_delta = _short_deltas(deltas, short)
     if total_delta > 0 or open_delta > 0 or counts["open"] != 0:
         return None
@@ -413,8 +417,8 @@ def _relax_candidate_with_previous(
 
 
 def _relax_candidate_first(
-    short: str, severity: str, counts: Dict[str, int]
-) -> Optional[Dict[str, Any]]:
+    short: str, severity: str, counts: dict[str, int]
+) -> dict[str, Any] | None:
     if counts["total"] != 0:
         return None
     return {
@@ -431,13 +435,13 @@ def _relax_candidate_first(
 
 
 def _relax_candidates(
-    editorconfig_severities: Dict[str, str],
-    by_short: Dict[str, Dict[str, int]],
-    deltas: Dict[str, Dict[str, int]],
+    editorconfig_severities: dict[str, str],
+    by_short: dict[str, dict[str, int]],
+    deltas: dict[str, dict[str, int]],
     has_previous: bool,
     previous_date: Any,
-) -> List[Dict[str, Any]]:
-    relax: List[Dict[str, Any]] = []
+) -> list[dict[str, Any]]:
+    relax: list[dict[str, Any]] = []
     for short, severity in sorted(editorconfig_severities.items()):
         if severity not in ("error", "warning"):
             continue
@@ -455,8 +459,8 @@ def _relax_candidates(
 
 def _qualifies_for_add(
     rule: str,
-    entry: Dict[str, Any],
-    delta: Optional[int],
+    entry: dict[str, Any],
+    delta: int | None,
     new_rules: Any,
 ) -> bool:
     return (
@@ -468,10 +472,10 @@ def _qualifies_for_add(
 
 def _add_candidate(
     rule: str,
-    entry: Dict[str, Any],
-    delta: Optional[int],
+    entry: dict[str, Any],
+    delta: int | None,
     new_rules: Any,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     short = short_rule_id(rule)
     if is_dotnet_rule(rule):
         suggested = _suggested_severity(entry)
@@ -499,7 +503,7 @@ def _add_candidate(
 
 
 def _still_firing_reason(
-    has_previous: bool, delta: Optional[int], previous_date: Any
+    has_previous: bool, delta: int | None, previous_date: Any
 ) -> str:
     if has_previous and delta is not None and delta > 0:
         return (
@@ -520,12 +524,12 @@ def _still_firing_reason(
 
 def _still_firing_candidate(
     rule: str,
-    entry: Dict[str, Any],
+    entry: dict[str, Any],
     severity: str,
-    delta: Optional[int],
+    delta: int | None,
     has_previous: bool,
     previous_date: Any,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     short = short_rule_id(rule)
     return {
         "rule": rule,
@@ -540,15 +544,15 @@ def _still_firing_candidate(
 
 
 def _add_and_still_firing(
-    per_rule: Dict[str, Dict[str, Any]],
-    editorconfig_severities: Dict[str, str],
-    deltas: Dict[str, Dict[str, int]],
+    per_rule: dict[str, dict[str, Any]],
+    editorconfig_severities: dict[str, str],
+    deltas: dict[str, dict[str, int]],
     new_rules: Any,
     has_previous: bool,
     previous_date: Any,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    add: List[Dict[str, Any]] = []
-    still_firing: List[Dict[str, Any]] = []
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    add: list[dict[str, Any]] = []
+    still_firing: list[dict[str, Any]] = []
     for rule, entry in sorted(
         per_rule.items(), key=lambda kv: (-kv[1]["total"], kv[0])
     ):
@@ -568,10 +572,10 @@ def _add_and_still_firing(
 
 
 def make_suggestions(
-    snapshot: Dict[str, Any],
-    trend: Dict[str, Any],
-    editorconfig_severities: Dict[str, str],
-) -> Dict[str, List[Dict[str, Any]]]:
+    snapshot: dict[str, Any],
+    trend: dict[str, Any],
+    editorconfig_severities: dict[str, str],
+) -> dict[str, list[dict[str, Any]]]:
     """Severity-tuning suggestions. All output is advisory (suggestion only).
 
     * relax_candidates - rules the pack already governs at error/warning
@@ -617,11 +621,11 @@ def _md(text: Any) -> str:
     return str(text).replace("|", "\\|")
 
 
-def _fmt_delta(value: Optional[int]) -> str:
+def _fmt_delta(value: int | None) -> str:
     return "-" if value is None else f"{value:+d}"
 
 
-def _report_header_lines(snapshot: Dict[str, Any]) -> List[str]:
+def _report_header_lines(snapshot: dict[str, Any]) -> list[str]:
     server = snapshot.get("server", {})
     generated = (
         f"Generated {snapshot.get('generated_at_utc', '')} - server "
@@ -633,9 +637,9 @@ def _report_header_lines(snapshot: Dict[str, Any]) -> List[str]:
 
 
 def _headline_lines(
-    snapshot: Dict[str, Any], totals: Dict[str, Any]
-) -> List[str]:
-    lines: List[str] = [
+    snapshot: dict[str, Any], totals: dict[str, Any]
+) -> list[str]:
+    lines: list[str] = [
         "## Headline numbers",
         "",
         "| Project | Open | Resolved | Total | Distinct rules |",
@@ -655,13 +659,13 @@ def _headline_lines(
 
 
 def _top_rules_lines(
-    per_rule: Dict[str, Dict[str, Any]],
-    severities: Dict[str, str],
-    deltas: Dict[str, Dict[str, int]],
+    per_rule: dict[str, dict[str, Any]],
+    severities: dict[str, str],
+    deltas: dict[str, dict[str, int]],
     has_previous: bool,
     top_n: int,
-) -> List[str]:
-    lines: List[str] = [
+) -> list[str]:
+    lines: list[str] = [
         f"## Top repeated rules (top {top_n} by total)",
         "",
         "| # | Rule | Name | Open | Resolved | Total | \u0394 total vs prev | editorconfig-pack | Projects |",
@@ -683,7 +687,7 @@ def _top_rules_lines(
     return lines
 
 
-def _trend_changed_lines(deltas: Dict[str, Dict[str, int]]) -> List[str]:
+def _trend_changed_lines(deltas: dict[str, dict[str, int]]) -> list[str]:
     changed = [
         (rule, deltas[rule])
         for rule in sorted(deltas, key=lambda r: (-abs(deltas[r]["total_delta"]), r))
@@ -691,7 +695,7 @@ def _trend_changed_lines(deltas: Dict[str, Dict[str, int]]) -> List[str]:
     ]
     if not changed:
         return ["No rule changed since the previous snapshot.", ""]
-    lines: List[str] = [
+    lines: list[str] = [
         "| Rule | \u0394 open | \u0394 resolved | \u0394 total | Open now | Total now |",
         "|---|---:|---:|---:|---:|---:|",
     ]
@@ -705,9 +709,9 @@ def _trend_changed_lines(deltas: Dict[str, Dict[str, int]]) -> List[str]:
 
 
 def _trend_new_rules_lines(
-    trend: Dict[str, Any], per_rule: Dict[str, Dict[str, Any]]
-) -> List[str]:
-    lines: List[str] = ["### New rules appearing", ""]
+    trend: dict[str, Any], per_rule: dict[str, dict[str, Any]]
+) -> list[str]:
+    lines: list[str] = ["### New rules appearing", ""]
     if trend["new_rules"]:
         for rule in trend["new_rules"]:
             e = per_rule[rule]
@@ -722,9 +726,9 @@ def _trend_new_rules_lines(
 
 
 def _trend_gone_quiet_lines(
-    trend: Dict[str, Any], deltas: Dict[str, Dict[str, int]]
-) -> List[str]:
-    lines: List[str] = ["### Rules gone quiet", ""]
+    trend: dict[str, Any], deltas: dict[str, dict[str, int]]
+) -> list[str]:
+    lines: list[str] = ["### Rules gone quiet", ""]
     if trend["gone_quiet"]:
         for rule in trend["gone_quiet"]:
             d = deltas[rule]
@@ -739,11 +743,11 @@ def _trend_gone_quiet_lines(
 
 
 def _trend_disappeared_lines(
-    trend: Dict[str, Any], deltas: Dict[str, Dict[str, int]]
-) -> List[str]:
+    trend: dict[str, Any], deltas: dict[str, dict[str, int]]
+) -> list[str]:
     if not trend["disappeared"]:
         return []
-    lines: List[str] = ["### Rules no longer present at all", ""]
+    lines: list[str] = ["### Rules no longer present at all", ""]
     for rule in trend["disappeared"]:
         lines.append(f"- `{rule}` (was {deltas[rule]['previous_total']} total)")
     lines.append("")
@@ -751,12 +755,12 @@ def _trend_disappeared_lines(
 
 
 def _trend_lines(
-    trend: Dict[str, Any],
-    per_rule: Dict[str, Dict[str, Any]],
-    deltas: Dict[str, Dict[str, int]],
+    trend: dict[str, Any],
+    per_rule: dict[str, dict[str, Any]],
+    deltas: dict[str, dict[str, int]],
     has_previous: bool,
-) -> List[str]:
-    lines: List[str] = ["## Trend vs previous snapshot", ""]
+) -> list[str]:
+    lines: list[str] = ["## Trend vs previous snapshot", ""]
     if not has_previous:
         lines.append(
             "No previous snapshot exists yet - this run is the baseline for "
@@ -774,10 +778,10 @@ def _trend_lines(
     return lines
 
 
-def _relax_table_lines(items: List[Dict[str, Any]]) -> List[str]:
+def _relax_table_lines(items: list[dict[str, Any]]) -> list[str]:
     if not items:
         return [NONE_BULLET, ""]
-    lines: List[str] = [
+    lines: list[str] = [
         "| Rule | Current severity | Open | Total | \u0394 total | Why |",
         "|---|---|---:|---:|---:|---|",
     ]
@@ -790,10 +794,10 @@ def _relax_table_lines(items: List[Dict[str, Any]]) -> List[str]:
     return lines
 
 
-def _add_table_lines(items: List[Dict[str, Any]]) -> List[str]:
+def _add_table_lines(items: list[dict[str, Any]]) -> list[str]:
     if not items:
         return [NONE_BULLET, ""]
-    lines: List[str] = [
+    lines: list[str] = [
         "| Rule | Name | Open | Total | \u0394 total | Suggested severity | Handling |",
         "|---|---|---:|---:|---:|---|---|",
     ]
@@ -806,10 +810,10 @@ def _add_table_lines(items: List[Dict[str, Any]]) -> List[str]:
     return lines
 
 
-def _still_firing_table_lines(items: List[Dict[str, Any]]) -> List[str]:
+def _still_firing_table_lines(items: list[dict[str, Any]]) -> list[str]:
     if not items:
         return ["- None. No error-severity rule has open issues.", ""]
-    lines: List[str] = [
+    lines: list[str] = [
         "| Rule | Name | Open | Total | \u0394 total | Assessment |",
         "|---|---|---:|---:|---:|---|",
     ]
@@ -823,9 +827,9 @@ def _still_firing_table_lines(items: List[Dict[str, Any]]) -> List[str]:
 
 
 def _suggestions_lines(
-    suggestions: Dict[str, List[Dict[str, Any]]]
-) -> List[str]:
-    lines: List[str] = [
+    suggestions: dict[str, list[dict[str, Any]]]
+) -> list[str]:
+    lines: list[str] = [
         "## Severity-tuning suggestions",
         "",
         "Advisory only - nothing here changes severities automatically. "
@@ -846,8 +850,8 @@ def _suggestions_lines(
     return lines
 
 
-def _baseline_lines(per_rule: Dict[str, Dict[str, Any]]) -> List[str]:
-    lines: List[str] = [
+def _baseline_lines(per_rule: dict[str, dict[str, Any]]) -> list[str]:
+    lines: list[str] = [
         f"## Vs original mining baseline ({BASELINE_DATE})",
         "",
         "Reference only: the original 2026-12-02 mining (open + resolved, "
@@ -856,7 +860,7 @@ def _baseline_lines(per_rule: Dict[str, Dict[str, Any]]) -> List[str]:
         "closed issues - read alongside the trend section, not instead of it.",
         "",
     ]
-    by_short: Dict[str, int] = defaultdict(int)
+    by_short: dict[str, int] = defaultdict(int)
     for rule, entry in per_rule.items():
         short = short_rule_id(rule)
         if is_dotnet_rule(rule) or short in NON_DOTNET_BASELINE_SHORTS:
@@ -874,8 +878,8 @@ def _baseline_lines(per_rule: Dict[str, Dict[str, Any]]) -> List[str]:
     return lines
 
 
-def _method_lines(snapshot: Dict[str, Any]) -> List[str]:
-    lines: List[str] = [
+def _method_lines(snapshot: dict[str, Any]) -> list[str]:
+    lines: list[str] = [
         "## Method & caveats",
         "",
         "- Counts come from `/api/issues/search` rule facets per project, "
@@ -898,9 +902,9 @@ def _method_lines(snapshot: Dict[str, Any]) -> List[str]:
 
 
 def shareable_summary(
-    snapshot: Dict[str, Any],
-    trend: Dict[str, Any],
-    suggestions: Dict[str, List[Dict[str, Any]]],
+    snapshot: dict[str, Any],
+    trend: dict[str, Any],
+    suggestions: dict[str, list[dict[str, Any]]],
     tool_version: str = "",
     guide_version: str = "",
     top_n: int = 10,
@@ -955,12 +959,12 @@ def shareable_summary(
 
 
 def _shareable_lines(
-    snapshot: Dict[str, Any],
-    trend: Dict[str, Any],
-    suggestions: Dict[str, List[Dict[str, Any]]],
+    snapshot: dict[str, Any],
+    trend: dict[str, Any],
+    suggestions: dict[str, list[dict[str, Any]]],
     tool_version: str = "",
     guide_version: str = "",
-) -> List[str]:
+) -> list[str]:
     return [
         "## Shareable summary",
         "",
@@ -996,9 +1000,9 @@ def _guide_version(guide_path: Path) -> str:
 
 
 def render_report(
-    snapshot: Dict[str, Any],
-    trend: Dict[str, Any],
-    suggestions: Dict[str, List[Dict[str, Any]]],
+    snapshot: dict[str, Any],
+    trend: dict[str, Any],
+    suggestions: dict[str, list[dict[str, Any]]],
     top_n: int = 25,
     tool_version: str = "",
     guide_version: str = "",
@@ -1008,7 +1012,7 @@ def render_report(
     deltas = trend.get("deltas", {})
     has_previous = trend.get("previous_date") is not None
     totals = snapshot["totals"]
-    lines: List[str] = []
+    lines: list[str] = []
     lines.extend(_report_header_lines(snapshot))
     lines.extend(_headline_lines(snapshot, totals))
     lines.extend(_top_rules_lines(per_rule, severities, deltas, has_previous, top_n))
@@ -1028,7 +1032,7 @@ def render_report(
 _SNAPSHOT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json$")
 
 
-def find_previous_snapshot(snapshot_dir: Path, current_date: str) -> Optional[Path]:
+def find_previous_snapshot(snapshot_dir: Path, current_date: str) -> Path | None:
     """Latest snapshot file dated strictly before current_date, if any."""
     candidates = []
     if snapshot_dir.is_dir():
@@ -1041,7 +1045,7 @@ def find_previous_snapshot(snapshot_dir: Path, current_date: str) -> Optional[Pa
     return max(candidates)[1]
 
 
-def load_snapshot(path: Path) -> Dict[str, Any]:
+def load_snapshot(path: Path) -> dict[str, Any]:
     with path.open(encoding="utf-8") as handle:
         return json.load(handle)
 
@@ -1050,7 +1054,7 @@ def load_snapshot(path: Path) -> Dict[str, Any]:
 # Live SonarQube access (lazy credential import; never prints secrets)
 # --------------------------------------------------------------------------
 
-def _sonar_call(path: str) -> Dict[str, Any]:
+def _sonar_call(path: str) -> dict[str, Any]:
     import urllib.request
 
     try:
@@ -1064,7 +1068,7 @@ def _sonar_call(path: str) -> Dict[str, Any]:
             return _json.loads(resp.read().decode("utf-8"))
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *args):  # noqa: D102
+        def redirect_request(self, *args):
             raise RuntimeError("redirect refused, verify the endpoint")
 
     # Cloudflare bans Python-urllib's default UA (Error 1010); send a browser UA.
@@ -1088,7 +1092,7 @@ def _sonar_call(path: str) -> Dict[str, Any]:
 
 def fetch_project_counts(
     project_key: str,
-) -> Tuple[Dict[str, Dict[str, int]], Dict[str, Any]]:
+) -> tuple[dict[str, dict[str, int]], dict[str, Any]]:
     """Mine open+resolved rule counts for one project via rule facets.
 
     Falls back to paging raw issues (ps=500) if a facet sum disagrees with
@@ -1096,8 +1100,8 @@ def fetch_project_counts(
     """
     import urllib.parse
 
-    result: Dict[str, Dict[str, int]] = {}
-    meta: Dict[str, Any] = {"facet_checks": [], "fallback_used": False, "warnings": []}
+    result: dict[str, dict[str, int]] = {}
+    meta: dict[str, Any] = {"facet_checks": [], "fallback_used": False, "warnings": []}
     quoted = urllib.parse.quote(project_key)
     for state, resolved in (("open", "false"), ("resolved", "true")):
         payload = _sonar_call(
@@ -1117,7 +1121,7 @@ def fetch_project_counts(
                 f"{project_key} {state}: facet sum {facet_sum} != paging total "
                 f"{paging_total}; rebuilt counts by paging raw issues"
             )
-            issues: List[Dict[str, Any]] = []
+            issues: list[dict[str, Any]] = []
             page = 1
             while True:
                 page_payload = _sonar_call(
@@ -1134,12 +1138,12 @@ def fetch_project_counts(
     return result, meta
 
 
-def fetch_rule_metadata(rule_keys: Iterable[str]) -> Tuple[Dict[str, Dict[str, str]], List[str]]:
+def fetch_rule_metadata(rule_keys: Iterable[str]) -> tuple[dict[str, dict[str, str]], list[str]]:
     """Rule name/severity/type per distinct rule via /api/rules/show."""
     import urllib.parse
 
-    metadata: Dict[str, Dict[str, str]] = {}
-    warnings: List[str] = []
+    metadata: dict[str, dict[str, str]] = {}
+    warnings: list[str] = []
     for rule in sorted(set(rule_keys)):
         try:
             payload = _sonar_call(f"/api/rules/show?key={urllib.parse.quote(rule)}")
@@ -1155,7 +1159,7 @@ def fetch_rule_metadata(rule_keys: Iterable[str]) -> Tuple[Dict[str, Dict[str, s
     return metadata, warnings
 
 
-def fetch_server_status() -> Dict[str, str]:
+def fetch_server_status() -> dict[str, str]:
     try:
         payload = _sonar_call("/api/system/status")
         return {
@@ -1173,7 +1177,7 @@ def fetch_server_status() -> Dict[str, str]:
 
 def _prepare_out_dirs(
     args: argparse.Namespace,
-) -> Tuple[Path, Path, Path]:
+) -> tuple[Path, Path, Path]:
     script_dir = Path(__file__).resolve().parent
     out_dir = resolve_under(args.out_dir, Path.cwd()) if args.out_dir else script_dir
     snapshot_dir = out_dir / "snapshots"
@@ -1185,7 +1189,7 @@ def _prepare_out_dirs(
 
 def _load_severities(
     args: argparse.Namespace, script_dir: Path
-) -> Tuple[Path, Dict[str, str]]:
+) -> tuple[Path, dict[str, str]]:
     editorconfig_path = (
         Path(args.editorconfig)
         if args.editorconfig
@@ -1201,12 +1205,12 @@ def _load_severities(
 
 
 def _load_offline_raw(
-    args: argparse.Namespace, mining_meta: Dict[str, Any]
-) -> Tuple[
-    Dict[str, Dict[str, Dict[str, int]]],
-    Dict[str, Dict[str, str]],
-    Dict[str, str],
-    Dict[str, str],
+    args: argparse.Namespace, mining_meta: dict[str, Any]
+) -> tuple[
+    dict[str, dict[str, dict[str, int]]],
+    dict[str, dict[str, str]],
+    dict[str, str],
+    dict[str, str],
 ]:
     raw = json.loads(read_text_under(args.offline_raw, Path.cwd()))
     per_project = raw["per_project"]
@@ -1220,15 +1224,8 @@ def _load_offline_raw(
 
 
 def _mine_live(
-    args: argparse.Namespace, mining_meta: Dict[str, Any]
-) -> Optional[
-    Tuple[
-        Dict[str, Dict[str, Dict[str, int]]],
-        Dict[str, Dict[str, str]],
-        Dict[str, str],
-        Dict[str, str],
-    ]
-]:
+    args: argparse.Namespace, mining_meta: dict[str, Any]
+) -> tuple[dict[str, dict[str, dict[str, int]]], dict[str, dict[str, str]], dict[str, str], dict[str, str]] | None:
     project_names = (
         [p.strip() for p in args.projects.split(",") if p.strip()]
         if args.projects
@@ -1240,7 +1237,7 @@ def _mine_live(
         return None
     project_keys = {name: PROJECTS[name] for name in project_names}
     server = fetch_server_status()
-    per_project: Dict[str, Dict[str, Dict[str, int]]] = {}
+    per_project: dict[str, dict[str, dict[str, int]]] = {}
     for name in project_names:
         counts, meta = fetch_project_counts(project_keys[name])
         per_project[name] = counts
@@ -1261,9 +1258,9 @@ def _write_outputs(
     snapshot_dir: Path,
     report_dir: Path,
     date: str,
-    snapshot: Dict[str, Any],
+    snapshot: dict[str, Any],
     report: str,
-) -> Tuple[Path, Path]:
+) -> tuple[Path, Path]:
     snapshot_path = snapshot_dir / f"{date}.json"
     report_path = report_dir / f"{date}.md"
     snapshot_path.write_text(
@@ -1276,10 +1273,10 @@ def _write_outputs(
 def _print_summary(
     snapshot_path: Path,
     report_path: Path,
-    per_project: Dict[str, Dict[str, Dict[str, int]]],
-    snapshot: Dict[str, Any],
-    trend: Dict[str, Any],
-    suggestions: Dict[str, List[Dict[str, Any]]],
+    per_project: dict[str, dict[str, dict[str, int]]],
+    snapshot: dict[str, Any],
+    trend: dict[str, Any],
+    suggestions: dict[str, list[dict[str, Any]]],
 ) -> None:
     totals = snapshot["totals"]
     print(f"snapshot: {snapshot_path}")
@@ -1302,7 +1299,7 @@ def run(args: argparse.Namespace) -> int:
     script_dir, snapshot_dir, report_dir = _prepare_out_dirs(args)
     date = args.date or datetime.now().astimezone().strftime("%Y-%m-%d")
     editorconfig_path, severities = _load_severities(args, script_dir)
-    mining_meta: Dict[str, Any] = {"warnings": [], "projects": {}}
+    mining_meta: dict[str, Any] = {"warnings": [], "projects": {}}
     if args.offline_raw:
         per_project, rule_metadata, server, project_keys = _load_offline_raw(
             args, mining_meta
@@ -1350,7 +1347,7 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--date", help="snapshot date YYYY-MM-DD (default: today, local)")
     parser.add_argument("--out-dir", help="output root (default: this script's folder)")

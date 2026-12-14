@@ -198,7 +198,7 @@ def check(root):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    root = pathlib.Path(argv[0]) if argv else pathlib.Path(".")
+    root = pathlib.Path(argv[0]) if argv else pathlib.Path()
     lines, failed = check(root)
     for line in lines:
         print(line)
