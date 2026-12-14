@@ -50,7 +50,7 @@ front.
 ## The `zh` CLI (for adopting SlopThreshold in a repo)
 
 The review skill judges code. The `zh` CLI enforces the rules
-automatically. Bootstrap it once (2.4.0), then plain `zh` works
+automatically. Bootstrap it once (2.5.0), then plain `zh` works
 anywhere:
 
 ```bash

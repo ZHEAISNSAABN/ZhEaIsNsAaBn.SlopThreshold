@@ -15,11 +15,12 @@ the rest with an AI skill that reports only judgment calls.
 
 Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
 
-> **Status:** 2.4.0 is the live release on PyPI. Python support,
+> **Status:** 2.5.0 is in preparation on Dev/UAT; 2.4.0 is still
+> the live release on PyPI until 2.5.0 publishes. Python support,
 > the `zh types` / `zh deps` / `zh agent-config` gates, diff-scoped
-> stop hooks and package profiles are merged on Dev for the next
-> release and are not in the 2.4.0 package yet; where this README
-> describes them, it describes Dev.
+> stop hooks and package profiles ship in 2.5.0 and are not in the
+> 2.4.0 package; where this README describes them, it describes
+> the upcoming release.
 
 ## Start here
 
@@ -41,7 +42,7 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    Swap `-s slopthreshold-review` for your edition.
 3. **Run your first review:** open your AI tool in the repo and ask
    "Review this pull request with SlopThreshold."
-4. **Install the `zh` CLI** (2.4.0). Bootstrap once, then plain
+4. **Install the `zh` CLI** (2.5.0). Bootstrap once, then plain
    `zh` works anywhere:
 
    ```bash
