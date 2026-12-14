@@ -586,10 +586,12 @@ def _parse_xml_root(text):
     import xml.etree.ElementTree as ET
     data = text.encode("utf-8")
     try:
-        return ET.fromstring(data)  # noqa: S314 - parses local repo XML (csproj/props/config), not untrusted input
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        return ET.fromstring(data)  # noqa: S314
     except ET.ParseError:
         try:
-            return ET.fromstring(b"<Project>" + data + b"</Project>")  # noqa: S314 - parses local repo XML (csproj/props/config), not untrusted input
+            # S314: parses local repo XML (csproj/props/config), not untrusted input
+            return ET.fromstring(b"<Project>" + data + b"</Project>")  # noqa: S314
         except ET.ParseError:
             return None
 
@@ -759,7 +761,8 @@ def _nuget_config_sources(path):
     disabledPackageSources entries with value="true"."""
     import xml.etree.ElementTree as ET
     try:
-        root = ET.fromstring(path.read_bytes())  # noqa: S314 - parses local repo XML (csproj/props/config), not untrusted input
+        # S314: parses local repo XML (csproj/props/config), not untrusted input
+        root = ET.fromstring(path.read_bytes())  # noqa: S314
     except (OSError, ET.ParseError):
         return None  # unreadable config: unknown, not "no sources"
     disabled = set()
@@ -826,7 +829,8 @@ def discover_repo_tfms(root="."):
         if not path.is_file():
             continue
         try:
-            tree = ET.fromstring(path.read_bytes())  # noqa: S314 - parses local repo XML (csproj/props/config), not untrusted input
+            # S314: parses local repo XML (csproj/props/config), not untrusted input
+            tree = ET.fromstring(path.read_bytes())  # noqa: S314
         except (OSError, ET.ParseError):
             continue
         for elem in tree.iter():
