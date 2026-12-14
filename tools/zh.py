@@ -93,6 +93,8 @@ PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
 PYPROJECT_TOML = "pyproject.toml"
+RUFF_TOML = "ruff.toml"
+ANGULAR_JSON = "angular.json"
 JSON_SUFFIX = ".json"
 YAML_SUFFIX = ".yaml"
 PROPS_SUFFIX = ".props"
@@ -1570,7 +1572,7 @@ _DOTNET_PACK_FILES = {
     DIRECTORY_PACKAGES_PROPS, GLOBAL_JSON_NAME, NUGET_CONFIG_NAME,
     "sonar-drift-allowlist.json",
 }
-_PYTHON_PACK_FILES = {"ruff.toml"}
+_PYTHON_PACK_FILES = {RUFF_TOML}
 
 
 def _shallowest(dirs):
@@ -1597,49 +1599,51 @@ def _stack_roots(target):
             continue
         here = "." if str(rel) == "." else rel.as_posix()
         for name in filenames:
-            lower = name.lower()
-            if lower.endswith(SLN_SUFFIX):
-                found["sln"].append(here)
-            elif lower == "angular.json":
-                found["angular"].append(here)
-            elif lower == PACKAGE_JSON:
-                found["node"].append(here)
-            elif (lower == PYPROJECT_TOML or lower == "setup.py"
-                    or lower.startswith("requirements")):
-                found["python"].append(here)
+            _classify_stack_file(name.lower(), here, found)
+    return {"dotnet": _shallowest(found["sln"]),
+            "frontend": _fold_frontend_roots(found),
+            "python": _shallowest(found["python"])}
+
+
+def _classify_stack_file(lower, here, found):
+    if lower.endswith(SLN_SUFFIX):
+        found["sln"].append(here)
+    elif lower == ANGULAR_JSON:
+        found["angular"].append(here)
+    elif lower == PACKAGE_JSON:
+        found["node"].append(here)
+    elif (lower == PYPROJECT_TOML or lower == "setup.py"
+            or lower.startswith("requirements")):
+        found["python"].append(here)
+
+
+def _fold_frontend_roots(found):
     frontend = sorted(set(found["angular"] or found["node"]))
-    frontend = [d for d in frontend if not any(
+    return [d for d in frontend if not any(
         d != other and (other == "." or d.startswith(other + "/"))
         for other in frontend)]
-    return {"dotnet": _shallowest(found["sln"]),
-            "frontend": frontend,
-            "python": _shallowest(found["python"])}
 
 
 def _placed(root, name):
     return name if root in (None, ".") else f"{root}/{name}"
 
 
-def _plan_editorconfig(source, kind, entries, target=None, notes=None):
-    notes = notes if notes is not None else []
-    roots = _stack_roots(target or pathlib.Path.cwd())
-    pack = source / "editorconfig-pack"
-    if kind == "python":
-        editorconfig = pack / EDITORCONFIG_NAME
-        if editorconfig.is_file():
-            entries.append(_adopt_entry(
-                None, EDITORCONFIG_NAME,
-                content=_python_editorconfig(
-                    editorconfig.read_text(encoding="utf-8")),
-                group="editorconfig"))
-        ruff = pack / "ruff.toml"
-        if ruff.is_file():
-            entries.append(_adopt_entry(
-                ruff, _placed(roots["python"], "ruff.toml"),
-                group="editorconfig"))
-        return
-    if kind not in ("app", "library"):
-        return
+def _plan_python_editorconfig(pack, roots, entries):
+    editorconfig = pack / EDITORCONFIG_NAME
+    if editorconfig.is_file():
+        entries.append(_adopt_entry(
+            None, EDITORCONFIG_NAME,
+            content=_python_editorconfig(
+                editorconfig.read_text(encoding="utf-8")),
+            group="editorconfig"))
+    ruff = pack / RUFF_TOML
+    if ruff.is_file():
+        entries.append(_adopt_entry(
+            ruff, _placed(roots["python"], RUFF_TOML),
+            group="editorconfig"))
+
+
+def _placement_notes(roots, notes):
     if roots["dotnet"] not in (None, "."):
         notes.append(f"placement: .NET pack files -> "
                      f"{roots['dotnet']}/ (solution root)")
@@ -1648,24 +1652,40 @@ def _plan_editorconfig(source, kind, entries, target=None, notes=None):
     elif roots["python"] != ".":
         notes.append(f"placement: ruff.toml -> {roots['python']}/ "
                      "(Python root)")
+
+
+def _editorconfig_dst(f, rel, roots):
+    if f.name in _PYTHON_PACK_FILES:
+        if roots["python"] is None:
+            return None
+        return _placed(roots["python"], f.name)
+    if f.name in _DOTNET_PACK_FILES:
+        return _placed(roots["dotnet"], f.name)
+    return str(rel)
+
+
+def _plan_editorconfig(source, kind, entries, target=None, notes=None):
+    notes = notes if notes is not None else []
+    roots = _stack_roots(target or pathlib.Path.cwd())
+    pack = source / "editorconfig-pack"
+    if kind == "python":
+        _plan_python_editorconfig(pack, roots, entries)
+        return
+    if kind not in ("app", "library"):
+        return
+    _placement_notes(roots, notes)
     for f in sorted(pack.rglob("*")):
         rel = f.relative_to(pack)
         if not (f.is_file() and f.name not in _ADOPT_SKIP_NAMES
                 and rel.parts[0] != "tests"):
             continue
-        if f.name in _PYTHON_PACK_FILES:
-            if roots["python"] is None:
-                continue
-            dst = _placed(roots["python"], f.name)
-        elif f.name in _DOTNET_PACK_FILES:
-            dst = _placed(roots["dotnet"], f.name)
-        else:
-            dst = str(rel)
-        entries.append(_adopt_entry(f, dst, group="editorconfig"))
+        dst = _editorconfig_dst(f, rel, roots)
+        if dst is not None:
+            entries.append(_adopt_entry(f, dst, group="editorconfig"))
 
 
 def _node_detected():
-    return bool(_node_app_roots()) or pathlib.Path("angular.json").is_file()
+    return bool(_node_app_roots()) or pathlib.Path(ANGULAR_JSON).is_file()
 
 
 def _plan_frontend(source, kind, entries, notes, target=None):
@@ -1806,7 +1826,7 @@ def _mark_profile_file(markers, name):
     lower = name.lower()
     if lower.endswith((SLN_SUFFIX, CSPROJ_SUFFIX, ".fsproj")) or lower == "directory.packages.props":
         markers["dotnet"] = True
-    elif lower == "angular.json":
+    elif lower == ANGULAR_JSON:
         markers["angular"] = True
     elif lower == PACKAGE_JSON:
         markers["node"] = True
@@ -2153,7 +2173,7 @@ FEATURE_GROUPS = (
         "EditorConfig pack: analyzer severities, size caps, build props",
         (EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS,
          DIRECTORY_BUILD_TARGETS, DIRECTORY_PACKAGES_PROPS,
-         GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, "ruff.toml",
+         GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, RUFF_TOML,
          "sonar-drift-allowlist.json", PACKAGE_JSON, "tsconfig*.json",
          "eslint.config.*", ".prettierrc*", "stylelint.config.*"),
         semi="committed", non_smelly="local",
