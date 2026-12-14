@@ -46,6 +46,10 @@ def main() -> int:
         shutil.copy2(ROOT / "tools" / helper, PKG / helper)
     (PKG / "guide").mkdir()
     shutil.copy2(ROOT / "docs" / "style-guide.md", PKG / "guide" / "STYLE_GUIDE.md")
+    # Built-in package profile (ZhEaIsNsAaBn packages only); zh adopt
+    # --profile copies it whole. User profiles live in ~/.zh/profiles
+    # and are never shipped.
+    copy_tree(ROOT / "profiles", PKG / "profiles")
     for pack in ["editorconfig-pack", "frontend-lint-pack",
                  "three-layer-wiring", "project-guide-starters",
                  "ai-hooks-pack"]:

@@ -1,0 +1,63 @@
+{
+  "name": "zheaisnsaabn",
+  "version": 1,
+  "description": "ZhEaIsNsAaBn Essentials packages",
+  "packages": [
+    {
+      "id": "ZhEaIsNsAaBn.LayerResponse",
+      "version": "0.9.2",
+      "ecosystem": "nuget",
+      "purpose": "Result/response pattern for service layers",
+      "namespaces": ["ZhEaIsNsAaBn.LayerResponse"],
+      "replaces": ["throwing exceptions for expected failures", "hand-rolled result types"],
+      "status": "stable"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.APIResponses",
+      "version": "0.9.1",
+      "ecosystem": "nuget",
+      "purpose": "HTTP response envelope",
+      "namespaces": ["ZhEaIsNsAaBn.APIResponses"],
+      "replaces": ["ad-hoc anonymous error objects", "bare DTO returns"],
+      "status": "stable"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.ExceptionHandlers",
+      "version": "0.9.1",
+      "ecosystem": "nuget",
+      "purpose": "Exception to envelope mapping",
+      "namespaces": ["ZhEaIsNsAaBn.ExceptionHandlers"],
+      "replaces": ["hand-written exception middleware"],
+      "status": "stable"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.Serilog.BasicLog",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "Logging, lean sinks, redaction",
+      "namespaces": ["ZhEaIsNsAaBn.Serilog.BasicLog"],
+      "replaces": ["hand-redacted log calls"],
+      "notes": "Prerelease; not yet on the public feed.",
+      "status": "prerelease"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.OpenAPI.Basics",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "OpenAPI on native Microsoft.AspNetCore.OpenApi",
+      "namespaces": ["ZhEaIsNsAaBn.OpenAPI.Basics"],
+      "replaces": ["Swashbuckle wiring"],
+      "notes": "net10.0-only. Prerelease; not yet on the public feed.",
+      "status": "prerelease"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.Domain",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "Domain contracts and attributes only",
+      "namespaces": ["ZhEaIsNsAaBn.Domain"],
+      "notes": "Prerelease; not yet on the public feed.",
+      "status": "prerelease"
+    }
+  ]
+}

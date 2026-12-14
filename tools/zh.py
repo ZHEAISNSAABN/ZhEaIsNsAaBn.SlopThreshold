@@ -20,6 +20,8 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh deps        Python dependency truth (deptry or built-in import
                  check, lockfile freshness, anti-slopsquat gate
                  for packages added vs the base ref)
+  zh profile     package-profile on-touch guidance for --diff/
+                 --staged (warn-only; usage rules load on touch)
   zh agent-config
                  agent-config security: invisible Unicode and hidden
                  instruction comments in agent instruction files fail;
@@ -128,6 +130,11 @@ TYPE_EXEMPTIONS_REL = ".slopthreshold/type-exemptions.txt"
 # Pin parity (like ruff.toml): the generated Python CI template
 # installs exactly this mypy; bump both together.
 MYPY_PIN = "mypy==2.4.1"
+PROFILE_JSON_NAME = "profile.json"
+PROFILE_USAGE_NAME = "usage.md"
+BUILTIN_PROFILE_NAME = "zheaisnsaabn"
+PROFILES_DIR_REL = ".slopthreshold/profiles"
+PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def find_tool(*relative_candidates):
@@ -235,6 +242,13 @@ def _zh_config_shape_error(config):
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
+    profiles = config.get("profiles")
+    if profiles is not None and not (
+            isinstance(profiles, list) and all(
+                isinstance(item, dict)
+                and isinstance(item.get("name"), str)
+                for item in profiles)):
+        return "zh.json profiles must be a list of {name, ...} objects"
     return _adopt_prefs_shape_error(config.get("adopt"))
 
 
@@ -912,7 +926,11 @@ def _changed_lines(staged_mode):
     cmd += ["--cached"] if staged_mode else ["HEAD"]
     code, out = run(cmd)
     if code != 0:
-        return {}
+        # No HEAD yet (fresh repo): untracked files still count.
+        changed = {}
+        if not staged_mode:
+            _add_untracked_files(changed)
+        return changed
     changed = _parse_diff_hunks(out)
     if not staged_mode:
         _add_untracked_files(changed)
@@ -3123,18 +3141,19 @@ GRANULAR = {
     "types": check_types,
     "deps": check_deps,
     "agent-config": check_agent_config,
+    "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
-           "agent-config"],
+           "agent-config", "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config"],
+                "metrics", "types", "deps", "agent-config", "profile"],
 }
 
 
@@ -3952,6 +3971,17 @@ FEATURE_GROUPS = (
         (BASELINE_REL,),
         semi="local", non_smelly="local", smelly="local",
         templates=(True, False, False), since="2.5.0"),
+    # Package profiles: preference data copied whole at adopt.
+    # Semi/non-smelly keep the copy local (zh.json stamp is the
+    # onboarding path); stealth defaults off so a profile naming
+    # specific packages never lands unasked.
+    _feature_group(
+        "package-profile",
+        "Package profile copy (preferred packages + usage rules, "
+        "loaded on touch; --profile <name> picks one)",
+        (f"{PROFILES_DIR_REL}/*",),
+        semi="local", non_smelly="local",
+        templates=(False, True, True), since="2.5.0"),
     _feature_group(
         "python-types",
         "Python type gate: mypy config + strict-exemptions ratchet "
@@ -3984,12 +4014,349 @@ def _legacy_decisions():
     # gate unagreed; it arrives as a pending decision instead.
     decisions["python-types"] = False
     decisions["legacy-warn"] = False
+    decisions["package-profile"] = False
     return decisions
 
 
 def _placement(gid, smell):
     group = _feature_group_by_id(gid)
     return group["placement"][smell] if group else "committed"
+
+
+# --- Package profiles ---------------------------------------------------
+# A profile is package preferences only: profile.json (preferred
+# packages) + usage.md (rules for using them). Adopt copies it whole
+# into .slopthreshold/profiles/<name>/ and stamps zh.json; profiles
+# are never merged, never fetched, never auto-updated. Several may
+# sit side by side. Version preference is warn-only drift, usage
+# rules are agent guidance loaded on touch - neither is a build gate.
+
+def _builtin_profiles_root():
+    """Shipped profiles folder: pip layout beside zh.py, repo layout
+    at the repository root."""
+    for root in (HERE / "profiles", HERE.parent / "profiles"):
+        if (root / BUILTIN_PROFILE_NAME / PROFILE_JSON_NAME).is_file():
+            return root
+    return None
+
+
+def _load_profile_dir(folder):
+    """(data, error): parsed profile.json from a profile folder."""
+    path = folder / PROFILE_JSON_NAME
+    if not path.is_file():
+        return None, f"no {PROFILE_JSON_NAME} in {folder}"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return None, f"{path} does not parse ({exc})"
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("packages"), list):
+        return None, f"{path} must be an object with a packages list"
+    return data, ""
+
+
+def _profile_lookup_roots(target):
+    """(source, root) in lookup order: project, global, built-in.
+    First hit is copied whole; lookup is not merging."""
+    roots = [("project", target / "profiles"),
+             ("global", _global_zh_home() / "profiles")]
+    builtin = _builtin_profiles_root()
+    if builtin is not None:
+        roots.append(("builtin", builtin))
+    return roots
+
+
+def _available_profile_names(target):
+    names = set()
+    for _source, root in _profile_lookup_roots(target):
+        if root.is_dir():
+            names |= {child.name for child in root.iterdir()
+                      if (child / PROFILE_JSON_NAME).is_file()}
+    return sorted(names)
+
+
+def _resolve_profile(name, target):
+    """(resolved, error): one profile by name, first lookup hit."""
+    if not PROFILE_NAME_RE.match(name or "") or ".." in name:
+        return None, f"invalid profile name: {name!r}"
+    for source, root in _profile_lookup_roots(target):
+        folder = root / name
+        if (folder / PROFILE_JSON_NAME).is_file():
+            data, error = _load_profile_dir(folder)
+            if error:
+                return None, error
+            return {"name": name, "dir": folder, "source": source,
+                    "data": data}, ""
+    available = ", ".join(_available_profile_names(target)) or "none"
+    return None, (f"unknown profile {name!r} "
+                  f"(available: {available})")
+
+
+def _profile_stamps(target):
+    path = target / ZH_JSON_NAME
+    if not path.is_file():
+        return []
+    try:
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    stamps = config.get("profiles") if isinstance(config, dict) else None
+    return [item for item in stamps or []
+            if isinstance(item, dict) and item.get("name")]
+
+
+def _copied_profiles(target):
+    """Adopted profile copies: stamp entries plus any copy folder
+    present, each with its parsed data when readable."""
+    stamps = {item["name"]: item for item in _profile_stamps(target)}
+    names = set(stamps)
+    root = target / PROFILES_DIR_REL
+    if root.is_dir():
+        names |= {child.name for child in root.iterdir()
+                  if (child / PROFILE_JSON_NAME).is_file()}
+    copied = []
+    for name in sorted(names):
+        folder = root / name
+        data, _error = _load_profile_dir(folder) \
+            if folder.is_dir() else (None, "")
+        copied.append({"name": name, "dir": folder,
+                       "stamp": stamps.get(name, {}), "data": data})
+    return copied
+
+
+def _profile_stamp(resolved):
+    stamp = {"name": resolved["name"], "source": resolved["source"]}
+    version = resolved["data"].get("version")
+    if isinstance(version, int):
+        stamp["copiedVersion"] = version
+    return stamp
+
+
+def _profile_packages(data):
+    return [pkg for pkg in (data or {}).get("packages") or []
+            if isinstance(pkg, dict) and pkg.get("id")]
+
+
+def _profile_diff_summary(old_data, new_data):
+    """Entries added/removed/version-changed, for plan and update."""
+    old = {pkg["id"]: pkg for pkg in _profile_packages(old_data)}
+    new = {pkg["id"]: pkg for pkg in _profile_packages(new_data)}
+    parts = []
+    for pid in sorted(new.keys() - old.keys()):
+        parts.append(f"+{pid} {new[pid].get('version', '')}".strip())
+    for pid in sorted(old.keys() - new.keys()):
+        parts.append(f"-{pid}")
+    for pid in sorted(old.keys() & new.keys()):
+        if old[pid].get("version") != new[pid].get("version"):
+            parts.append(f"{pid} {old[pid].get('version')} -> "
+                         f"{new[pid].get('version')}")
+    return ", ".join(parts) or "no package changes"
+
+
+def _profile_copy_dsts(name):
+    return (f"{PROFILES_DIR_REL}/{name}/{PROFILE_JSON_NAME}",
+            f"{PROFILES_DIR_REL}/{name}/{PROFILE_USAGE_NAME}")
+
+
+def _profile_hand_edited(target, resolved):
+    """True when an existing copy differs from its source. The copy
+    is the project's own data; overwriting it needs --force."""
+    for dst, filename in zip(_profile_copy_dsts(resolved["name"]),
+                             (PROFILE_JSON_NAME, PROFILE_USAGE_NAME),
+                             strict=True):
+        existing = target / dst
+        source = resolved["dir"] / filename
+        if existing.is_file() and source.is_file() \
+                and existing.read_bytes() != source.read_bytes():
+            return True
+    return False
+
+
+def _plan_profiles(entries, resolved_profiles):
+    for resolved in resolved_profiles:
+        for dst, filename in zip(
+                _profile_copy_dsts(resolved["name"]),
+                (PROFILE_JSON_NAME, PROFILE_USAGE_NAME), strict=True):
+            source = resolved["dir"] / filename
+            if source.is_file():
+                entries.append(_adopt_entry(
+                    source, dst, group="package-profile"))
+
+
+def _usage_sections(text):
+    """{package id: section body} from usage.md ## headings."""
+    sections, current = {}, None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            sections[current] = []
+        elif current is not None:
+            sections[current].append(line)
+    return {name: "\n".join(body).strip()
+            for name, body in sections.items()}
+
+
+_MANIFEST_NAMES = {DIRECTORY_PACKAGES_PROPS, PYPROJECT_TOML,
+                   PACKAGE_JSON, "requirements.txt"}
+
+
+def _profile_touch_matches(copied, texts):
+    """[(profile name, package id)] the changed texts touch: import
+    roots (using/import/from/quoted) or a manifest naming the id."""
+    matches = []
+    for profile in copied:
+        for pkg in _profile_packages(profile["data"]):
+            roots = pkg.get("namespaces") or [pkg["id"]]
+            if _package_touched(pkg["id"], roots, texts):
+                matches.append((profile["name"], pkg["id"]))
+    return matches
+
+
+def _package_touched(package_id, roots, texts):
+    patterns = []
+    for root in roots:
+        escaped = re.escape(str(root))
+        patterns += [rf"\busing\s+{escaped}\b",
+                     rf"^\s*(?:import|from)\s+{escaped}\b",
+                     rf"""['"]{escaped}(?:/[^'"]*)?['"]"""]
+    for path, text in texts.items():
+        manifest = pathlib.Path(path).name in _MANIFEST_NAMES \
+            or path.endswith(CSPROJ_SUFFIX)
+        if manifest and package_id in text:
+            return True
+        if any(re.search(pattern, text, re.MULTILINE)
+               for pattern in patterns):
+            return True
+    return False
+
+
+def check_profile(args):
+    """On-touch guidance: name the usage.md sections a diff touches.
+    Warn-only by design - preference data never fails a build."""
+    if not (getattr(args, "diff", False)
+            or getattr(args, "staged", False)):
+        return result("profile", "skip",
+                      "on-touch guidance runs with --diff/--staged")
+    target = pathlib.Path.cwd()
+    copied = _copied_profiles(target)
+    if not copied:
+        return result("profile", "skip", "no package profile adopted")
+    texts = {}
+    for name in _changed_lines(getattr(args, "staged", False)):
+        path = target / name
+        if path.is_file():
+            texts[name] = path.read_text(encoding="utf-8",
+                                         errors="ignore")
+    matches = _profile_touch_matches(copied, texts)
+    if not matches:
+        return result("profile", "pass",
+                      "diff touches no profile package; "
+                      "no usage rules loaded")
+    wanted = ", ".join(f"{name}: ## {pid}" for name, pid in matches)
+    return result("profile", "warn",
+                  f"load on touch from {PROFILES_DIR_REL}/<name>/"
+                  f"{PROFILE_USAGE_NAME} - {wanted}")
+
+
+def _doctor_profile_rows():
+    target = pathlib.Path.cwd()
+    copied = _copied_profiles(target)
+    if not copied:
+        prefs, _error = _read_adopt_prefs(target)
+        pending = {g["id"] for g in _pending_groups(prefs)}
+        detail = ("pending decision (new in 2.5.0) - decide with "
+                  "zh adopt --interactive or --profile <name>"
+                  if "package-profile" in pending
+                  else "not adopted (zh adopt --profile <name>)")
+        return [result("profile", "skip", detail),
+                result("profile packages", "skip", "no profile adopted"),
+                result("profile wiring", "skip", "no profile adopted")]
+    return [_doctor_profile_row(target, copied),
+            _doctor_profile_packages_row(target, copied),
+            _doctor_profile_wiring_row(copied)]
+
+
+def _doctor_profile_row(target, copied):
+    parts, update = [], False
+    for profile in copied:
+        stamp = profile["stamp"]
+        label = profile["name"]
+        if stamp.get("source"):
+            label += f" ({stamp['source']}"
+            if stamp.get("copiedVersion") is not None:
+                label += f" v{stamp['copiedVersion']}"
+            label += ")"
+        resolved, _error = _resolve_profile(profile["name"], target)
+        available = (resolved or {}).get("data", {}).get("version")
+        copied_version = stamp.get("copiedVersion")
+        if isinstance(available, int) \
+                and isinstance(copied_version, int) \
+                and available > copied_version:
+            update = True
+            label += (f" update available (v{copied_version} -> "
+                      f"v{available}, run zh adopt --profile "
+                      f"{profile['name']} --update)")
+        parts.append(label)
+    return result("profile", "warn" if update else "pass",
+                  "; ".join(parts))
+
+
+def _doctor_profile_packages_row(target, copied):
+    versions, _files = _inline_package_versions(target)
+    present = {pid.lower(): found for pid, found in versions.items()}
+    props = target / DIRECTORY_PACKAGES_PROPS
+    if props.is_file():
+        with contextlib.suppress(ValueError):
+            for pid, version in _props_pins(props.read_text(
+                    encoding="utf-8", errors="ignore")).items():
+                present.setdefault(pid.lower(), {version})
+    referenced = _referenced_packages(target)
+    parts, drift = [], False
+    for profile in copied:
+        for pkg in _profile_packages(profile["data"]):
+            parts.append(_profile_package_state(
+                pkg, present, referenced))
+            drift = drift or parts[-1].endswith("(warn)")
+    return result("profile packages", "warn" if drift else "pass",
+                  "; ".join(parts) or "no packages in profile")
+
+
+def _profile_package_state(pkg, present, referenced):
+    pid, wanted = pkg["id"], pkg.get("version")
+    status = pkg.get("status") or "stable"
+    found = present.get(pid.lower())
+    if found:
+        if wanted and wanted not in found:
+            return (f"{pid} present at {', '.join(sorted(found))}, "
+                    f"profile prefers {wanted} (warn)")
+        return f"{pid} present at preferred {wanted}"
+    if pid.lower() in referenced:
+        return f"{pid} referenced (version managed elsewhere)"
+    if status in ("planned", "prerelease"):
+        return f"{pid} {status}, not yet on the public feed (info)"
+    note = f" - {pkg['notes']}" if pkg.get("notes") else ""
+    return f"{pid} absent (preference, not a requirement){note}"
+
+
+def _doctor_profile_wiring_row(copied):
+    problems = []
+    for profile in copied:
+        usage = profile["dir"] / PROFILE_USAGE_NAME
+        sections = _usage_sections(usage.read_text(
+            encoding="utf-8", errors="ignore")) \
+            if usage.is_file() else {}
+        ids = {pkg["id"] for pkg in _profile_packages(profile["data"])}
+        for pid in sorted(ids - sections.keys()):
+            problems.append(f"{profile['name']}: no usage section "
+                            f"for {pid}")
+        for heading in sorted(sections.keys() - ids):
+            problems.append(f"{profile['name']}: usage section "
+                            f"{heading} has no profile entry")
+    if problems:
+        return result("profile wiring", "warn", "; ".join(problems))
+    return result("profile wiring", "pass",
+                  "on-touch detection armed; usage sections match "
+                  "profile entries")
 
 
 def _read_adopt_prefs(target):
@@ -4016,7 +4383,7 @@ def _pending_groups(prefs):
     return [g for g in FEATURE_GROUPS if g["id"] not in decided]
 
 
-def _record_adopt_prefs(target, selection):
+def _record_adopt_prefs(target, selection, stamps=()):
     """Merge the selection into zh.json, preserving every other key.
     Returns an error string, or "" on success."""
     path = target / ZH_JSON_NAME
@@ -4036,6 +4403,11 @@ def _record_adopt_prefs(target, selection):
         "features": {gid: bool(selection["decisions"].get(gid, False))
                      for gid in FEATURE_GROUP_IDS},
     }
+    if stamps:
+        kept = [item for item in config.get("profiles") or []
+                if isinstance(item, dict)
+                and item.get("name") not in {st["name"] for st in stamps}]
+        config["profiles"] = kept + list(stamps)
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     return ""
 
@@ -4812,7 +5184,8 @@ def _collect_install_entries(source, pip_mode, enabled, entries,
     return entries
 
 
-def _collect_plan(source, kind, pip_mode, target=None, selection=None):
+def _collect_plan(source, kind, pip_mode, target=None, selection=None,
+                  profiles=()):
     entries, notes = [], []
     enabled = _enabled_groups(selection) if selection else None
 
@@ -4835,6 +5208,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None):
         _plan_ci_workflows(source, entries, kind=kind)
     if on("python-types"):
         _plan_python_types(entries, target=target, notes=notes)
+    if profiles:
+        _plan_profiles(entries, profiles)
     if on("gitignore"):
         _plan_git_files(entries, target=target, notes=notes)
     security_enabled = None if enabled is None else {
@@ -5396,6 +5771,10 @@ def _classify(entry, target, dirty):
     incoming = _entry_bytes(entry)
     if existing == incoming:
         return "identical", None, []
+    if entry.get("group") == "package-profile":
+        return "conflict", None, [
+            "profile copy differs from source; hand-edits are kept "
+            "(zh adopt --profile <name> --update --force replaces)"]
     if entry["dst"] in dirty:
         return "conflict", None, ["uncommitted changes in the existing file"]
     merger = _merger_for(entry["dst"])
@@ -5889,8 +6268,9 @@ def _report_tracked_ignores(target):
 def _prepare_adopt_plan(source, kind, pip_mode, target, selection, args,
                         force):
     """Collect + localize + classify the adopt plan (writes nothing)."""
-    entries, notes = _collect_plan(source, kind, pip_mode, target=target,
-                                   selection=selection)
+    entries, notes = _collect_plan(
+        source, kind, pip_mode, target=target, selection=selection,
+        profiles=getattr(args, "_resolved_profiles", ()))
     entries, git_exclude, git_attributes, git_notes = \
         _localize_git_entries(entries, selection)
     notes += git_notes
@@ -5956,6 +6336,54 @@ def _resolve_adopt_kind(kind, target):
     return "python" if _detect_python_kind(target) else "app"
 
 
+def _prepare_profiles(args, target, selection, force):
+    """Resolve --profile names (or the group default) for this adopt.
+
+    Explicit --profile is opt-in even when the group is off (stealth).
+    Hand-edited copies are kept: --update refuses without --force,
+    plain re-adopt warns and skips that profile. Returns an error
+    string, or "" with args._resolved_profiles set."""
+    names = list(getattr(args, "profile", None) or [])
+    if not names and "package-profile" in _enabled_groups(selection):
+        names = [BUILTIN_PROFILE_NAME]
+    resolved_profiles = []
+    for name in dict.fromkeys(names):
+        resolved, error = _resolve_profile(name, target)
+        if error:
+            return error
+        existing = {c["name"]: c for c in _copied_profiles(target)}
+        old = existing.get(name, {}).get("data")
+        summary = _profile_diff_summary(old, resolved["data"]) \
+            if old else "new copy"
+        print(f"profile {name} ({resolved['source']}): {summary}")
+        if _profile_hand_edited(target, resolved) and not force:
+            if getattr(args, "update", False) \
+                    and not getattr(args, "plan", False):
+                return (f"profile {name} copy was hand-edited; "
+                        "refusing to overwrite without --force")
+            print(f"note: profile {name} copy differs from source; "
+                  "keeping the local copy (zh adopt --profile "
+                  f"{name} --update --force replaces it)")
+            continue
+        resolved_profiles.append(resolved)
+    args._resolved_profiles = resolved_profiles
+    return ""
+
+
+def _applied_profile_stamps(args, plan):
+    """Stamps for profiles whose copy actually landed (no conflict)."""
+    conflicted = {entry["dst"] for entry, action, _m, _n in plan
+                  if action == "conflict"}
+    force = getattr(args, "force", False)
+    stamps = []
+    for resolved in getattr(args, "_resolved_profiles", ()):
+        if force or not any(dst in conflicted
+                            for dst in _profile_copy_dsts(
+                                resolved["name"])):
+            stamps.append(_profile_stamp(resolved))
+    return stamps
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -5973,6 +6401,10 @@ def adopt(args):
         print("zh adopt: cancelled; nothing written.")
         return 2
     prefs, _prefs_error = _read_adopt_prefs(target)
+    profile_error = _prepare_profiles(args, target, selection, force)
+    if profile_error:
+        print(f"zh adopt: {profile_error}", file=sys.stderr)
+        return 2
     entries, notes, git_exclude, git_attributes, plan = \
         _prepare_adopt_plan(source, kind, pip_mode, target, selection,
                             args, force)
@@ -5993,7 +6425,8 @@ def adopt(args):
     if _ADOPT_CONTEXT.get("neutral"):
         merge_notes += _write_git_exclude(
             target, [".venv-tools/", ".slopthreshold/"])
-    record_error = _record_adopt_prefs(target, selection)
+    record_error = _record_adopt_prefs(
+        target, selection, stamps=_applied_profile_stamps(args, plan))
     if record_error:
         print(f"WARNING: {record_error}", file=sys.stderr)
     legacy_notes = _legacy_cursor_rule_step(target, force)
@@ -6476,6 +6909,7 @@ def doctor(args):
     rows.append(_doctor_types_row())
     rows.append(_doctor_deps_row())
     rows.append(_doctor_agent_config_row())
+    rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)
 
 
@@ -7187,7 +7621,8 @@ def _purge_registry_items(root, prefs, tracked_paths):
 
 
 def _purge_registry_file(items, seen, gid, rel, tracked_paths):
-    tracked = rel in tracked_paths
+    tracked = rel in tracked_paths or any(
+        path.startswith(rel + "/") for path in tracked_paths)
     if rel in _PURGE_BLOCK_FILES:
         _purge_item(items, seen, gid, rel, "block", tracked)
     elif rel in _PURGE_JSON_WIRING:
@@ -7208,6 +7643,18 @@ def _purge_items(root):
     smell = (prefs or {}).get("smell") or "smelly"
     tracked_paths = _tracked_paths(root)
     items, seen = _purge_registry_items(root, prefs, tracked_paths)
+    # Profile copies purge even when the group decision is off: an
+    # explicit --profile opt-in (stealth) still adopted them. Global
+    # ~/.zh/profiles is never touched - only project copies.
+    profiles_root = root / PROFILES_DIR_REL
+    if profiles_root.is_dir():
+        for child in sorted(profiles_root.iterdir()):
+            if child.is_dir():
+                rel = child.relative_to(root).as_posix()
+                tracked = any(path.startswith(rel + "/")
+                              for path in tracked_paths)
+                _purge_item(items, seen, "package-profile", rel,
+                            "delete", tracked)
     for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
                      (SLOPTHRESHOLD_DIR, "baseline")):
         if (root / rel).exists():
@@ -7231,7 +7678,7 @@ _PURGE_VERBS = {
     "attributes": "remove zh attribute lines from",
     "pin": "remove slopthreshold pin from",
     "git-info": "remove zh lines from",
-    "adopt-key": "remove adopt decisions from",
+    "adopt-key": "remove adopt decisions + profile stamps from",
 }
 
 
@@ -7425,9 +7872,11 @@ def _purge_adopt_key(root, rel):
         config = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return "skipped (zh.json does not parse)"
-    if not isinstance(config, dict) or "adopt" not in config:
+    if not isinstance(config, dict) or not (
+            "adopt" in config or "profiles" in config):
         return "unchanged"
-    del config["adopt"]
+    config.pop("adopt", None)
+    config.pop("profiles", None)
     if not config:
         path.unlink()
         return "deleted"
@@ -8554,6 +9003,8 @@ def _build_parser():
     ap.add_argument("--template", choices=list(ADOPT_TEMPLATES), help="adopt: feature-group preset (stealth|minimal|full); non-interactive agent path")
     ap.add_argument("--smell", choices=list(ADOPT_SMELLS), help="adopt: where artifacts live (smelly|semi-smelly|non-smelly)")
     ap.add_argument("--interactive", action="store_true", help="adopt: open the checkbox feature editor (TTY)")
+    ap.add_argument("--profile", action="append", metavar="NAME", help="adopt: copy this package profile whole (repeatable; project profiles/, then ~/.zh/profiles/, then built-in)")
+    ap.add_argument("--update", action="store_true", help="adopt --profile: re-copy the profile from its source (hand-edited copies need --force)")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written); self-install: overwrite a non-wrapper zh on PATH")
     ap.add_argument("--purge", action="store_true", help="self-uninstall: also remove the ~/.zh global fallback")
     ap.add_argument("--yes", action="store_true", help="purge: execute local machinery removal (default is plan only)")

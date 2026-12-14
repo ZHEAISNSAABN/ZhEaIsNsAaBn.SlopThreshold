@@ -95,7 +95,11 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    and `.cursor/rules/` beside workflows and gate wiring.
    A feature group added in a newer version arrives as a pending
    decision, default off — updates never add anything you did not
-   agree to.
+   agree to. Package profiles (`zh adopt --profile <name>`,
+   repeatable) copy preferred-package data plus usage rules whole
+   into the project — built-in, project-local or your own
+   `~/.zh/profiles/`; usage rules load on touch only, version drift
+   warns in `zh doctor`, and a profile never fails a build.
 
    Removing an adoption is `zh purge`: plan by default,
    `--yes` removes the local machinery, `--tracked` also removes
