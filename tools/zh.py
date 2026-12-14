@@ -1807,11 +1807,11 @@ def _fallback_bucket(section, key, blob, main, dev, optional):
              re.findall(QUOTED_SPEC_RE, blob)}
     names.discard(None)
     if section == "project" and key == "dependencies":
-        main |= names
+        main.update(names)
     elif section == "project.optional-dependencies":
-        optional |= names
+        optional.update(names)
     elif section in ("dependency-groups", "tool.uv"):
-        dev |= names
+        dev.update(names)
 
 
 def _pyproject_deps_fallback(text):
@@ -1872,12 +1872,12 @@ def _pyproject_deps(text):
 
 def _poetry_deps(tool, main, dev):
     poetry = tool.get("poetry") or {}
-    main |= {_norm_dist(k) for k in
-             (poetry.get("dependencies") or {}) if k != "python"}
+    main.update(_norm_dist(k) for k in
+                (poetry.get("dependencies") or {}) if k != "python")
     for group in (poetry.get("group") or {}).values():
-        dev |= {_norm_dist(k) for k in
-                ((group or {}).get("dependencies") or {})
-                if k != "python"}
+        dev.update(_norm_dist(k) for k in
+                   ((group or {}).get("dependencies") or {})
+                   if k != "python")
 
 
 def _is_dev_requirements(name):
@@ -1942,9 +1942,34 @@ def _is_test_py(rel):
             or name == "conftest.py")
 
 
+def _file_modules(path):
+    """(modules, rel, broken) imported by one .py file."""
+    import ast
+    try:
+        rel = path.resolve().relative_to(
+            pathlib.Path.cwd().resolve()).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    if rel in _VENDORED_TOOL_FILES:
+        return set(), rel, False
+    try:
+        tree = ast.parse(path.read_text(
+            encoding="utf-8", errors="ignore"))
+    except (OSError, SyntaxError):
+        return set(), rel, True
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(a.name.split(".")[0].lower()
+                           for a in node.names)
+        elif isinstance(node, ast.ImportFrom) \
+                and node.level == 0 and node.module:
+            modules.add(node.module.split(".")[0].lower())
+    return modules, rel, False
+
+
 def _scan_imports(root):
     """({shipped modules}, {all modules}, [syntax-error files])."""
-    import ast
     base = pathlib.Path(root)
     shipped, everything, broken = set(), set(), []
     for dirpath, dirnames, filenames in os.walk(base):
@@ -1955,32 +1980,13 @@ def _scan_imports(root):
             if not filename.endswith(".py"):
                 continue
             path = pathlib.Path(dirpath) / filename
-            rel = path.relative_to(pathlib.Path.cwd()) \
-                .as_posix() if path.is_absolute() else path.as_posix()
-            try:
-                rel = path.resolve().relative_to(
-                    pathlib.Path.cwd().resolve()).as_posix()
-            except ValueError:
-                rel = path.as_posix()
-            if rel in _VENDORED_TOOL_FILES:
-                continue
-            try:
-                tree = ast.parse(path.read_text(
-                    encoding="utf-8", errors="ignore"))
-            except (OSError, SyntaxError):
+            modules, rel, is_broken = _file_modules(path)
+            if is_broken:
                 broken.append(rel)
                 continue
-            modules = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    modules |= {a.name.split(".")[0].lower()
-                                for a in node.names}
-                elif isinstance(node, ast.ImportFrom) \
-                        and node.level == 0 and node.module:
-                    modules.add(node.module.split(".")[0].lower())
-            everything |= modules
+            everything.update(modules)
             if not _is_test_py(path.relative_to(base).as_posix()):
-                shipped |= modules
+                shipped.update(modules)
     return shipped, everything, broken
 
 
@@ -2229,21 +2235,25 @@ def _declared_in_text(path, text):
     return {e["name"] for e in _parse_requirements_text(text)}
 
 
+def _added_line_names(is_pyproject, body):
+    if not is_pyproject:
+        name = _req_name(body.partition(" #")[0])
+        return {name} if name else set()
+    names = set()
+    for double, single in re.findall(QUOTED_SPEC_RE, body):
+        name = _req_name(double or single)
+        if name:
+            names.add(name)
+    return names
+
+
 def _added_spec_names(path, diff_text):
     names = set()
     for line in diff_text.splitlines():
         if not line.startswith("+") or line.startswith("+++"):
             continue
-        body = line[1:]
-        if pathlib.Path(path).name == PYPROJECT_TOML:
-            for double, single in re.findall(QUOTED_SPEC_RE, body):
-                name = _req_name(double or single)
-                if name:
-                    names.add(name)
-        else:
-            name = _req_name(body.partition(" #")[0])
-            if name:
-                names.add(name)
+        names.update(_added_line_names(
+            pathlib.Path(path).name == PYPROJECT_TOML, line[1:]))
     return names
 
 
