@@ -205,7 +205,7 @@ jobs:
       # files/... links in the docs keep working.
       - name: Build documentation
         id: docs
-        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-docs@ee11e71d158e540f747e1193401f26ad3e59fad0
+        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-docs@654a5872ee977c9665de209061b8d807163509ae
         with:
           mode: markdown
           src: docs
@@ -293,7 +293,7 @@ jobs:
       - name: Build reports site
         id: reports
         if: ${{ !cancelled() }}
-        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@ee11e71d158e540f747e1193401f26ad3e59fad0
+        uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@654a5872ee977c9665de209061b8d807163509ae
         with:
           manifest: artifacts/reports-input/manifest.json
           out-dir: artifacts/reports-site
@@ -331,7 +331,7 @@ jobs:
     if: ${{ !cancelled() && vars.CLOUDFLARE_ACCOUNT_ID != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/Prod') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/UAT')) }}
     permissions:
       actions: read
-    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-reports.yml@ee11e71d158e540f747e1193401f26ad3e59fad0
+    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-reports.yml@654a5872ee977c9665de209061b8d807163509ae
     with:
       artifact-name: reports-site
       site-present: ${{ needs.build.outputs.site }}
@@ -352,7 +352,7 @@ jobs:
     if: ${{ !cancelled() && vars.CLOUDFLARE_ACCOUNT_ID != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/Prod') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/UAT')) }}
     permissions:
       actions: read
-    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-docs.yml@ee11e71d158e540f747e1193401f26ad3e59fad0
+    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/publish-docs.yml@654a5872ee977c9665de209061b8d807163509ae
     with:
       artifact-name: docs-site
       site-present: ${{ needs.build.outputs.docs }}
@@ -487,7 +487,7 @@ jobs:
       contents: read
       pull-requests: write
       actions: read
-    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/pr-gate-comment.yml@7659e242a21d2314059ac391d8a215dbe09882a7  # BuildReports PR #23 merge commit
+    uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/workflows/pr-gate-comment.yml@654a5872ee977c9665de209061b8d807163509ae  # BuildReports v1.2.0
     with:
       manifest-artifact: reports-input
       reports-url: https://hassanragai.dev/BuildReports/slopthreshold/
