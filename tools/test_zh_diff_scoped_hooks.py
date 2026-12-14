@@ -61,7 +61,7 @@ class TestChangedPinsVsBase(TempCwd):
                                   return_value=(0, pathlib.Path(
                                       "Directory.Build.props").read_text(
                                           encoding="utf-8"))):
-            changed, total, _b, _d, errors, drift = \
+            _changed, _total, _b, _d, errors, drift = \
                 zh._changed_pins_vs_base(None)
         # git show returns build props for every path in this stub;
         # the pin file parse of that text yields no pins at base, so
