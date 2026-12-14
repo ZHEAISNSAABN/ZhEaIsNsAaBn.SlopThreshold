@@ -2049,13 +2049,9 @@ def _deps_kind(declared):
     return "library" if declared["project_name"] else "app"
 
 
-def _lockfile_findings(root, declared, quiet=False):
-    """(problems, notes, state) for lockfile presence/freshness."""
-    base = pathlib.Path(root)
-    problems, notes = [], []
-    locks = [name for name in _LOCKFILE_NAMES
-             if (base / name).is_file()]
-    pinned_req = ""
+def _pinned_requirements(declared):
+    """(fully pinned req file or "", partial-pin warnings)."""
+    pinned_req, notes = "", []
     for rel, entries in declared["req_files"]:
         if entries and all(e["pinned"] for e in entries) \
                 and not _is_dev_requirements(rel):
@@ -2063,6 +2059,16 @@ def _lockfile_findings(root, declared, quiet=False):
         elif entries and any(e["pinned"] for e in entries) \
                 and not all(e["pinned"] for e in entries):
             notes.append(f"warn: {rel} is only partially pinned")
+    return pinned_req, notes
+
+
+def _lockfile_findings(root, declared, quiet=False):
+    """(problems, notes, state) for lockfile presence/freshness."""
+    base = pathlib.Path(root)
+    problems = []
+    locks = [name for name in _LOCKFILE_NAMES
+             if (base / name).is_file()]
+    pinned_req, notes = _pinned_requirements(declared)
     if "uv.lock" in locks:
         if shutil.which("uv"):
             code, out = run(["uv", "lock", "--check"],
@@ -2261,7 +2267,9 @@ def _pypi_exists(name):
         f"https://pypi.org/pypi/{name}/json",
         headers={"User-Agent": "slopthreshold-zh-deps"})
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        # S310: fixed https PyPI URL built above, no user scheme.
+        with urllib.request.urlopen(  # noqa: S310
+                request, timeout=5) as response:
             return response.status == 200
     except urllib.error.HTTPError as exc:
         return False if exc.code == 404 else None
