@@ -24,7 +24,9 @@ New to SlopThreshold? Take this path:
 2. [Install the review skill](install.md) — one command.
 3. [Run your first review](first-review.md) — five minutes, real report.
 4. [Adopt SlopThreshold in a repo](adopt.md) — the `zh` CLI, packs,
-   hooks, and CI gates.
+   hooks, and CI gates. Adoption is a recorded decision: template
+   (stealth/minimal/full) × smell (smelly/semi-smelly/non-smelly),
+   and `zh purge` removes it again.
 
 Using SonarQube already? See [SonarQube](sonar.md). Something not
 working? See [Troubleshooting](troubleshooting.md).
@@ -44,8 +46,10 @@ SlopThreshold checks code at three moments, cheapest first:
 
 ## Status
 
-Released. Stable releases are on PyPI (`pip install slopthreshold`),
-and these docs serve Prod with Dev fallback.
+Released. Stable releases are on PyPI; bootstrap the `zh` CLI with
+`pipx run slopthreshold self-install` and plain `zh` works anywhere
+(see [Install](install.md)). These docs serve Prod with Dev
+fallback.
 
 ## Reference
 
