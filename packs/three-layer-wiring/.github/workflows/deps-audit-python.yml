@@ -1,0 +1,43 @@
+name: deps-audit
+
+# Weekly dependency audit: new CVEs are published against unchanged
+# code, so a PR-only audit goes stale between merges. This scheduled
+# run re-audits the declared dependencies with pip-audit pinned
+# (pin parity with zh PIP_AUDIT_PIN - bump together) and fails
+# loudly on a known vulnerability. workflow_dispatch allows an
+# on-demand run after a CVE announcement.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  deps-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Dependency audit (pip-audit, pinned)
+        run: |
+          python3 -m pip install --quiet pip-audit==2.7.3
+          if [ -f requirements.txt ]; then
+            python3 -m pip-audit -r requirements.txt
+          elif grep -q '^\[project\]' pyproject.toml 2>/dev/null; then
+            python3 -m pip install --quiet .
+            python3 -m pip-audit --skip-editable
+          else
+            echo "no requirements.txt or [project] - nothing to audit"
+          fi

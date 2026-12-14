@@ -73,6 +73,41 @@ commits both files because CI and the ratchet need them tracked,
 non-smelly keeps them local). The generated Python workflow
 installs mypy pinned and runs the gate against the PR base.
 
+Python repos also get a dependency-truth gate, `zh deps` (in
+`check`, `pr` and `release`; it skips with a reason when no Python
+project is detected, and targets the Python subroot in a monorepo).
+Declared dependencies must match imported ones: when **deptry** is
+installed it runs in the Python root (DEP001–004, including
+transitive-only imports); otherwise built-in checks parse imports
+and compare them against `pyproject.toml` `[project]` dependencies
+and dependency-groups plus `requirements*.txt`, with the common
+import-name mapping (`yaml`→PyYAML, `PIL`→Pillow,
+`sklearn`→scikit-learn, …). Imported-but-undeclared and
+dev-group dependencies imported in shipped code fail;
+declared-but-never-imported only warns in the detail, because
+entry-point/plugin/CLI dependencies are legitimate false
+positives — and the built-in path states its limit: transitive-only
+imports need deptry. The lockfile must be fresh: `uv.lock` is
+verified with `uv lock --check` when uv is installed (noted as
+unverified when it is not), a fully pinned `requirements.txt`
+counts as lockfile-equivalent, and no lockfile at all fails for an
+app while staying a note for a library (kind from `zh.json`
+`"kind"`, else a publishable `[project]` name means library).
+Packages **added in the diff** face an anti-slopsquatting gate:
+a near-name of a popular package (embedded top-PyPI list;
+Damerau-Levenshtein distance 1 — `reqeusts` — or a digit
+prefix/suffix trick fails, distance 2 warns) and a missing purpose
+comment in the manifest both fail, so whoever adds a dependency
+says why, in the diff. Existence on PyPI is checked only with
+`ZH_ONLINE=1` or `--online`; the default gate is deterministic and
+offline and says existence is unverified. Vulnerability audit is
+CI's job: the generated Python workflow runs **pip-audit** pinned
+on every PR, and adopt (full template, `ci-workflows` group —
+skipped under semi/non-smelly like every GitHub-only group) also
+writes a weekly scheduled `deps-audit.yml`, because new CVEs land
+against unchanged code between PRs. `zh doctor` reports
+deptry/pip-audit presence and lockfile state.
+
 The adopted `ruff.toml` pins an **explicit rule selection** (E/F
 basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
 RUF, I) — never `ALL` and never Ruff's defaults, which widened

@@ -17,6 +17,9 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh test        run the repo's tests
   zh types       Python type gate (mypy default; pyright when the
                  project configures it and it is installed)
+  zh deps        Python dependency truth (deptry or built-in import
+                 check, lockfile freshness, anti-slopsquat gate
+                 for packages added vs the base ref)
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
@@ -95,6 +98,9 @@ PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
 PYPROJECT_TOML = "pyproject.toml"
+GIT_QUOTEPATH = "core.quotepath=false"
+UV_LOCK = "uv.lock"
+QUOTED_SPEC_RE = r'"([^"]+)"|\'([^\']+)\''
 RUFF_TOML = "ruff.toml"
 ANGULAR_JSON = "angular.json"
 JSON_SUFFIX = ".json"
@@ -788,7 +794,7 @@ def _changed_lines(staged_mode):
     """{path: {line numbers}} added/changed vs HEAD (staged) or
     working tree vs HEAD (--diff). Untracked files count as fully
     changed in working-tree mode."""
-    cmd = ["git", "-c", "core.quotepath=false", "diff", "-U0", "--no-color"]
+    cmd = ["git", "-c", GIT_QUOTEPATH, "diff", "-U0", "--no-color"]
     cmd += ["--cached"] if staged_mode else ["HEAD"]
     code, out = run(cmd)
     if code != 0:
@@ -1377,7 +1383,7 @@ def _changed_py_lines(args):
         changed = _changed_lines(True)
     else:
         base, _degraded = _health_base_ref(getattr(args, "base", None))
-        code, out = run(["git", "-c", "core.quotepath=false", "diff",
+        code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
                          "-U0", "--no-color", base, "--", "*.py"])
         changed = _parse_diff_hunks(out) if code == 0 else {}
         _add_untracked_files(changed)
@@ -1554,6 +1560,843 @@ def _run_type_checker(checker, root, changed, exemptions):
             return True
     return False
 
+
+# --- Python dependency truth (zh deps) -------------------------------
+#
+# Declared dependencies must match imported ones, the lockfile must
+# be fresh, and a package that appears in the diff is judged before
+# it lands (anti-slopsquatting: AI-suggested package names are a
+# real supply-chain vector - a hallucinated or near-miss name can
+# be registered by an attacker and then installed by the next run).
+#
+# Engine choice: deptry when installed (it knows entry points,
+# dev groups and transitive imports - DEP001 missing, DEP002
+# unused, DEP003 transitive, DEP004 misplaced dev). Without
+# deptry, built-in checks parse imports with ast and compare
+# against pyproject [project] dependencies + dependency-groups +
+# requirements*.txt. Built-in limits, stated in the detail:
+# transitive-only imports are NOT detected (deptry DEP003 does),
+# and declared-but-never-imported is warn-level in the detail,
+# never a failure - entry-point/plugin/CLI dependencies (gunicorn,
+# pytest plugins) are legitimate false positives. Imported-but-
+# undeclared and dev-group-dep-imported-in-shipped-code do fail.
+#
+# Lockfile design: uv.lock is verified with `uv lock --check`
+# when uv is installed (mtime is not trusted - git checkouts
+# scramble it); without uv the lock is noted as present-but-
+# unverified, never silently passed as fresh. A fully pinned
+# requirements.txt counts as lockfile-equivalent. No lockfile at
+# all fails for an app (deploys must be reproducible) and is a
+# note for a library (libraries declare ranges; consumers lock).
+# Kind comes from zh.json "kind" when set, else a publishable
+# [project] name means library, else app. No declared deps means
+# no lockfile is required.
+#
+# New-package gate: names added vs the base ref in pyproject /
+# requirements files must (1) not be a near-name of a popular
+# package (embedded top-PyPI list; Damerau-Levenshtein distance 1
+# (transpositions count as one edit) or a
+# prefix/suffix digit trick fails, distance 2 warns in the
+# detail), and (2) carry a purpose comment in the manifest
+# (trailing or preceding comment, at least two words) - the
+# human/AI adding it must say why, in the diff, where review
+# sees it. Existence on PyPI is checked only with ZH_ONLINE=1
+# or --online: the default gate is deterministic and offline,
+# and the detail says existence is unverified offline.
+
+PIP_AUDIT_PIN = "pip-audit==2.7.3"
+
+_IMPORT_TO_DIST = {
+    "yaml": "pyyaml", "pil": "pillow", "sklearn": "scikit-learn",
+    "cv2": "opencv-python", "bs4": "beautifulsoup4",
+    "dotenv": "python-dotenv", "jwt": "pyjwt",
+    "crypto": "pycryptodome", "cryptodome": "pycryptodome",
+    "dateutil": "python-dateutil", "slugify": "python-slugify",
+    "magic": "python-magic", "serial": "pyserial", "usb": "pyusb",
+    "openssl": "pyopenssl", "attr": "attrs", "fitz": "pymupdf",
+    "docx": "python-docx", "pptx": "python-pptx",
+    "telegram": "python-telegram-bot", "discord": "discord-py",
+    "git": "gitpython", "nacl": "pynacl", "opengl": "pyopengl",
+    "wx": "wxpython", "gi": "pygobject", "mysqldb": "mysqlclient",
+    "psycopg2": "psycopg2-binary", "google": "google-api-core",
+    "mpl_toolkits": "matplotlib", "skimage": "scikit-image",
+    "pypdf2": "pypdf2", "pdfminer": "pdfminer-six",
+    "rest_framework": "djangorestframework", "corsheaders": "django-cors-headers",
+    "socketio": "python-socketio", "engineio": "python-engineio",
+    "jose": "python-jose", "multipart": "python-multipart",
+    "dns": "dnspython", "barcode": "python-barcode",
+    "factory": "factory-boy", "gitlab": "python-gitlab",
+    "slack_sdk": "slack-sdk", "kafka": "kafka-python",
+    "opentelemetry": "opentelemetry-api", "prometheus_client": "prometheus-client",
+    "sentry_sdk": "sentry-sdk", "jsonlogger": "python-json-logger",
+    "dotenv_values": "python-dotenv",
+}
+
+# Top PyPI packages by download volume (embedded data for the
+# near-name check; exact membership passes, near misses fail).
+_POPULAR_PACKAGES = (
+    "boto3", "botocore", "requests", "urllib3", "certifi", "idna",
+    "charset-normalizer", "typing-extensions", "setuptools",
+    "packaging", "python-dateutil", "six", "pyyaml", "cryptography",
+    "numpy", "pandas", "pillow", "scipy", "scikit-learn",
+    "matplotlib", "pyparsing", "cycler", "fonttools", "kiwisolver",
+    "contourpy", "et-xmlfile", "openpyxl", "xlsxwriter", "lxml",
+    "beautifulsoup4", "soupsieve", "html5lib", "webencodings",
+    "cssselect", "parsel", "w3lib", "scrapy", "twisted",
+    "zope-interface", "pyopenssl", "cffi", "pycparser", "asn1crypto",
+    "bcrypt", "paramiko", "pynacl", "pysocks", "pywin32", "colorama",
+    "click", "flask", "werkzeug", "jinja2", "markupsafe",
+    "itsdangerous", "blinker", "django", "sqlparse", "asgiref",
+    "pytz", "tzdata", "fastapi", "starlette", "pydantic",
+    "pydantic-core", "annotated-types", "anyio", "sniffio", "h11",
+    "httpcore", "httpx", "uvicorn", "gunicorn", "sqlalchemy",
+    "alembic", "mako", "greenlet", "psycopg2", "psycopg2-binary",
+    "psycopg", "pymysql", "mysqlclient", "redis", "celery", "kombu",
+    "billiard", "vine", "amqp", "pytest", "pluggy", "iniconfig",
+    "exceptiongroup", "tomli", "coverage", "tox", "virtualenv",
+    "filelock", "platformdirs", "distlib", "pip", "wheel", "build",
+    "hatchling", "flit-core", "poetry-core", "setuptools-scm",
+    "twine", "keyring", "requests-toolbelt", "rich", "pygments",
+    "markdown-it-py", "mdurl", "typer", "shellingham", "tqdm",
+    "aiohttp", "aiosignal", "frozenlist", "multidict", "yarl",
+    "propcache", "attrs", "aiohappyeyeballs", "async-timeout",
+    "graphene", "graphql-core", "strawberry-graphql", "grpcio",
+    "protobuf", "googleapis-common-protos", "proto-plus",
+    "google-auth", "google-api-core", "google-cloud-storage",
+    "google-cloud-bigquery", "pyasn1", "rsa", "cachetools",
+    "httplib2", "uritemplate", "azure-core", "azure-identity",
+    "msal", "openai", "anthropic", "tiktoken", "tokenizers",
+    "transformers", "torch", "tensorflow", "keras", "jax",
+    "onnxruntime", "xgboost", "lightgbm", "catboost", "statsmodels",
+    "patsy", "seaborn", "plotly", "bokeh", "altair", "streamlit",
+    "gradio", "dash", "flask-cors", "djangorestframework",
+    "django-cors-headers", "channels", "daphne", "autobahn",
+    "websocket-client", "websockets", "python-socketio",
+    "python-engineio", "pydantic-settings", "python-dotenv",
+    "python-multipart", "email-validator", "dnspython", "pyjwt",
+    "passlib", "python-jose", "ecdsa", "pycryptodome",
+    "pycryptodomex", "defusedxml", "xmltodict", "feedparser",
+    "nltk", "spacy", "gensim", "scikit-image", "imageio",
+    "networkx", "numba", "llvmlite", "sympy", "mpmath", "joblib",
+    "threadpoolctl", "cloudpickle", "dill", "dask", "distributed",
+    "fsspec", "s3fs", "gcsfs", "pyarrow", "fastparquet", "thrift",
+    "avro", "kafka-python", "confluent-kafka", "pika", "pymongo",
+    "motor", "elasticsearch", "opensearch-py", "sentry-sdk",
+    "prometheus-client", "opentelemetry-api", "opentelemetry-sdk",
+    "structlog", "loguru", "python-json-logger", "watchfiles",
+    "watchdog", "psutil", "docker", "kubernetes", "python-gitlab",
+    "gitpython", "smmap", "pygithub", "jira", "slack-sdk",
+    "discord-py", "python-telegram-bot", "tweepy", "praw",
+    "spotipy", "yt-dlp", "youtube-dl", "moviepy", "pydub",
+    "librosa", "soundfile", "opencv-python",
+    "opencv-python-headless", "mediapipe", "ultralytics",
+    "easyocr", "pytesseract", "pdfminer-six", "pypdf", "pypdf2",
+    "pdfplumber", "pymupdf", "reportlab", "fpdf2", "weasyprint",
+    "pydyf", "qrcode", "python-barcode", "faker", "factory-boy",
+    "freezegun", "responses", "requests-mock", "httpretty",
+    "vcrpy", "pytest-cov", "pytest-mock", "pytest-asyncio",
+    "pytest-django", "pytest-xdist", "execnet", "hypothesis",
+    "black", "isort", "flake8", "mypy", "pyright", "ruff",
+    "pylint", "astroid", "pre-commit", "cfgv", "identify",
+    "nodeenv", "deptry", "pip-audit", "pip-licenses", "safety",
+    "bandit", "semgrep", "detect-secrets", "uv", "poetry", "pdm",
+    "hatch", "pipenv", "pip-tools", "cookiecutter", "invoke",
+    "ansible", "ansible-core", "resolvelib", "pywinrm",
+    "requests-ntlm", "ntlm-auth", "pyodbc", "cx-oracle",
+    "oracledb", "snowflake-connector-python", "databricks-sdk",
+    "airflow", "apache-airflow", "dbt-core", "great-expectations",
+    "pandera", "polars", "duckdb", "pyiceberg", "deltalake",
+    "langchain", "langchain-core", "llama-index", "chromadb",
+    "pinecone", "weaviate-client", "qdrant-client", "faiss-cpu",
+    "sentence-transformers", "huggingface-hub", "safetensors",
+    "accelerate", "datasets", "evaluate", "peft", "trl",
+    "bitsandbytes", "deepspeed", "flash-attn", "vllm", "ollama",
+    "groq", "cohere", "mistralai", "replicate", "elevenlabs",
+)
+
+_LOCKFILE_NAMES = (UV_LOCK, "poetry.lock", "Pipfile.lock",
+                   "pdm.lock", "pylock.toml")
+
+
+def _norm_dist(name):
+    return re.sub(r"[-_.]+", "-", (name or "").strip().lower())
+
+
+def _req_name(spec):
+    """Normalized distribution name from a requirement spec, or None."""
+    text = (spec or "").strip()
+    if not text or text.startswith(("#", "-")):
+        return None
+    match = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]"
+                     r"|[A-Za-z0-9])", text)
+    return _norm_dist(match.group(0)) if match else None
+
+
+def _purpose_of(comment):
+    """Purpose text from a manifest comment ('' when absent/thin)."""
+    text = (comment or "").lstrip("#").strip()
+    return text if len(text.split()) >= 2 else ""
+
+
+def _parse_requirements_text(text):
+    """[{name, spec, purpose, pinned}] from requirements content."""
+    entries, pending_purpose = [], ""
+    logical, buf = [], ""
+    for raw in text.splitlines():
+        buf = buf + raw.rstrip()
+        if buf.endswith("\\"):
+            buf = buf[:-1] + " "
+            continue
+        logical.append(buf)
+        buf = ""
+    if buf:
+        logical.append(buf)
+    for line in logical:
+        stripped = line.strip()
+        if not stripped:
+            pending_purpose = ""
+            continue
+        if stripped.startswith("#"):
+            pending_purpose = _purpose_of(stripped)
+            continue
+        spec, _, comment = line.partition(" #")
+        name = _req_name(spec)
+        if name is None:
+            pending_purpose = ""
+            continue
+        entries.append({
+            "name": name, "spec": spec.strip(),
+            "purpose": _purpose_of(comment) or pending_purpose,
+            "pinned": "==" in spec or "--hash=" in line})
+        pending_purpose = ""
+    return entries
+
+
+def _record_line_purposes(purposes, raw, pending):
+    comment = raw.partition("#")[2] if "#" in raw else ""
+    for double, single in re.findall(QUOTED_SPEC_RE, raw):
+        name = _req_name(double or single)
+        if name and name not in purposes:
+            purpose = _purpose_of(comment) or pending
+            if purpose:
+                purposes[name] = purpose
+
+
+def _manifest_purposes(text):
+    """{dist: purpose} from quoted specs + comments in a manifest."""
+    purposes, pending = {}, ""
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("#"):
+            pending = _purpose_of(stripped)
+            continue
+        _record_line_purposes(purposes, raw, pending)
+        if stripped:
+            pending = ""
+    return purposes
+
+
+def _fallback_bucket(section, key, blob, main, dev, optional):
+    names = {_req_name(a or b) for a, b in
+             re.findall(QUOTED_SPEC_RE, blob)}
+    names.discard(None)
+    if section == "project" and key == "dependencies":
+        main.update(names)
+    elif section == "project.optional-dependencies":
+        optional.update(names)
+    elif section in ("dependency-groups", "tool.uv"):
+        dev.update(names)
+
+
+def _pyproject_deps_fallback(text):
+    """Section/array scan when tomllib is unavailable (py3.10)."""
+    main, dev, optional = set(), set(), set()
+    section = ""
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        header = re.match(r"\s*\[([^\]]+)\]\s*$", lines[i])
+        if header:
+            section = header.group(1).strip()
+            i += 1
+            continue
+        assign = re.match(r"\s*([A-Za-z0-9_-]+)\s*=\s*\[(.*)$", lines[i])
+        if assign:
+            blob = assign.group(2)
+            while "]" not in blob and i + 1 < len(lines):
+                i += 1
+                blob += " " + lines[i]
+            _fallback_bucket(section, assign.group(1), blob,
+                             main, dev, optional)
+        i += 1
+    name_match = re.search(
+        r"\[project\][^\[]*?^\s*name\s*=\s*[\"']([^\"']+)[\"']",
+        text, re.MULTILINE | re.DOTALL)
+    return main, dev, optional, (name_match.group(1)
+                                if name_match else "")
+
+
+def _pyproject_deps(text):
+    """(main, dev, optional, project_name) declared in pyproject."""
+    if not text.strip():
+        return set(), set(), set(), ""
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except (ImportError, ValueError):
+        return _pyproject_deps_fallback(text)
+    project = data.get("project") or {}
+    main = {_req_name(s) for s in project.get("dependencies") or []}
+    optional = set()
+    for specs in (project.get("optional-dependencies")
+                  or {}).values():
+        optional |= {_req_name(s) for s in specs or []}
+    dev = set()
+    for specs in (data.get("dependency-groups") or {}).values():
+        dev |= {_req_name(s) for s in specs or []
+                if isinstance(s, str)}
+    tool = data.get("tool") or {}
+    uv = tool.get("uv") or {}
+    dev |= {_req_name(s) for s in uv.get("dev-dependencies") or []}
+    _poetry_deps(tool, main, dev)
+    for bucket in (main, dev, optional):
+        bucket.discard(None)
+    return main, dev, optional, str(project.get("name") or "")
+
+
+def _poetry_deps(tool, main, dev):
+    poetry = tool.get("poetry") or {}
+    main.update(_norm_dist(k) for k in
+                (poetry.get("dependencies") or {}) if k != "python")
+    for group in (poetry.get("group") or {}).values():
+        dev.update(_norm_dist(k) for k in
+                   ((group or {}).get("dependencies") or {})
+                   if k != "python")
+
+
+def _is_dev_requirements(name):
+    lowered = name.lower()
+    return any(tag in lowered
+               for tag in ("dev", "test", "lint", "docs", "ci"))
+
+
+def _declared_deps(root):
+    """Declared dependency truth under the Python root."""
+    base = pathlib.Path(root)
+    pyproject = _pyproject_text(root)
+    main, dev, optional, project_name = _pyproject_deps(pyproject)
+    purposes = _manifest_purposes(pyproject)
+    req_files = []
+    candidates = sorted(base.glob("requirements*.txt"))
+    req_dir = base / "requirements"
+    if req_dir.is_dir():
+        candidates += sorted(req_dir.glob("*.txt"))
+    for path in candidates:
+        try:
+            entries = _parse_requirements_text(
+                path.read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            continue
+        rel = path.relative_to(base).as_posix()
+        req_files.append((rel, entries))
+        bucket = dev if _is_dev_requirements(path.name) else main
+        for entry in entries:
+            bucket.add(entry["name"])
+            if entry["purpose"] and entry["name"] not in purposes:
+                purposes[entry["name"]] = entry["purpose"]
+    return {"main": main, "dev": dev, "optional": optional,
+            "purposes": purposes, "req_files": req_files,
+            "project_name": project_name}
+
+
+def _local_module_names(root, declared):
+    base = pathlib.Path(root)
+    names = set()
+    for parent in (base, base / "src"):
+        if not parent.is_dir():
+            continue
+        for child in parent.iterdir():
+            if child.name in _PROFILE_SKIP_DIRS:
+                continue
+            if child.is_file() and child.suffix == ".py":
+                names.add(child.stem.lower())
+            elif child.is_dir() and any(child.glob("*.py")):
+                names.add(child.name.lower())
+    if declared["project_name"]:
+        names.add(_norm_dist(declared["project_name"])
+                  .replace("-", "_"))
+    return names
+
+
+def _is_test_py(rel):
+    parts = rel.split("/")
+    name = parts[-1]
+    return ("tests" in parts or "test" in parts
+            or name.startswith("test_") or name.endswith("_test.py")
+            or name == "conftest.py")
+
+
+def _file_modules(path):
+    """(modules, rel, broken) imported by one .py file."""
+    import ast
+    try:
+        rel = path.resolve().relative_to(
+            pathlib.Path.cwd().resolve()).as_posix()
+    except ValueError:
+        rel = path.as_posix()
+    if rel in _VENDORED_TOOL_FILES:
+        return set(), rel, False
+    try:
+        tree = ast.parse(path.read_text(
+            encoding="utf-8", errors="ignore"))
+    except (OSError, SyntaxError):
+        return set(), rel, True
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(a.name.split(".")[0].lower()
+                           for a in node.names)
+        elif isinstance(node, ast.ImportFrom) \
+                and node.level == 0 and node.module:
+            modules.add(node.module.split(".")[0].lower())
+    return modules, rel, False
+
+
+def _scan_imports(root):
+    """({shipped modules}, {all modules}, [syntax-error files])."""
+    base = pathlib.Path(root)
+    shipped, everything, broken = set(), set(), []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _PROFILE_SKIP_DIRS
+                       and not d.endswith(".egg-info")]
+        for filename in filenames:
+            if not filename.endswith(".py"):
+                continue
+            path = pathlib.Path(dirpath) / filename
+            modules, rel, is_broken = _file_modules(path)
+            if is_broken:
+                broken.append(rel)
+                continue
+            everything.update(modules)
+            if not _is_test_py(path.relative_to(base).as_posix()):
+                shipped.update(modules)
+    return shipped, everything, broken
+
+
+def _dist_candidates(module):
+    norm = _norm_dist(module)
+    candidates = {norm, f"python-{norm}", f"{norm}-python",
+                  f"py{norm}"}
+    mapped = _IMPORT_TO_DIST.get(module.lower())
+    if mapped:
+        candidates.add(_norm_dist(mapped))
+    return candidates
+
+
+def _shipped_import_problem(module, stdlib, local, main, dev_only):
+    if module in stdlib or module in local or module == "__future__":
+        return ""
+    candidates = _dist_candidates(module)
+    if candidates & main:
+        return ""
+    if candidates & dev_only:
+        return (f"dev dependency {min(candidates & dev_only)} "
+                f"imported in shipped code (import {module}); move "
+                "it to [project] dependencies")
+    guess = _IMPORT_TO_DIST.get(module, module)
+    return (f"imported but not declared: {module} (declare "
+            f"{guess} in pyproject/requirements, or remove "
+            "the import)")
+
+
+def _deps_import_findings(root, declared):
+    """Built-in import truth: (problems, notes)."""
+    shipped, everything, broken = _scan_imports(root)
+    local = _local_module_names(root, declared)
+    stdlib = getattr(sys, "stdlib_module_names", set())
+    main = declared["main"] | declared["optional"]
+    dev_only = declared["dev"] - main
+    problems, notes = [], []
+    for module in sorted(shipped):
+        problem = _shipped_import_problem(
+            module, stdlib, local, main, dev_only)
+        if problem:
+            problems.append(problem)
+    imported_dists = set()
+    for module in everything:
+        imported_dists |= _dist_candidates(module)
+    unused = sorted(
+        name for name in main
+        if name not in imported_dists
+        and _norm_dist(name).replace("-", "_") not in local
+        and name != _norm_dist(declared["project_name"]))
+    if unused:
+        notes.append(
+            "warn: declared but never imported: "
+            + ", ".join(unused)
+            + " (warn only - entry-point/plugin/CLI deps are "
+            "legitimate false positives; remove if truly dead)")
+    if broken:
+        notes.append("warn: unparsable .py skipped by import scan: "
+                     + ", ".join(sorted(broken)[:5]))
+    notes.append("built-in import check (deptry not installed): "
+                 "transitive-only imports are not detected - "
+                 "install deptry for DEP003 coverage")
+    return problems, notes
+
+
+def _deptry_findings(root):
+    """(problems, notes) via deptry, or None to use built-ins."""
+    base = pathlib.Path(root)
+    if not (base / PYPROJECT_TOML).is_file():
+        return None
+    if not _checker_available("deptry"):
+        return None
+    cli = shutil.which("deptry")
+    cmd = [cli] if cli else [sys.executable, "-m", "deptry"]
+    code, out = run([*cmd, "."], cwd=None if root == "." else root)
+    if code == 0:
+        return [], ["deptry clean (DEP001-004)"]
+    if out:
+        print(out)
+    codes = Counter(re.findall(r"DEP00[1-4]", out))
+    summary = ", ".join(f"{c} x{n}" for c, n in sorted(codes.items()))
+    return [f"deptry findings ({summary or 'see above'}): declared "
+            "dependencies do not match imports"], []
+
+
+def _deps_kind(declared):
+    kind = ZH_CONFIG.get("kind")
+    if kind in ("app", "library"):
+        return kind
+    return "library" if declared["project_name"] else "app"
+
+
+def _pinned_requirements(declared):
+    """(fully pinned req file or "", partial-pin warnings)."""
+    pinned_req, notes = "", []
+    for rel, entries in declared["req_files"]:
+        if entries and all(e["pinned"] for e in entries) \
+                and not _is_dev_requirements(rel):
+            pinned_req = rel
+        elif entries and any(e["pinned"] for e in entries) \
+                and not all(e["pinned"] for e in entries):
+            notes.append(f"warn: {rel} is only partially pinned")
+    return pinned_req, notes
+
+
+def _uv_lock_freshness(root, quiet, problems, notes):
+    if not shutil.which("uv"):
+        notes.append("warn: uv.lock present, freshness "
+                     "unverified (uv not installed; CI or a "
+                     "uv-equipped machine decides)")
+        return
+    code, out = run(["uv", "lock", "--check"],
+                    cwd=None if root == "." else root)
+    if code != 0:
+        if out and not quiet:
+            print(out)
+        problems.append(
+            "uv.lock is stale vs pyproject.toml "
+            "(uv lock --check failed); run uv lock")
+    else:
+        notes.append("uv.lock fresh (uv lock --check)")
+
+
+def _missing_lockfile(declared, problems, notes):
+    total = len(declared["main"] | declared["dev"]
+                | declared["optional"])
+    if total == 0:
+        notes.append("no declared dependencies; lockfile not "
+                     "required")
+    elif _deps_kind(declared) == "library":
+        notes.append("no lockfile (library: consumers lock; "
+                     "declare kind app in zh.json to require one)")
+    else:
+        problems.append(
+            "no lockfile for an app: add uv.lock (uv lock) or a "
+            "fully pinned requirements.txt so deploys are "
+            "reproducible")
+
+
+def _lockfile_findings(root, declared, quiet=False):
+    """(problems, notes, state) for lockfile presence/freshness."""
+    base = pathlib.Path(root)
+    problems = []
+    locks = [name for name in _LOCKFILE_NAMES
+             if (base / name).is_file()]
+    pinned_req, notes = _pinned_requirements(declared)
+    if UV_LOCK in locks:
+        _uv_lock_freshness(root, quiet, problems, notes)
+    for lock in locks:
+        if lock != UV_LOCK:
+            notes.append(f"{lock} present, freshness unverified "
+                         "(no checker wired for it)")
+    if pinned_req:
+        notes.append(f"{pinned_req} fully pinned "
+                     "(lockfile-equivalent)")
+    state = ", ".join(locks) or (
+        f"{pinned_req} pinned" if pinned_req else "no lockfile")
+    if locks or pinned_req:
+        return problems, notes, state
+    _missing_lockfile(declared, problems, notes)
+    return problems, notes, state
+
+
+def _edit_distance(a, b, cap=2):
+    """Damerau-Levenshtein (optimal string alignment): an adjacent
+    transposition is one edit, so reqeusts is one edit from
+    requests - the classic typosquat shape plain Levenshtein
+    scores as two and would wave through."""
+    if abs(len(a) - len(b)) > cap:
+        return cap + 1
+    rows = [list(range(len(b) + 1))]
+    for i, char_a in enumerate(a, 1):
+        current = [i]
+        for j, char_b in enumerate(b, 1):
+            best = min(rows[-1][j] + 1, current[j - 1] + 1,
+                       rows[-1][j - 1] + (char_a != char_b))
+            if i > 1 and j > 1 and char_a == b[j - 2] \
+                    and a[i - 2] == char_b:
+                best = min(best, rows[-2][j - 2] + 1)
+            current.append(best)
+        if min(current) > cap:
+            return cap + 1
+        rows.append(current)
+        rows = rows[-2:]
+    return rows[-1][-1]
+
+
+def _squat_variant(norm):
+    """Separator/digit slopsquat problem text, or ""."""
+    squashed = norm.replace("-", "")
+    for popular in _POPULAR_PACKAGES:
+        if squashed == popular.replace("-", ""):
+            return (f"new package {norm} is a separator variant of "
+                    f"popular {popular} (slopsquat pattern); if you "
+                    f"meant {popular}, spell it exactly")
+        trick = re.fullmatch(
+            re.escape(popular) + r"[0-9]+|[0-9]+" + re.escape(popular),
+            norm)
+        if trick:
+            return (f"new package {norm} is popular {popular} with a "
+                    "digit prefix/suffix (slopsquat pattern)")
+    return ""
+
+
+def _near_name_findings(name):
+    """Anti-slopsquat near-name check: (problems, notes)."""
+    norm = _norm_dist(name)
+    if norm in _POPULAR_PACKAGES:
+        return [], []
+    problems, notes = [], []
+    variant = _squat_variant(norm)
+    if variant:
+        return [variant], notes
+    if len(norm) >= 4:
+        nearest = min(
+            ((d, p) for p in _POPULAR_PACKAGES if len(p) >= 4
+             for d in [_edit_distance(norm, p)] if d <= 2),
+            default=None)
+        if nearest and nearest[0] == 1:
+            problems.append(
+                f"new package {norm} is one edit from popular "
+                f"{nearest[1]} (slopsquat pattern); if you meant "
+                f"{nearest[1]}, spell it exactly, else rename "
+                "the dependency choice in review")
+        elif nearest:
+            notes.append(
+                f"warn: new package {norm} is two edits from "
+                f"popular {nearest[1]} - confirm the spelling "
+                "against PyPI before merging")
+    return problems, notes
+
+
+def _manifest_paths(root, declared):
+    paths = []
+    base = pathlib.Path(root)
+    if (base / PYPROJECT_TOML).is_file():
+        paths.append(_placed(root, PYPROJECT_TOML))
+    paths += [_placed(root, rel) for rel, _e in declared["req_files"]]
+    return paths
+
+
+def _declared_in_text(path, text):
+    if pathlib.Path(path).name == PYPROJECT_TOML:
+        main, dev, optional, _name = _pyproject_deps(text)
+        return main | dev | optional
+    return {e["name"] for e in _parse_requirements_text(text)}
+
+
+def _added_line_names(is_pyproject, body):
+    if not is_pyproject:
+        name = _req_name(body.partition(" #")[0])
+        return {name} if name else set()
+    names = set()
+    for double, single in re.findall(QUOTED_SPEC_RE, body):
+        name = _req_name(double or single)
+        if name:
+            names.add(name)
+    return names
+
+
+def _added_spec_names(path, diff_text):
+    names = set()
+    for line in diff_text.splitlines():
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        names.update(_added_line_names(
+            pathlib.Path(path).name == PYPROJECT_TOML, line[1:]))
+    return names
+
+
+def _new_in_manifest(path, base, staged):
+    """(added names, base names, warn note) for one manifest."""
+    tracked, _out = run(["git", "ls-files", "--error-unmatch",
+                         "--", path])
+    if tracked != 0:
+        try:
+            current_text = pathlib.Path(path).read_text(
+                encoding="utf-8", errors="ignore")
+        except OSError:
+            current_text = ""
+        return _declared_in_text(path, current_text), set(), ""
+    diff_cmd = ["git", "-c", GIT_QUOTEPATH, "diff",
+                "-U0", "--no-color", "--cached" if staged else base]
+    code, diff_text = run([*diff_cmd, "--", path])
+    if code != 0:
+        return set(), set(), (
+            "warn: new-package gate could not diff "
+            f"{path} vs {base} (not a git checkout?)")
+    added = _added_spec_names(path, diff_text)
+    code, base_text = run(["git", "show", f"{base}:{path}"])
+    at_base = _declared_in_text(path, base_text) if code == 0 else set()
+    return added, at_base, ""
+
+
+def _new_packages(args, root, declared):
+    """(new names, notes): packages added vs the base ref."""
+    paths = _manifest_paths(root, declared)
+    if not paths:
+        return set(), []
+    staged = bool(getattr(args, "staged", False))
+    if staged:
+        base = "HEAD"
+    else:
+        base, _degraded = _health_base_ref(
+            getattr(args, "base", None))
+    added_all, base_all, notes = set(), set(), []
+    for path in paths:
+        added, at_base, note = _new_in_manifest(path, base, staged)
+        added_all |= added
+        base_all |= at_base
+        if note:
+            notes.append(note)
+    # Only names still declared count (a quoted project name or a
+    # removed spec is not a new package), and a name declared in
+    # any manifest at base is a move/bump, not a new package.
+    declared_all = (declared["main"] | declared["dev"]
+                    | declared["optional"])
+    return (added_all - base_all) & declared_all, notes
+
+
+def _pypi_exists(name):
+    """True/False/None(unreachable) for a PyPI project name."""
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(
+        f"https://pypi.org/pypi/{name}/json",
+        headers={"User-Agent": "slopthreshold-zh-deps"})
+    try:
+        # S310: fixed https PyPI URL built above, no user scheme.
+        with urllib.request.urlopen(  # noqa: S310
+                request, timeout=5) as response:
+            return response.status == 200
+    except urllib.error.HTTPError as exc:
+        return False if exc.code == 404 else None
+    except (urllib.error.URLError, ValueError):
+        return None
+
+
+def _new_package_findings(args, root, declared):
+    """Anti-slopsquat + purpose + existence: (problems, notes)."""
+    new, notes = _new_packages(args, root, declared)
+    if not new:
+        return [], notes
+    problems = []
+    for name in sorted(new):
+        near_problems, near_notes = _near_name_findings(name)
+        problems += near_problems
+        notes += near_notes
+        if not declared["purposes"].get(name):
+            problems.append(
+                f"new package {name} has no purpose comment in "
+                "the manifest; add one where it is declared "
+                "(e.g. \"name>=1\",  # what it is for) so review "
+                "sees why it exists")
+    online = bool(getattr(args, "online", False)) \
+        or os.environ.get("ZH_ONLINE") == "1"
+    if not online:
+        notes.append(
+            "new package existence unverified offline ("
+            + ", ".join(sorted(new))
+            + "); set ZH_ONLINE=1 or pass --online for the PyPI "
+            "existence check")
+        return problems, notes
+    for name in sorted(new):
+        exists = _pypi_exists(name)
+        if exists is False:
+            problems.append(
+                f"new package {name} does not exist on PyPI "
+                "(hallucinated or squatted name - do not merge)")
+        elif exists is None:
+            notes.append(
+                f"warn: PyPI existence check for {name} was "
+                "unreachable; existence unverified")
+    return problems, notes
+
+
+def _deps_relevant(name):
+    base = pathlib.Path(name).name
+    return (name.endswith(".py") or base == PYPROJECT_TOML
+            or base.startswith("requirements")
+            or base in _LOCKFILE_NAMES)
+
+
+def check_deps(args):
+    """Python dependency truth: imports vs declarations, lockfile
+    freshness, and the new-package anti-slopsquat gate."""
+    root = _python_root()
+    if root is None:
+        return result("deps", "skip",
+                      "no Python project detected (no pyproject.toml, "
+                      "requirements*.txt or setup.py)")
+    if not _staged_relevant(args, _deps_relevant):
+        return result("deps", "skip",
+                      "no Python/manifest file staged (whole-repo "
+                      "zh check still grades deps)")
+    declared = _declared_deps(root)
+    findings = _deptry_findings(root)
+    if findings is None:
+        findings = _deps_import_findings(root, declared)
+    problems, notes = findings
+    lock_problems, lock_notes, _state = _lockfile_findings(
+        root, declared)
+    problems += lock_problems
+    notes += lock_notes
+    new_problems, new_notes = _new_package_findings(
+        args, root, declared)
+    problems += new_problems
+    notes += new_notes
+    scope = (f"python root {root}, kind {_deps_kind(declared)}, "
+             f"{len(declared['main'])} main + "
+             f"{len(declared['dev'])} dev declared")
+    parts = [*problems, scope, *notes]
+    if not problems:
+        parts.insert(0, "dependency truth holds")
+    return result("deps", "fail" if problems else "pass",
+                  "; ".join(parts))
 
 _MSG_SUBJECT_RE = re.compile(r"^(feat|fix|refactor|docs|test|chore|perf|build|ci|style|revert)(\([a-z0-9._/-]+\))?(!)?: (.+)$")
 _MSG_EXEMPT_PREFIXES = ("Merge ", "Revert ", "fixup!", "squash!")
@@ -1766,14 +2609,18 @@ GRANULAR = {
     "build": lambda a: check_build(),
     "test": lambda a: check_test(),
     "types": check_types,
+    "deps": check_deps,
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types"],
-    "pr": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "types"],
-    "release": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "build", "test", "metrics", "types"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps"],
+    "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
+           "secrets", "drift", "build", "test", "types", "deps"],
+    "release": ["tags", "chars", "git", "ci", "health", "format",
+                "lint", "secrets", "drift", "build", "test",
+                "metrics", "types", "deps"],
 }
 
 
@@ -2521,7 +3368,8 @@ FEATURE_GROUPS = (
     _feature_group(
         "ci-workflows",
         "CI quality workflow (build, test, format, gates)",
-        (f"{WORKFLOWS_DIR}/quality.yml",),
+        (f"{WORKFLOWS_DIR}/quality.yml",
+         f"{WORKFLOWS_DIR}/deps-audit.yml"),
         semi="skipped", non_smelly="skipped",
         templates=(False, False, True)),
     _feature_group(
@@ -2974,14 +3822,22 @@ def _plan_ci_workflows(source, entries, kind=None):
     if not workflows.is_dir():
         return
     if kind == "python":
-        workflow = workflows / "quality-python.yml"
-        if workflow.is_file():
-            entries.append(_adopt_entry(
-                workflow, f"{WORKFLOWS_DIR}/quality.yml",
-                group="ci-workflows"))
+        # Quality gate plus the weekly scheduled pip-audit: new
+        # CVEs land between PRs, so dependency audit cannot be
+        # PR-only. Both live in ci-workflows, so semi/non-smelly
+        # adoption skips them like every GitHub-only group.
+        for template, dst in (("quality-python.yml", "quality.yml"),
+                              ("deps-audit-python.yml",
+                               "deps-audit.yml")):
+            workflow = workflows / template
+            if workflow.is_file():
+                entries.append(_adopt_entry(
+                    workflow, f"{WORKFLOWS_DIR}/{dst}",
+                    group="ci-workflows"))
         return
     for workflow in sorted(workflows.iterdir()):
-        if workflow.is_file() and workflow.name != "quality-python.yml":
+        if workflow.is_file() and workflow.name not in (
+                "quality-python.yml", "deps-audit-python.yml"):
             entries.append(_adopt_entry(
                 workflow, f"{WORKFLOWS_DIR}/{workflow.name}",
                 group="ci-workflows"))
@@ -5060,6 +5916,7 @@ def doctor(args):
     rows.append(_doctor_adopt_row())
     rows.append(_doctor_stack_row())
     rows.append(_doctor_types_row())
+    rows.append(_doctor_deps_row())
     return emit(rows, args.json)
 
 
@@ -5071,7 +5928,7 @@ def _doctor_stack_row():
         return result("stack", "skip", "no stack markers detected")
     detail = ", ".join(stacks)
     if _is_python_repo(markers):
-        detail += (" (python gates: ruff + unittest + types; drift "
+        detail += (" (python gates: ruff + unittest + types + deps; drift "
                    "skips without Sonar)")
     return result("stack", "pass", detail)
 
@@ -5092,6 +5949,26 @@ def _doctor_types_row():
             _not_checked_detail(wanted, wanted, "type checking"),
             detail]))
     return result("types", "pass", f"{checker} available; {detail}")
+
+
+def _doctor_deps_row():
+    root = _python_root()
+    if root is None:
+        return result("deps", "skip", "no Python project detected")
+    declared = _declared_deps(root)
+    _problems, _notes, state = _lockfile_findings(
+        root, declared, quiet=True)
+    deptry = ("deptry available" if _checker_available("deptry")
+              else "deptry not installed (built-in import check "
+              "runs; transitive-only imports undetected)")
+    audit = ("pip-audit available"
+             if _checker_available("pip-audit")
+             else "pip-audit not installed locally (the generated "
+             "CI + scheduled deps-audit workflow run it pinned)")
+    return result("deps", "pass",
+                  f"python root {root}, kind "
+                  f"{_deps_kind(declared)}, lockfile: {state}; "
+                  f"{deptry}; {audit}")
 
 
 STARTER_MARKERS = ("<Project>", "<one or two sentences>")
@@ -7128,6 +8005,10 @@ def _build_parser():
     ap.add_argument("--version", action="store_true", help="print zh version and which zh answered (repo pin or global)")
     ap.add_argument("--with-house-packages", action="store_true", help="adopt: include ZhEaIsNsAaBn.* pins and the house feed (house mode)")
     ap.add_argument("--migrate-cpm", action="store_true", help="adopt: move inline PackageReference versions into Directory.Packages.props")
+    ap.add_argument("--online", action="store_true",
+                    help="deps: also verify new packages exist on "
+                    "PyPI (default gate is offline; ZH_ONLINE=1 "
+                    "does the same)")
     ap.add_argument("--base", help="base ref to diff against - review-pack: branch, tag or commit SHA (default HEAD; use the target branch for PR review); health: base for changed-pin grading (default merge-base origin/Dev, else HEAD)")
     ap.add_argument("--out", help="review-pack: pack output path (default .slopthreshold/review-pack.md)")
     ap.add_argument("--max-bytes", type=int, help="review-pack: diff byte cap (default 60000)")
