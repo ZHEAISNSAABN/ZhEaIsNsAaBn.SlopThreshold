@@ -108,6 +108,40 @@ writes a weekly scheduled `deps-audit.yml`, because new CVEs land
 against unchanged code between PRs. `zh doctor` reports
 deptry/pip-audit presence and lockfile state.
 
+Every repo also gets an agent-config security gate, `zh agent-config`
+(in `check`, `pr` and `release`, all stacks; it skips with a reason
+when no agent config is present). Agent instruction and config files
+are executable surface — an agent obeys `AGENTS.md`/`CLAUDE.md`,
+launches `.mcp.json` servers, runs hooks and honors permission
+allowlists — so a change to them is reviewed like code. Two findings
+**fail**: invisible Unicode in agent config, root instruction files
+and `skills/**/SKILL.md` (zero-widths U+200B–200F, bidi controls
+U+202A–202E/U+2066–2069, word joiner and invisible operators
+U+2060–2064, soft hyphen U+00AD, variation selectors U+FE00–FE0F,
+tag characters U+E0000–E007F, and U+FEFF anywhere but a leading BOM;
+reported as `file:line` + codepoint, with `chars_allow` globs in
+`zh.json` as the file-level escape) and instruction-like HTML
+comments in those files outside managed `zh-hooks` blocks. Three
+changes **warn by name** in the detail instead of failing — MCP
+servers added/changed/removed in `.mcp.json` (name plus
+command/args/URL), hook files changed (`.githooks/`,
+`.claude/settings.json`, `.codex/hooks.json`, `.cursor/hooks.json`),
+and permission widening (new `permissions.allow` entries,
+auto-approval modes/flags, weakened Codex approval/sandbox settings)
+— because the gate cannot see the owner approval that CODEOWNERS
+forces, and a permanent red would block legitimate owner-approved
+changes forever. The warning names the change so review cannot miss
+it. `docs/**` is not loaded as agent instructions and stays out of
+scope unless `zh.json` sets `"agent_config_include_docs": true`.
+The adopt `codeowners` group (full template) now covers the agent
+surface too — `/AGENTS.md`, `/CLAUDE.md`, `/.mcp.json`, `/.claude/`,
+`/.codex/`, `/.cursor/rules/` beside workflows, hooks and gate
+wiring. Existing adopters keep their recorded decision (the group
+was already decided; the new paths ride it), and re-running
+`zh adopt` updates the managed CODEOWNERS block in place. `zh doctor`
+reports the agent-config files found and whether CODEOWNERS covers
+the agent paths.
+
 The adopted `ruff.toml` pins an **explicit rule selection** (E/F
 basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
 RUF, I) — never `ALL` and never Ruff's defaults, which widened
@@ -304,7 +338,7 @@ invent around.
 ## 4. Check and gate
 
 ```bash
-zh check   # tags, characters, CI config, package health, format, lint, secrets, drift
+zh check   # tags, characters, CI config, package health, format, lint, secrets, drift, types, deps, agent-config
 zh pr      # zh check + build + test — what CI runs
 ```
 
