@@ -468,8 +468,7 @@ def _changed_pins(staged):
         if not (name.endswith(DIRECTORY_PACKAGES_PROPS)
                 or name.endswith(CSPROJ_SUFFIX)):
             continue
-        file_changed, file_total = _changed_pins_in_file(
-            name, property_file_staged)
+        file_changed, file_total = _changed_pins_in_file(name)
         changed.extend(file_changed)
         total += file_total
     return changed, total
@@ -487,7 +486,7 @@ def _staged_text(name, ref):
         f"git show {ref}:{name} failed; staged pins cannot be verified")
 
 
-def _changed_pins_in_file(name, property_file_staged):
+def _changed_pins_in_file(name):
     new_text = _staged_text(name, "")
     if new_text is None:
         return [], 0  # staged deletion: pins removed, nothing to grade
