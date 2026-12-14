@@ -112,6 +112,7 @@ AGENTS_IMPORT = "@AGENTS.md"
 SLOPTHRESHOLD_DIR = ".slopthreshold"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 MYPY_INI = "mypy.ini"
+PYRIGHTCONFIG_JSON = "pyrightconfig.json"
 TYPE_EXEMPTIONS_REL = ".slopthreshold/type-exemptions.txt"
 # Pin parity (like ruff.toml): the generated Python CI template
 # installs exactly this mypy; bump both together.
@@ -1297,8 +1298,8 @@ def _type_config(root):
     if mypy is None and _has_toml_section(pyproject, "tool.mypy"):
         mypy = "pyproject.toml [tool.mypy]"
     pyright = None
-    if (base / "pyrightconfig.json").is_file():
-        pyright = "pyrightconfig.json"
+    if (base / PYRIGHTCONFIG_JSON).is_file():
+        pyright = PYRIGHTCONFIG_JSON
     elif _has_toml_section(pyproject, "tool.pyright"):
         pyright = "pyproject.toml [tool.pyright]"
     return {"mypy": mypy, "pyright": pyright}
@@ -1475,7 +1476,7 @@ def _py_typed_findings(root):
 def _types_relevant(name):
     return (name.endswith(".py") or name == TYPE_EXEMPTIONS_REL
             or pathlib.Path(name).name in (MYPY_INI, ".mypy.ini",
-                                           "pyrightconfig.json",
+                                           PYRIGHTCONFIG_JSON,
                                            PYPROJECT_TOML))
 
 
@@ -1520,25 +1521,10 @@ def check_types(args):
     scope = (f"python root {root}, config {config_label or 'none'}, "
              f"{len(exemptions)} exemption(s)")
     if checker is None:
-        if problems:
-            return result("types", "fail",
-                          "; ".join([*problems, scope]))
-        wanted = "pyright" if config["pyright"] else "mypy"
-        return result("types", "skip", "; ".join([
-            _not_checked_detail(wanted, wanted, "type checking"),
-            scope, *notes]))
-    strict_files = sorted(
-        p for p in changed
-        if p not in _VENDORED_TOOL_FILES
-        and not _is_type_exempt(p, exemptions))
-    checker_failed = False
-    for cmd in _type_checker_cmd(checker, root, strict_files):
-        code, out = run(cmd)
-        if code != 0:
-            if out:
-                print(out)
-            checker_failed = True
-            break
+        return _types_no_checker_result(config, problems, scope,
+                                        notes)
+    checker_failed = _run_type_checker(checker, root, changed,
+                                       exemptions)
     if checker_failed:
         problems.append(f"{checker} findings (see above)")
     parts = [*problems, scope, *notes]
@@ -1546,6 +1532,30 @@ def check_types(args):
         parts.insert(len(problems), f"{checker} clean")
     detail = "; ".join(parts)
     return result("types", "fail" if problems else "pass", detail)
+
+
+def _types_no_checker_result(config, problems, scope, notes):
+    if problems:
+        return result("types", "fail", "; ".join([*problems, scope]))
+    wanted = "pyright" if config["pyright"] else "mypy"
+    return result("types", "skip", "; ".join([
+        _not_checked_detail(wanted, wanted, "type checking"),
+        scope, *notes]))
+
+
+def _run_type_checker(checker, root, changed, exemptions):
+    """True when any checker command fails (output printed)."""
+    strict_files = sorted(
+        p for p in changed
+        if p not in _VENDORED_TOOL_FILES
+        and not _is_type_exempt(p, exemptions))
+    for cmd in _type_checker_cmd(checker, root, strict_files):
+        code, out = run(cmd)
+        if code != 0:
+            if out:
+                print(out)
+            return True
+    return False
 
 
 # --- Python dependency truth (zh deps) -------------------------------
