@@ -75,7 +75,7 @@ class RegistryTests(unittest.TestCase):
             set(zh.FEATURE_GROUP_IDS),
             {"gitignore", "editorconfig", "hooks-wiring", "ci-workflows",
              "codeowners", "dependabot", "baseline", "lockfiles", "docs",
-             "style-guide", "skill-install", "python-types"})
+             "style-guide", "skill-install", "python-types", "legacy-warn"})
 
     def test_every_group_declares_files_placement_templates(self):
         for group in zh.FEATURE_GROUPS:
@@ -108,7 +108,11 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(decisions["hooks-wiring"])
 
     def test_full_template_enables_everything(self):
-        self.assertTrue(all(zh._template_decisions("full").values()))
+        # legacy-warn is stealth-only by design: full keeps
+        # health/format strict, so it enables everything else.
+        decisions = zh._template_decisions("full")
+        self.assertFalse(decisions.pop("legacy-warn"))
+        self.assertTrue(all(decisions.values()))
 
     def test_legacy_decisions_match_pre_24_install(self):
         decisions = zh._legacy_decisions()
@@ -256,7 +260,7 @@ class CheckboxTests(unittest.TestCase):
         lines = zh._checkbox_render(self._state())
         text = "\n".join(lines)
         self.assertIn("> [x] gitignore", text)
-        self.assertIn("showing 1-4 of 12", text)
+        self.assertIn("showing 1-4 of 13", text)
         self.assertIn("template: full", text)
         self.assertIn("smell: smelly", text)
 
@@ -271,9 +275,9 @@ class CheckboxTests(unittest.TestCase):
         zh._checkbox_key(state, "pgdn")
         self.assertEqual(state["cursor"], 9)
         zh._checkbox_key(state, "pgdn")
-        self.assertEqual(state["cursor"], 11)
+        self.assertEqual(state["cursor"], 12)
         zh._checkbox_key(state, "pgup")
-        self.assertEqual(state["cursor"], 7)
+        self.assertEqual(state["cursor"], 8)
 
     def test_space_toggles_and_clears_pending(self):
         state = zh._checkbox_new({}, "legacy", "smelly",

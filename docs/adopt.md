@@ -189,7 +189,7 @@ writing anything:
   until you do.
 
 Adopt also records a violation baseline in
-`.slopthreshold/baseline.json`: pre-existing chars/format debt is
+`.slopthreshold/baseline.json`: pre-existing chars/format/health debt is
 grandfathered and whole-repo checks fail only when the count grows
 (`zh adopt --force` re-baselines; `zh doctor` shows the baseline).
 Hook and staged checks judge the change itself — findings on
@@ -214,7 +214,8 @@ choices decide what adopt writes and where it lives:
 - **Template** — which feature groups are on: `stealth`, `minimal`
   or `full`. Groups: gitignore catalog, editorconfig, hooks wiring,
   CI workflows, CODEOWNERS, dependabot, baseline, lockfiles, docs,
-  style guide, skill install, python-types.
+  style guide, skill install, python-types, legacy-warn
+  (stealth only: health/format stop-hook failures warn, not block).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
   contract — `zh.json`, the project style guide and `.editorconfig` —
