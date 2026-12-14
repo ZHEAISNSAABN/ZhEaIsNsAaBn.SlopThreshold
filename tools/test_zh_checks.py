@@ -551,7 +551,7 @@ class HookPayloadTests(ZhTestCase):
         self.assertEqual(zh._hook_cs_findings(["README.md"]), [])
         self.write("App.csproj")
         with mock.patch.object(zh.shutil, "which", return_value="/usr/bin/dotnet"), \
-             mock.patch.object(zh, "run", side_effect=[(1, "format diff"), (1, ""), (1, "build error")]), \
+             mock.patch.object(zh, "run", side_effect=[(1, "format diff"), (1, ""), (1, ""), (1, "build error")]), \
              mock.patch.dict(os.environ, {"ZH_HOOK_BUILD": "1"}):
             findings = zh._hook_cs_findings(["A.cs"])
             self.assertEqual(len(findings), 2)
