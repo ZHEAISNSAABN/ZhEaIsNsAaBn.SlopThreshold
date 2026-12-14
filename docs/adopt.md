@@ -45,6 +45,16 @@ Python repo `zh check` grades CI on ruff+tests presence, `drift`
 skips with a reason when Sonar is absent, and `zh doctor` reports
 the detected stack.
 
+The adopted `ruff.toml` pins an **explicit rule selection** (E/F
+basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
+RUF, I) — never `ALL` and never Ruff's defaults, which widened
+from 59 to 413 rules in Ruff 0.16 and would silently change the
+gate on upgrade. Keep the Ruff version identical everywhere it
+runs — lockfile, pre-commit and CI pin the same version (pin
+parity) and bump them together. Test files keep unittest style:
+PT009/PT027 are ignored for `tools/test_*.py` only, with the
+reason recorded in the file.
+
 Adopt is stack-aware in monorepos: it detects subproject roots
 (solution, `angular.json`/`package.json`, Python markers) and
 places each stack's files at its own root — the frontend pack

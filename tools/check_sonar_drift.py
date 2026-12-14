@@ -36,8 +36,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from safe_paths import read_text_under, resolve_under, write_text_under  # noqa: E402
-from http_util import open_https  # noqa: E402
+from http_util import open_https
+from safe_paths import read_text_under, write_text_under
 
 DEFAULT_SONAR_URL = "https://sonar.hassanragai.dev"
 DEFAULT_LANGUAGE = "cs"
@@ -315,7 +315,7 @@ class SonarError(RuntimeError):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args):  # noqa: D102 - refuse redirects on authed calls
+    def redirect_request(self, *args):  # refuse redirects on authed calls
         raise SonarError("redirect refused; verify the Sonar endpoint")
 
 

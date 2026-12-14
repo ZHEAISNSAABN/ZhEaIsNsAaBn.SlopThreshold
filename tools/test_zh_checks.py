@@ -671,7 +671,7 @@ class DiffScopeTests(ZhTestCase):
         # Regression: text-mode export stripped the final newline,
         # locale-decoded UTF-8 Arabic, and CRLF-translated on Windows,
         # so staged chars failed every commit there.
-        raw = "line one\n\u0633\u0644\u0627\u0645\n".encode("utf-8")
+        raw = "line one\n\u0633\u0644\u0627\u0645\n".encode()
 
         def fake_proc(cmd, **kw):
             return mock.Mock(returncode=0, stdout=raw)

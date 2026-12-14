@@ -20,7 +20,6 @@ contains house identifiers or references a file it does not ship.
 import pathlib
 import re
 import shutil
-import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 DIST = HERE / "dist"

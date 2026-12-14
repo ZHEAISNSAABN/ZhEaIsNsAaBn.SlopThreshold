@@ -10,6 +10,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import typing
 import unittest
 from unittest import mock
 
@@ -122,7 +123,7 @@ class FetchNugetTests(unittest.TestCase):
 
 
 class OsvTests(unittest.TestCase):
-    PAYLOAD = {"vulns": [
+    PAYLOAD: typing.ClassVar = {"vulns": [
         {"id": "GHSA-1", "aliases": ["CVE-2026-1"], "summary": "bad thing",
          "database_specific": {"severity": "HIGH"},
          "affected": [{"ranges": [{"events": [{"introduced": "0"}, {"fixed": "2.0.0"}]}]}]},
@@ -190,16 +191,16 @@ class NpmGradeTests(unittest.TestCase):
                 "license": licence, "versions": {"3.0.0": {"license": licence}}}
 
     def test_healthy(self):
-        v, r, facts = health.grade_npm(self.registry(), GH_OK, TODAY, pinned_version="3.0.0", vulns=[])
+        v, _r, _facts = health.grade_npm(self.registry(), GH_OK, TODAY, pinned_version="3.0.0", vulns=[])
         self.assertEqual(v, "PASS")
 
     def test_missing_licence_warns(self):
         reg = self.registry(licence="")
-        v, r, _ = health.grade_npm(reg, GH_OK, TODAY, vulns=[])
+        v, _r, _ = health.grade_npm(reg, GH_OK, TODAY, vulns=[])
         self.assertEqual(v, "WARN")
 
     def test_copyleft_fails(self):
-        v, r, _ = health.grade_npm(self.registry(licence="GPL-3.0"), GH_OK, TODAY, vulns=[])
+        v, _r, _ = health.grade_npm(self.registry(licence="GPL-3.0"), GH_OK, TODAY, vulns=[])
         self.assertEqual(v, "FAIL")
 
     def test_osv_unavailable_warns(self):
@@ -209,11 +210,11 @@ class NpmGradeTests(unittest.TestCase):
 
     def test_vuln_fails(self):
         vulns = [{"id": "GHSA-9", "cve": None, "severity": "high", "fixed": "3.0.1"}]
-        v, r, _ = health.grade_npm(self.registry(), GH_OK, TODAY, pinned_version="3.0.0", vulns=vulns)
+        v, _r, _ = health.grade_npm(self.registry(), GH_OK, TODAY, pinned_version="3.0.0", vulns=vulns)
         self.assertEqual(v, "FAIL")
 
     def test_no_latest_version(self):
-        v, r, facts = health.grade_npm({}, GH_OK, TODAY, vulns=[])
+        v, _r, _facts = health.grade_npm({}, GH_OK, TODAY, vulns=[])
         self.assertEqual(v, "WARN")  # licence missing
 
     def test_npm_pinned_version(self):
@@ -231,7 +232,7 @@ class NpmGradeTests(unittest.TestCase):
 class BypassTests(unittest.TestCase):
     def test_valid_bypass_downgrades(self):
         ex = {"P": {"bypass": {"approved": "Hassan Ragai", "review": "2027-06-01"}}}
-        v, r = health.apply_bypass("P", "FAIL", ["old"], ex, TODAY)
+        v, _r = health.apply_bypass("P", "FAIL", ["old"], ex, TODAY)
         self.assertEqual(v, "WARN")
 
     def test_expired_bypass_stands(self):
@@ -324,7 +325,7 @@ class NuspecAndCheckTests(unittest.TestCase):
              mock.patch.object(health, "fetch_nuspec_facts", return_value={"repository": "https://github.com/o/r", "licence": "MIT"}), \
              mock.patch.object(health, "fetch_github", return_value=GH_OK), \
              mock.patch.object(health, "fetch_osv", return_value=[]):
-            pid, version, verdict, reasons, facts = health.check_nuget_package("P", "1.0.0", TODAY, {})
+            pid, _version, verdict, _reasons, facts = health.check_nuget_package("P", "1.0.0", TODAY, {})
         self.assertEqual((pid, verdict), ("P", "PASS"))
         self.assertEqual(facts["licence"], "MIT")
 
@@ -334,7 +335,7 @@ class NuspecAndCheckTests(unittest.TestCase):
         with mock.patch.object(health, "http_json", return_value=(registry, {})), \
              mock.patch.object(health, "fetch_github", return_value=GH_OK), \
              mock.patch.object(health, "fetch_osv", return_value=[]):
-            name, version, verdict, reasons, facts = health._check_npm_dependency("pkg", "^1.0.0", TODAY, {})
+            name, _version, verdict, _reasons, _facts = health._check_npm_dependency("pkg", "^1.0.0", TODAY, {})
         self.assertEqual((name, verdict), ("pkg", "PASS"))
 
 
