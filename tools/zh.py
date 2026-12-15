@@ -2607,8 +2607,8 @@ _TOKEN_RE = re.compile(r"^\S+$")
 # identity there fails; a human sign-off passes untouched.
 _SIGNOFF_RE = re.compile(r"^Signed-off-by:[ \t]*(.*)$", re.IGNORECASE)
 _AGENT_IDENTITY_RE = re.compile(
-    r"\b(?:claude|codex|copilot|cursor|aider|gemini|chatgpt|gpt|"
-    r"anthropic|openai)\b|\[bot\]|@(?:anthropic|openai|cursor)\.",
+    r"claude|codex|copilot|cursor|aider|gemini|chatgpt|anthropic|"
+    r"openai|\[bot\]",
     re.IGNORECASE)
 _SESSION_TRAILERS = ("agent-logs-url", "claude-session")
 # PR-description attribution footer some tools append; recognized,
