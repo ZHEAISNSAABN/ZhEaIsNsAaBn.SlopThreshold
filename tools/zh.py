@@ -3690,6 +3690,7 @@ def _doctor_suppressions_row():
 # mismatches fail; undocumented commands only warn. No adopt group:
 # the gate writes no files and skips repos without docs claims.
 _DOCS_DRIFT_RULE = "ST-GATE-08"
+README_MD = "README.md"
 _RULE_COUNT_RE = re.compile(r"\b(\d{1,4})\s+rules\b")
 _DOCS_RULE_BULLET_RE = re.compile(r"^- \*\*ST-[A-Z0-9-]+-\d+", re.M)
 _DOC_CMD_RE = re.compile(r"`zh\s+([a-z][a-z-]*)")
@@ -3703,8 +3704,8 @@ _SPECIAL_COMMANDS = ("adopt", "doctor", "hook", "hooks", "pdf",
 
 
 def _docs_files():
-    files = [pathlib.Path("README.md")] if pathlib.Path(
-        "README.md").is_file() else []
+    files = [pathlib.Path(README_MD)] if pathlib.Path(
+        README_MD).is_file() else []
     docs = pathlib.Path("docs")
     if docs.is_dir():
         files += sorted(docs.glob("*.md"))
@@ -3743,42 +3744,52 @@ def _docs_drift_problems(files, texts):
     return problems, warnings
 
 
-def _docs_line_problems(path, lineno, line, count, version):
-    problems = []
-    where = f"{path}:{lineno}"
-    if count is not None and "guide" in line.lower():
-        for claim in _RULE_COUNT_RE.findall(line):
-            if int(claim) != count:
-                problems.append(
-                    f"{where} claims {claim} rules, guide has {count}")
-    if version:
-        for pin in _DOC_PIN_RE.findall(line):
-            if pin != version:
-                problems.append(
-                    f"{where} pins slopthreshold=={pin}, "
-                    f"VERSION is {version}")
-        if any(w in line for w in ("zh", "Bootstrap", "Install")):
-            for stamp in _DOC_STAMP_RE.findall(line):
-                if stamp != version:
-                    problems.append(
-                        f"{where} stamps version {stamp}, "
-                        f"VERSION is {version}")
-    for name in _DOC_TEMPLATE_RE.findall(line):
-        if name not in ADOPT_TEMPLATES:
-            problems.append(f"{where} --template {name} is not one of "
-                            + "|".join(ADOPT_TEMPLATES))
-    for name in _DOC_SMELL_RE.findall(line):
-        if name not in ADOPT_SMELLS:
-            problems.append(f"{where} --smell {name} is not one of "
-                            + "|".join(ADOPT_SMELLS))
+def _docs_count_problems(where, line, count):
+    if count is None or "guide" not in line.lower():
+        return []
+    return [f"{where} claims {claim} rules, guide has {count}"
+            for claim in _RULE_COUNT_RE.findall(line)
+            if int(claim) != count]
+
+
+def _docs_version_problems(where, line, version):
+    if not version:
+        return []
+    problems = [f"{where} pins slopthreshold=={pin}, "
+                f"VERSION is {version}"
+                for pin in _DOC_PIN_RE.findall(line) if pin != version]
+    if any(w in line for w in ("zh", "Bootstrap", "Install")):
+        problems += [f"{where} stamps version {stamp}, "
+                     f"VERSION is {version}"
+                     for stamp in _DOC_STAMP_RE.findall(line)
+                     if stamp != version]
     return problems
+
+
+def _docs_enum_problems(where, line):
+    problems = [f"{where} --template {name} is not one of "
+                + "|".join(ADOPT_TEMPLATES)
+                for name in _DOC_TEMPLATE_RE.findall(line)
+                if name not in ADOPT_TEMPLATES]
+    problems += [f"{where} --smell {name} is not one of "
+                 + "|".join(ADOPT_SMELLS)
+                 for name in _DOC_SMELL_RE.findall(line)
+                 if name not in ADOPT_SMELLS]
+    return problems
+
+
+def _docs_line_problems(path, lineno, line, count, version):
+    where = f"{path}:{lineno}"
+    return (_docs_count_problems(where, line, count)
+            + _docs_version_problems(where, line, version)
+            + _docs_enum_problems(where, line))
 
 
 def check_docs_drift(args):
     """Docs claims vs reality: rule count, version stamps, commands,
     adopt enums (ST-GATE-08)."""
     if not _staged_relevant(
-            args, lambda n: n == "README.md" or n == "VERSION"
+            args, lambda n: n == README_MD or n == "VERSION"
             or (n.startswith("docs/") and n.endswith(".md"))):
         return result("docs-drift", "skip",
                       "no README/docs/VERSION staged (whole-repo "
