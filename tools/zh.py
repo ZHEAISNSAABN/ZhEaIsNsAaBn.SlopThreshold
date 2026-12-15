@@ -3305,22 +3305,8 @@ def _shallowest(dirs):
         if dirs else None
 
 
-_VENDORED_ZH_TOOLS = {
-    TOOLS_ZH_PY_REL, "tools/validate_guide_tags.py",
-    "tools/check_package_health.py", "tools/check_characters.py",
-    "tools/check_ci_config.py", "tools/check_git_hygiene.py",
-}
-
-
-def _inferred_python_root(target):
-    """Python root without a manifest: src layout, or >=3 .py files
-    outnumbering .cs with no .NET/Node stack. A single stray script
-    is not a project; vendored zh tools never count."""
-    target = pathlib.Path(target or ".")
-    markers = _scan_profile_markers(target)
-    if markers.get("dotnet") or markers.get("node") \
-            or markers.get("angular"):
-        return None
+def _py_cs_counts(target):
+    """(py_count, cs_count, src_root): vendored zh tools excluded."""
     py_count = cs_count = 0
     src_root = None
     for dirpath, dirnames, filenames in os.walk(target):
@@ -3333,7 +3319,8 @@ def _inferred_python_root(target):
         for name in filenames:
             lower = name.lower()
             path = (rel / name).as_posix()
-            if lower.endswith(".py") and path not in _VENDORED_ZH_TOOLS:
+            if lower.endswith(".py") \
+                    and path not in _VENDORED_TOOL_FILES:
                 py_count += 1
                 if "src" in rel.parts and src_root is None:
                     idx = rel.parts.index("src")
@@ -3341,6 +3328,19 @@ def _inferred_python_root(target):
                                 if idx else ".")
             elif lower.endswith(".cs"):
                 cs_count += 1
+    return py_count, cs_count, src_root
+
+
+def _inferred_python_root(target):
+    """Python root without a manifest: src layout, or >=3 .py files
+    outnumbering .cs with no .NET/Node stack. A single stray script
+    is not a project; vendored zh tools never count."""
+    target = pathlib.Path(target or ".")
+    markers = _scan_profile_markers(target)
+    if markers.get("dotnet") or markers.get("node") \
+            or markers.get("angular"):
+        return None
+    py_count, cs_count, src_root = _py_cs_counts(target)
     if src_root is not None:
         return src_root
     if py_count >= 3 and py_count > cs_count:
@@ -3980,9 +3980,11 @@ FEATURE_GROUPS = (
         (".githooks/pre-commit", ".githooks/pre-push",
          ".githooks/commit-msg", ".githooks/post-merge",
          "scripts/zh.sh", "scripts/install-tools.sh",
-         TOOLS_ZH_PY_REL, "tools/validate_guide_tags.py",
-         "tools/check_package_health.py", "tools/check_characters.py",
-         "tools/check_ci_config.py", "tools/check_git_hygiene.py",
+         TOOLS_ZH_PY_REL, f"tools/{VALIDATE_GUIDE_TAGS_PY}",
+         f"tools/{CHECK_PACKAGE_HEALTH_PY}",
+         f"tools/{CHECK_CHARACTERS_PY}",
+         f"tools/{CHECK_CI_CONFIG_PY}",
+         f"tools/{CHECK_GIT_HYGIENE_PY}",
          f"tools/{GITIGNORE_CATALOG_NAME}",
          "tools/ai-hooks-pack/claude-code/settings.json",
          "tools/ai-hooks-pack/codex/hooks.json",
