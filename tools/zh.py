@@ -9946,7 +9946,7 @@ RULE_CONTEXT = {
     YAML_SUFFIX: "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
     PROPS_SUFFIX: "ST-DEP-02/03 package health gate; ST-DEP-04 pin evidence comments",
     JSON_SUFFIX: "ST-DEP-02/03 package health gate for dependency files; ST-FMT-13 ASCII only",
-    ".py": "python reference: no mutable defaults/bare excepts, subprocess list-form, path containment, annotations on public functions",
+    ".py": "ST-PY-02 no mutable defaults; ST-PY-03 no bare/swallowing excepts; ST-PY-06 subprocess list-form + path containment; ST-PY-07 annotations on public functions (python reference ST-PY-01..12)",
     ".md": "ST-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
 }
 

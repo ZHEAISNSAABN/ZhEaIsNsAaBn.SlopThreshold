@@ -13,6 +13,9 @@ add to it. Overrides and bypasses of generalized rules are listed under
 
 ## Project rules
 
+Python rules are ST-PY-01..12 in guide section 34; cite the ID in
+findings and name it in any OVERRIDE/BYPASS tag below.
+
 - **Public API:** SemVer per package; `__init__.py` re-exports are the
   public surface, removals are breaking.
 - **Dependencies:** <runtime dependencies and why each earns its place;
