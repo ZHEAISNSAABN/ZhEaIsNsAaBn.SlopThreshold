@@ -496,6 +496,29 @@ OVERRIDE/BYPASS tags.
 - **ST-PY-11 [DEFAULT]** Tests: match the repo framework (`unittest` assertions where used), assert behavior not implementation, fake time/randomness/network/filesystem seams, regression test fails before the bug fix.
 - **ST-PY-12 [DEFAULT]** Enforcement: adopted `ruff.toml` in editor and CI on the supported matrix; reviewers do not re-report what ruff or `zh check` already catches.
 
+# Part 5 — Angular
+
+## 35. Angular
+
+Detail lives in the skill reference `references/angular.md`; each rule
+below is that section's ID, cited in findings and named by
+OVERRIDE/BYPASS tags. It complements the Angular addendum in
+section 31 (ST-FE-NG-01..14).
+
+- **ST-NG-01 [DEFAULT]** Check the declared Angular version first (`@angular/core` in `package.json`); do not push newer idioms onto older apps without flagging the upgrade.
+- **ST-NG-02 [DEFAULT]** Standalone components, not NgModules (no explicit `standalone: true` on v20+); small single-responsibility components; import only what the template uses, never `CommonModule`.
+- **ST-NG-03 [REQUIRED]** OnPush on every component (explicit before v22, the default on v22+); zoneless where supported; no `detectChanges()` to paper over state that should be a signal.
+- **ST-NG-04 [DEFAULT]** Signals for local state, `computed()` for derived state, `linkedSignal()` for tied state; pure `set`/`update`, never `mutate`; `effect()` only for side effects leaving Angular.
+- **ST-NG-05 [REQUIRED]** Signal APIs for inputs and outputs (`input()`, `output()`, `model()`), `host` metadata over `@HostBinding`/`@HostListener`, `class`/`style` bindings over `ngClass`/`ngStyle`.
+- **ST-NG-06 [REQUIRED]** Built-in control flow (`@if`, `@for` with meaningful `track`, `@switch`, `@defer`); no structural-directive control flow, no complex template logic, no per-pass function calls in bindings.
+- **ST-NG-07 [REQUIRED]** No subscription leaks: `takeUntilDestroyed()`, `async` pipe or `toSignal()`; no nested `subscribe()`; flattening operator picked on purpose (`switchMap` search, `exhaustMap` submit, `concatMap` ordered writes).
+- **ST-NG-08 [DEFAULT]** `inject()` in field initializers; one responsibility per service; `providedIn: 'root'` unless per-feature state; library config through one `provide<Thing>()` with typed settings.
+- **ST-NG-09 [DEFAULT]** New forms use Signal Forms (v22+) or reactive forms over template-driven; validation messages keyed by backend error codes; client validation is UX only.
+- **ST-NG-10 [DEFAULT]** Lazy-load feature routes, `@defer` heavy below-the-fold UI, respect bundle budgets; route components load data, shared components take inputs and emit outputs.
+- **ST-NG-11 [REQUIRED]** Never DomSanitizer bypass-trust on user-controlled data (BLOCKER); no `[innerHTML]` with unsanitized data; XSRF for cookie-auth APIs; no secrets in shipped environment files.
+- **ST-NG-12 [REQUIRED]** WCAG AA with AXE passing: semantic HTML first, focus management, contrast, valid ARIA, label-to-control, keyboard-paired click handlers.
+- **ST-NG-13 [DEFAULT]** angular-eslint recommended + template/accessibility and typescript-eslint strict in CI; zoneless tests with `whenStable()`; reviewers do not re-report analyzer findings.
+
 ## Overrides template
 
 Copy this into the project guide and keep every tag in this one section:

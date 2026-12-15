@@ -10622,7 +10622,8 @@ def _adopt_baseline_step(target, force):
 
 RULE_CONTEXT = {
     ".cs": "ST-PAT-09/10/11 one responsibility, size caps; ST-FMT-13 ASCII only; ST-SEC-01 no secrets",
-    ".ts": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only; OnPush + signals per guide frontend section",
+    ".ts": "ST-NG-02 standalone; ST-NG-03 OnPush; ST-NG-04 signals; ST-NG-07 subscriptions need teardown (angular reference ST-NG-01..13)",
+    ".html": "ST-NG-06 built-in control flow with track, no template logic; ST-NG-11 no innerHTML with unsanitized data; ST-NG-12 WCAG AA (angular reference ST-NG-01..13)",
     ".tsx": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only",
     ".yml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
     YAML_SUFFIX: "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
