@@ -117,6 +117,7 @@ RUFF_TOML = "ruff.toml"
 ANGULAR_JSON = "angular.json"
 JSON_SUFFIX = ".json"
 YAML_SUFFIX = ".yaml"
+HTML_SUFFIX = ".html"
 PROPS_SUFFIX = ".props"
 ZH_JSON_NAME = "zh.json"
 CLAUDE_SETTINGS_REL = ".claude/settings.json"
@@ -1283,7 +1284,7 @@ def _lint_eslint(args, staged):
     for root in _node_app_roots():
         if not _node_linter_ready("eslint.config.*", root):
             continue
-        files = _lint_files(args, staged, (".ts", ".html"), ["."], root)
+        files = _lint_files(args, staged, (".ts", HTML_SUFFIX), ["."], root)
         if not files:
             continue
         code, _ = run(["npx", "eslint", "--max-warnings=0", *files], cwd=root)
@@ -3243,18 +3244,21 @@ def _doctor_agent_config_row():
 # legacy failures, only their next unjustified suppression.
 
 _SUPPRESSION_RULE = "ST-GATE-07"
+_NOSONAR_LABEL = "NOSONAR without a justification"
 _PY_SUFFIXES = (".py",)
 _CS_SUFFIXES = (".cs",)
 _JS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
-                ".vue", ".html")
+                ".vue", HTML_SUFFIX)
 _SUPPRESSION_SUFFIXES = _PY_SUFFIXES + _CS_SUFFIXES + _JS_SUFFIXES
 # Generated copies of the guide/skill: the source is graded, copies
 # would only duplicate the finding.
 _SUPPRESSION_SKIP_PREFIXES = ("skill/slopthreshold_review/dist/",
                               "skills/slopthreshold-review")
-_NOQA_RE = re.compile(r"#\s*noqa\b\s*(?::\s*([A-Za-z0-9_,\s]+))?(.*)$")
+_NOQA_RE = re.compile(
+    r"#\s*noqa\b(?::\s*([A-Za-z0-9_]+(?:\s*,\s*[A-Za-z0-9_]+)*))?"
+    r"(.*)$")
 _TYPE_IGNORE_RE = re.compile(
-    r"#\s*(?:type|pyright):\s*ignore\s*(?:\[([^\]]*)\])?(.*)$")
+    r"#\s*(?:type|pyright):\s*ignore(?:\s*\[([^\]]*)\])?(.*)$")
 _MYPY_IGNORE_ERRORS_RE = re.compile(r"#\s*mypy:\s*ignore-errors\b")
 _NOSONAR_RE = re.compile(r"\bNOSONAR\b(.*)$")
 _PRAGMA_DISABLE_RE = re.compile(
@@ -3264,8 +3268,7 @@ _SUPPRESS_MESSAGE_RE = re.compile(r"\bSuppressMessage\s*\(")
 _JUSTIFICATION_RE = re.compile(
     r"Justification\s*=\s*\"([^\"]*)\"")
 _ESLINT_DISABLE_RE = re.compile(
-    r"(?:eslint|stylelint)-disable(-next-line|-line)?\b\s*"
-    r"([A-Za-z0-9@/_.,\s-]*?)\s*(?:--(.*)|\*/\s*(.*))?$")
+    r"(?:eslint|stylelint)-disable(?:-next-line|-line)?\b(.*)$")
 _TS_SUPPRESSION_RE = re.compile(
     r"@ts-(ignore|expect-error|nocheck)\b\s*(.*)$")
 _REASON_SEPARATORS = " \t-:;,.()[]"
@@ -3340,7 +3343,7 @@ def _py_comment_problems(path, lineno, comment, lines):
     if match and not _is_reason(match.group(1)) \
             and not _reason_above(lines, lineno):
         problems.append(_suppression_problem(
-            path, lineno, "NOSONAR without a justification",
+            path, lineno, _NOSONAR_LABEL,
             "add the reason after NOSONAR or in the comment above"))
     return problems
 
@@ -3381,7 +3384,7 @@ def _cs_suppression_problems(path, changed, lines):
                 and not _is_reason(match.group(1)) \
                 and not _reason_above(lines, lineno):
             problems.append(_suppression_problem(
-                path, lineno, "NOSONAR without a justification",
+                path, lineno, _NOSONAR_LABEL,
                 "add the reason after NOSONAR or in the comment "
                 "above"))
     return problems
@@ -3413,8 +3416,9 @@ def _js_line_problems(path, lineno, line, lines):
     problems = []
     match = _ESLINT_DISABLE_RE.search(line)
     if match and _in_js_comment(line, match.start()):
-        rules = (match.group(2) or "").strip(" ,")
-        trailing = match.group(3) or match.group(4) or ""
+        rest = match.group(1).replace("*/", " ")
+        rules, _sep, trailing = rest.partition("--")
+        rules = rules.strip(" ,")
         label = "eslint/stylelint disable"
         problems += _coded_suppression_problems(
             path, lineno, lines, label, bool(rules), trailing,
@@ -3444,7 +3448,7 @@ def _js_line_problems(path, lineno, line, lines):
             and not _is_reason(match.group(1)) \
             and not _reason_above(lines, lineno):
         problems.append(_suppression_problem(
-            path, lineno, "NOSONAR without a justification",
+            path, lineno, _NOSONAR_LABEL,
             "add the reason after NOSONAR or in the comment above"))
     return problems
 
@@ -7044,7 +7048,7 @@ def adopt(args):
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 _LANGUAGE_SCAN_SUFFIXES = {
     ".cs", ".ts", ".tsx", ".js", ".jsx", ".py", ".md", JSON_SUFFIX,
-    ".html", ".cshtml", ".razor", ".resx", ".xml", ".yml", YAML_SUFFIX,
+    HTML_SUFFIX, ".cshtml", ".razor", ".resx", ".xml", ".yml", YAML_SUFFIX,
 }
 _LANGUAGE_SCAN_MAX_FILES = 2000
 
