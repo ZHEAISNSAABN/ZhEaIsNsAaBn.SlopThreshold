@@ -2587,15 +2587,62 @@ def _msg_subject_problems(subject):
     return _msg_subject_style_problems(subject, m.group(4))
 
 
+# ST-GIT-10: AI attribution trailers. Agents emit different forms by
+# vendor; zh validates the format of any recognized form present and
+# never strips one or requires one (human-only commits carry none).
+_TRAILER_RE = re.compile(
+    r"^(Co-Authored-By|Assisted-by|Generated-by|Made-with|"
+    r"Agent-Logs-Url|Claude-Session):[ \t]*(.*)$", re.IGNORECASE)
+_COAUTHOR_RE = re.compile(r"^[^<>]+<[^<>@\s]+@[^<>@\s]+>$")
+_TOOL_MODEL_RE = re.compile(r"^[A-Za-z0-9][\w.+-]*(:[\w.+-]+)?"
+                            r"( [\w.+-]+)*$")
+_URL_RE = re.compile(r"^https://\S+$")
+_TOKEN_RE = re.compile(r"^\S+$")
+
+
+def _trailer_value_problem(key, value):
+    """Format problem for one recognized trailer value, or None."""
+    if not value:
+        return f"{key} trailer has no value (ST-GIT-10)"
+    lowered = key.lower()
+    if lowered == "co-authored-by":
+        if not _COAUTHOR_RE.match(value):
+            return (f"{key} must be 'Name <email>' "
+                    f"(AI form: model + vendor noreply) (ST-GIT-10)")
+    elif lowered in ("assisted-by", "generated-by", "made-with"):
+        if not _TOOL_MODEL_RE.match(value):
+            return (f"{key} must name the tool, optionally with model "
+                    f"(tool[:model]) (ST-GIT-10)")
+    elif lowered == "agent-logs-url":
+        if not _URL_RE.match(value):
+            return f"{key} must be an https URL (ST-GIT-10)"
+    elif not (_URL_RE.match(value) or _TOKEN_RE.match(value)):
+        return f"{key} must be an https URL or session id (ST-GIT-10)"
+    return None
+
+
+def _msg_trailer_problems(lines):
+    problems = []
+    for ln in lines[1:]:
+        match = _TRAILER_RE.match(ln.strip())
+        if match:
+            problem = _trailer_value_problem(match.group(1),
+                                             match.group(2).strip())
+            if problem:
+                problems.append(problem)
+    return problems
+
+
 def _msg_body_problems(lines):
-    long_lines = [ln for ln in lines[1:] if len(ln) > 100]
+    long_lines = [ln for ln in lines[1:]
+                  if len(ln) > 100 and not _TRAILER_RE.match(ln.strip())]
     if not long_lines:
         return []
     return [f"{len(long_lines)} body line(s) over 100 chars"]
 
 
 def check_msg(args):
-    """ST-GIT-02: Conventional Commits. Malformed = fail; style nits = detail."""
+    """ST-GIT-02/10: Conventional Commits + AI attribution trailers."""
     path = args.msg_file
     if not path:
         return result("msg", "skip", "no commit message file")
@@ -2611,7 +2658,8 @@ def check_msg(args):
     subject = lines[0].strip() if lines else ""
     if subject.startswith(_MSG_EXEMPT_PREFIXES):
         return result("msg", "pass", "merge/revert/fixup subject exempt")
-    problems = _msg_subject_problems(subject) + _msg_body_problems(lines)
+    problems = (_msg_subject_problems(subject) + _msg_body_problems(lines)
+                + _msg_trailer_problems(lines))
     if problems:
         return result("msg", "fail", "; ".join(problems))
     return result("msg", "pass", "conventional subject")
@@ -6899,7 +6947,12 @@ def doctor(args):
     rows.append(result("validator", "pass" if find_tool(VALIDATE_GUIDE_TAGS_PY, BYPASS_TAG_VALIDATOR_SCRIPT) else "skip", ""))
     rows.append(result("health", "pass" if find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT) else "skip", ""))
     hook = pathlib.Path(".githooks/pre-commit").is_file()
-    rows.append(result("hook", "pass" if hook else "skip", "installed" if hook else "run zh adopt"))
+    msg_hook = pathlib.Path(".githooks/commit-msg").is_file()
+    hook_detail = ("installed (pre-commit + commit-msg ST-GIT-10)"
+                   if hook and msg_hook else
+                   "pre-commit only; re-run zh adopt for commit-msg"
+                   if hook else "run zh adopt")
+    rows.append(result("hook", "pass" if hook else "skip", hook_detail))
     rows.append(_doctor_wiring_row())
     rows.append(_doctor_baseline_row())
     rows.append(_doctor_config_row())
