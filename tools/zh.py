@@ -130,6 +130,7 @@ YAML_SUFFIX = ".yaml"
 HTML_SUFFIX = ".html"
 PROPS_SUFFIX = ".props"
 ZH_JSON_NAME = "zh.json"
+_TEST_PY_SUFFIX = "_test.py"
 CLAUDE_SETTINGS_REL = ".claude/settings.json"
 CODEX_HOOKS_REL = ".codex/hooks.json"
 AGENTS_MD_NAME = "AGENTS.md"
@@ -2115,7 +2116,7 @@ def _is_test_py(rel):
     parts = rel.split("/")
     name = parts[-1]
     return ("tests" in parts or "test" in parts
-            or name.startswith("test_") or name.endswith("_test.py")
+            or name.startswith("test_") or name.endswith(_TEST_PY_SUFFIX)
             or name == "conftest.py")
 
 
@@ -3747,7 +3748,7 @@ def _license_config():
     packages, problems = {}, []
     sources = []
     if isinstance(ZH_CONFIG.get("licenses"), dict):
-        sources.append(("zh.json", ZH_CONFIG["licenses"]))
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["licenses"]))
     path = pathlib.Path(LICENSES_REL)
     if path.is_file():
         try:
@@ -4171,45 +4172,54 @@ _DEADCODE_TRIVIAL = {"{", "}", "(", ")", "[", "]", "};", ");", "],",
                      "break", "continue"}
 
 
+
+def _deadcode_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("deadcode"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["deadcode"]))
+    path = pathlib.Path(DEADCODE_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{DEADCODE_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((DEADCODE_REL, data))
+    elif data is not None:
+        problems.append(f"{DEADCODE_REL} must be a JSON object")
+    return sources
+
+
+def _deadcode_apply_source(where, data, state, problems):
+    raw_min = data.get("min_clone_lines")
+    if raw_min is not None:
+        if isinstance(raw_min, int) and not isinstance(
+                raw_min, bool) and raw_min >= 3:
+            state[0] = raw_min
+        else:
+            problems.append(
+                f"{where} deadcode.min_clone_lines must be an "
+                "integer >= 3")
+    raw_allow = data.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            state[1].update(str(a) for a in raw_allow)
+        else:
+            problems.append(
+                f"{where} deadcode.allow must be a list")
+
+
 def _deadcode_config():
     """(min_clone_lines, allow set, problems) from zh.json
     "deadcode" merged with .slopthreshold/deadcode.json."""
-    min_lines = _DEADCODE_DEFAULT_MIN_CLONE
-    allow, problems = set(), []
-    sources = []
-    if isinstance(ZH_CONFIG.get("deadcode"), dict):
-        sources.append(("zh.json", ZH_CONFIG["deadcode"]))
-    path = pathlib.Path(DEADCODE_REL)
-    if path.is_file():
-        try:
-            data = json.loads(path.read_text(
-                encoding="utf-8-sig", errors="ignore"))
-        except ValueError as exc:
-            problems.append(f"{DEADCODE_REL} does not parse ({exc})")
-            data = None
-        if isinstance(data, dict):
-            sources.append((DEADCODE_REL, data))
-        elif data is not None:
-            problems.append(f"{DEADCODE_REL} must be a JSON object")
-    for where, data in sources:
-        raw_min = data.get("min_clone_lines")
-        if raw_min is not None:
-            if isinstance(raw_min, int) and not isinstance(
-                    raw_min, bool) and raw_min >= 3:
-                min_lines = raw_min
-            else:
-                problems.append(
-                    f"{where} deadcode.min_clone_lines must be an "
-                    "integer >= 3")
-        raw_allow = data.get("allow")
-        if raw_allow is not None:
-            if isinstance(raw_allow, list):
-                allow.update(str(a) for a in raw_allow)
-            else:
-                problems.append(
-                    f"{where} deadcode.allow must be a list")
-    return min_lines, allow, problems
-
+    state = [_DEADCODE_DEFAULT_MIN_CLONE, set()]
+    problems = []
+    for where, data in _deadcode_config_sources(problems):
+        _deadcode_apply_source(where, data, state, problems)
+    return state[0], state[1], problems
 
 def _deadcode_opted_in(args):
     if getattr(args, "command", None) == "deadcode":
@@ -4226,11 +4236,22 @@ def _is_test_source(rel):
     name = pathlib.PurePosixPath(rel).name.lower()
     parts = pathlib.PurePosixPath(rel).parts
     return name.startswith("test_") or name.endswith(
-        ("_test.py", ".test.ts", ".test.js", ".spec.ts",
+        (_TEST_PY_SUFFIX, ".test.ts", ".test.js", ".spec.ts",
          ".spec.js", "tests.cs", "test.cs")) \
         or name == "conftest.py" \
         or any(p.lower() in ("tests", "test", "__tests__")
                for p in parts[:-1])
+
+
+
+def _deadcode_is_source(rel):
+    if pathlib.PurePosixPath(rel).suffix.lower() \
+            not in _DEADCODE_SUFFIXES:
+        return False
+    if rel in _VENDORED_TOOL_FILES or rel.startswith(
+            _SUPPRESSION_SKIP_PREFIXES):
+        return False
+    return not _is_test_source(rel)
 
 
 def _deadcode_source_files():
@@ -4244,17 +4265,9 @@ def _deadcode_source_files():
         for name in filenames:
             rel = (pathlib.Path(dirpath) / name).as_posix()
             rel = rel[2:] if rel.startswith("./") else rel
-            if pathlib.PurePosixPath(rel).suffix.lower() \
-                    not in _DEADCODE_SUFFIXES:
-                continue
-            if rel in _VENDORED_TOOL_FILES or rel.startswith(
-                    _SUPPRESSION_SKIP_PREFIXES):
-                continue
-            if _is_test_source(rel):
-                continue
-            found.append(rel)
+            if _deadcode_is_source(rel):
+                found.append(rel)
     return sorted(found)
-
 
 def _py_deadcode_ast(py_files, allow):
     """Unused private defs + unused imports, warn strings.
@@ -4295,9 +4308,9 @@ def _py_used_names(tree, skip_span=None):
     return used
 
 
-def _py_deadcode_file(rel, tree, trees, allow):
+
+def _py_exported_names(tree):
     import ast
-    findings = []
     exported = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and any(
@@ -4306,7 +4319,14 @@ def _py_deadcode_file(rel, tree, trees, allow):
             exported.update(n.value for n in ast.walk(node)
                             if isinstance(n, ast.Constant)
                             and isinstance(n.value, str))
+    return exported
+
+
+def _py_unused_imports(rel, tree, allow):
+    import ast
+    exported = _py_exported_names(tree)
     used_here = _py_used_names(tree)
+    findings = []
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) \
                 and node.module == "__future__":
@@ -4320,6 +4340,12 @@ def _py_deadcode_file(rel, tree, trees, allow):
                     continue
                 findings.append(
                     f"{rel}:{node.lineno} unused import {bound}")
+    return findings
+
+
+def _py_unused_privates(rel, tree, trees, allow):
+    import ast
+    findings = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef,
                                  ast.AsyncFunctionDef,
@@ -4340,6 +4366,10 @@ def _py_deadcode_file(rel, tree, trees, allow):
                 f"{rel}:{node.lineno} unused private {name}")
     return findings
 
+
+def _py_deadcode_file(rel, tree, trees, allow):
+    return (_py_unused_imports(rel, tree, allow)
+            + _py_unused_privates(rel, tree, trees, allow))
 
 def _deadcode_allowed(rel, name, allow):
     return name in allow or f"{rel}:{name}" in allow
@@ -4371,6 +4401,14 @@ def _py_deadcode_vulture(py_files, allow):
     return findings
 
 
+
+def _normalized_keep(text):
+    return bool(text) and text not in _DEADCODE_TRIVIAL \
+        and not text.startswith(("#", "//", "<!--", "*")) \
+        and not text.startswith(("import ", "from ", "using ",
+                                 "require("))
+
+
 def _normalized_lines(rel):
     """[(lineno, normalized)] with blank/comment/brace/import
     lines dropped and whitespace collapsed, so a copy with
@@ -4385,38 +4423,31 @@ def _normalized_lines(rel):
     for lineno, raw in enumerate(lines, 1):
         text = " ".join(raw.strip().split())
         if in_block:
-            if "*/" in text:
-                in_block = False
-                text = text.split("*/", 1)[1].strip()
-            else:
+            if "*/" not in text:
                 continue
+            in_block = False
+            text = text.split("*/", 1)[1].strip()
         if text.startswith("/*"):
             if "*/" not in text[2:]:
                 in_block = True
                 continue
             text = text.split("*/", 1)[1].strip()
-        if not text or text in _DEADCODE_TRIVIAL \
-                or text.startswith(("#", "//", "<!--", "*")) \
-                or text.startswith(("import ", "from ", "using ",
-                                    "require(")):
-            continue
-        kept.append((lineno, text))
+        if _normalized_keep(text):
+            kept.append((lineno, text))
     return kept
 
 
-def _clone_pairs(files, min_lines):
-    """[(rel_a, line_a, rel_b, line_b, length)] maximal clones.
-
-    Window-hash the normalized lines, then extend each duplicated
-    pair as far as it matches; a pair wholly inside a longer
-    reported pair is dropped so one copy reports once."""
-    sequences = {rel: _normalized_lines(rel) for rel in files}
+def _clone_windows(sequences, min_lines):
     windows = {}
     for rel, seq in sequences.items():
         for index in range(len(seq) - min_lines + 1):
             key = tuple(text for _ln, text
                         in seq[index:index + min_lines])
             windows.setdefault(key, []).append((rel, index))
+    return windows
+
+
+def _clone_candidate_pairs(sequences, windows, min_lines):
     pairs = set()
     for locations in windows.values():
         if len(locations) < 2:
@@ -4427,13 +4458,24 @@ def _clone_pairs(files, min_lines):
                                      locations[j], min_lines)
                 if pair:
                     pairs.add(pair)
+    return pairs
+
+
+def _clone_pairs(files, min_lines):
+    """[(rel_a, line_a, rel_b, line_b, length)] maximal clones.
+
+    Window-hash the normalized lines, then extend each duplicated
+    pair as far as it matches; a pair wholly inside a longer
+    reported pair is dropped so one copy reports once."""
+    sequences = {rel: _normalized_lines(rel) for rel in files}
+    windows = _clone_windows(sequences, min_lines)
+    pairs = _clone_candidate_pairs(sequences, windows, min_lines)
     maximal = []
     for pair in sorted(pairs, key=lambda p: -p[4]):
         if any(_clone_contains(kept, pair) for kept in maximal):
             continue
         maximal.append(pair)
     return sorted(maximal)
-
 
 def _extend_clone(sequences, loc_a, loc_b, min_lines):
     rel_a, idx_a = loc_a
@@ -10419,7 +10461,7 @@ def _pack_ref_diff(root, ref, pathspecs, labelled):
 def _pack_is_test(path):
     name = pathlib.Path(path).name.lower()
     segments = {part.lower() for part in pathlib.PurePosixPath(path).parts}
-    return (name.startswith("test_") or name.endswith("_test.py")
+    return (name.startswith("test_") or name.endswith(_TEST_PY_SUFFIX)
             or "tests" in name or "test" in segments or "tests" in segments)
 
 
