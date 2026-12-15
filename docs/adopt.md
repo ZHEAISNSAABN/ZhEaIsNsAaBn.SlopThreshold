@@ -173,6 +173,13 @@ graded), and type-exemption entries need a reason and only shrink
 otherwise - one reporter, same rule). `zh doctor` reports the
 baseline/exemption state.
 
+Every repo also gets the docs-drift gate, `zh docs-drift` (in
+`check` and `pr`; no adopt group, no files written): mechanically
+checkable README/docs claims - guide rule count, `VERSION` stamps
+and install pins, `zh` subcommand names, adopt `--template`/`--smell`
+values - must match reality (ST-GATE-08). Count/version/unknown
+mismatches fail; an undocumented command only warns.
+
 The adopted `ruff.toml` pins an **explicit rule selection** (E/F
 basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
 RUF, I) — never `ALL` and never Ruff's defaults, which widened
@@ -390,7 +397,7 @@ invent around.
 ## 4. Check and gate
 
 ```bash
-zh check   # tags, characters, CI config, package health, format, lint, secrets, drift, types, deps, agent-config, suppressions
+zh check   # tags, characters, CI config, package health, format, lint, secrets, drift, types, deps, agent-config, suppressions, docs-drift
 zh pr      # zh check + build + test — what CI runs
 ```
 
