@@ -169,6 +169,61 @@ class MutationGateTests(unittest.TestCase):
         self.assertTrue(
             zh._template_decisions("minimal")["mutation"])
 
+    def test_run_mutmut_scores_from_results(self):
+        calls = []
+        def fake_run(cmd):
+            calls.append(cmd)
+            return 0, "killed: 8 survived: 2"
+        with mock.patch.object(zh, "run", fake_run):
+            score, code, _out = zh._run_mutmut(["a.py", "b.cs"])
+        self.assertAlmostEqual(score, 80.0)
+        self.assertEqual(code, 0)
+        self.assertIn("--paths-to-mutate", calls[0])
+        self.assertIn("a.py", calls[0][-1])
+
+    def test_run_stryker_js_and_dotnet(self):
+        seen = []
+        def fake_run(cmd):
+            seen.append(cmd)
+            return 0, "mutation score: 75%"
+        with mock.patch.object(zh, "run", fake_run):
+            score, _c, _o = zh._run_stryker(["src/a.ts"])
+            self.assertAlmostEqual(score, 75.0)
+            self.assertEqual(seen[-1][:3], ["npx", "stryker", "run"])
+            score, _c, _o = zh._run_stryker(["src/A.cs"])
+            self.assertEqual(seen[-1], ["dotnet", "stryker"])
+
+    def test_config_file_errors_and_merge(self):
+        self.write(zh.MUTATION_REL, "{not json")
+        _config, problems = zh._mutation_config()
+        self.assertTrue(any("does not parse" in p for p in problems))
+        self.write(zh.MUTATION_REL, "[1, 2]")
+        _config, problems = zh._mutation_config()
+        self.assertTrue(any("JSON object" in p for p in problems))
+        self.write(zh.MUTATION_REL, json.dumps(
+            {"paths": ["src"], "engine": "mutmut",
+             "fail_below": True}))
+        config, problems = zh._mutation_config()
+        self.assertEqual(problems, [])
+        self.assertEqual(config["paths"], ["src"])
+        self.assertEqual(config["engine"], "mutmut")
+        self.assertTrue(config["fail_below"])
+
+    def test_doctor_row_states(self):
+        row = zh._doctor_mutation_row()
+        self.assertEqual(row["status"], "pass")
+        self.assertIn("pending decision", row["detail"])
+        self.write(zh.MUTATION_REL, "{bad")
+        row = zh._doctor_mutation_row()
+        self.assertEqual(row["status"], "warn")
+
+    def test_opted_in_via_adopt_features(self):
+        with mock.patch.object(
+                zh, "ZH_CONFIG",
+                {"adopt": {"features": {"mutation": True}}}):
+            self.assertTrue(
+                zh._mutation_opted_in(_args(command="release")))
+
 
 if __name__ == "__main__":
     unittest.main()

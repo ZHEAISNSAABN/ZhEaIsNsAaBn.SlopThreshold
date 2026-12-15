@@ -4609,7 +4609,7 @@ def _doctor_deadcode_row():
         return result("deadcode", "warn", "; ".join(problems))
     state = CONFIG_PRESENT if pathlib.Path(DEADCODE_REL).is_file() \
         or isinstance(ZH_CONFIG.get("deadcode"), dict) \
-        else "pending decision, default off"
+        else PENDING_DEFAULT_OFF
     engine = "vulture" if shutil.which("vulture") \
         or importlib.util.find_spec("vulture") else "built-in AST"
     return result("deadcode", "pass",
@@ -4641,6 +4641,7 @@ def _doctor_deadcode_row():
 _COMPLEXITY_RULE = "ST-GATE-10"
 COMPLEXITY_REL = ".slopthreshold/complexity.json"
 CONFIG_PRESENT = "config present"
+PENDING_DEFAULT_OFF = "pending decision, default off"
 _COMPLEXITY_DEFAULTS = {"max_cyclomatic": 10, "max_depth": 4,
                         "max_length": 80}
 _COMPLEXITY_SUFFIXES = (".py", ".cs")
@@ -4971,7 +4972,7 @@ def _doctor_complexity_row():
     state = CONFIG_PRESENT if pathlib.Path(
         COMPLEXITY_REL).is_file() \
         or isinstance(ZH_CONFIG.get("complexity"), dict) \
-        else "pending decision, default off"
+        else PENDING_DEFAULT_OFF
     return result("complexity", "pass",
                   f"{state}; cyclomatic "
                   f"{limits['max_cyclomatic']}, nesting "
@@ -6131,7 +6132,7 @@ _MUTATION_DEFAULT_SCORE = 60
 _MUTATION_ENGINES = ("auto", "mutmut", "stryker")
 _MUTATION_SUFFIXES = (".py", ".cs", ".js", ".jsx", ".ts", ".tsx")
 _MUTATION_SCORE_RE = re.compile(
-    r"mutation score[^0-9]*(\d+(?:\.\d+)?)\s*%", re.I)
+    r"mutation score\D*(\d+(?:\.\d+)?)\s*%", re.I)
 _MUTATION_KILLED_RE = re.compile(
     r"\bkilled[:\s]+(\d+)\s*/\s*(\d+)", re.I)
 _STRYKER_CONFIGS = ("stryker-config.json", "stryker-config.js",
@@ -6163,40 +6164,35 @@ def _mutation_config_sources(problems):
     return sources
 
 
-def _mutation_apply_source(where, data, config, problems):
+def _mutation_apply_score(where, data, config, problems):
     raw = data.get("min_score")
-    if raw is not None:
-        if isinstance(raw, (int, float)) \
-                and not isinstance(raw, bool) and 0 <= raw <= 100:
-            config["min_score"] = float(raw)
-            config["configured"] = True
-        else:
-            problems.append(
-                f"{where} mutation.min_score must be 0-100")
-    raw = data.get("fail_below")
-    if raw is not None:
-        if isinstance(raw, bool):
-            config["fail_below"] = raw
-        else:
-            problems.append(
-                f"{where} mutation.fail_below must be true/false")
-    raw = data.get("paths")
-    if raw is not None:
-        if isinstance(raw, list) and all(
-                isinstance(p, str) for p in raw):
-            config["paths"] = list(raw)
-        else:
-            problems.append(
-                f"{where} mutation.paths must be a list of paths")
-    raw = data.get("engine")
-    if raw is not None:
-        if raw in _MUTATION_ENGINES:
-            config["engine"] = raw
-        else:
-            problems.append(
-                f"{where} mutation.engine must be one of "
-                f"{'|'.join(_MUTATION_ENGINES)}")
+    if raw is None:
+        return
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) \
+            and 0 <= raw <= 100:
+        config["min_score"] = float(raw)
+        config["configured"] = True
+    else:
+        problems.append(f"{where} mutation.min_score must be 0-100")
 
+
+def _mutation_apply_source(where, data, config, problems):
+    _mutation_apply_score(where, data, config, problems)
+    for key, valid, message in (
+            ("fail_below", lambda v: isinstance(v, bool),
+             "must be true/false"),
+            ("paths", lambda v: isinstance(v, list) and all(
+                isinstance(p, str) for p in v),
+             "must be a list of paths"),
+            ("engine", lambda v: v in _MUTATION_ENGINES,
+             f"must be one of {'|'.join(_MUTATION_ENGINES)}")):
+        raw = data.get(key)
+        if raw is None:
+            continue
+        if valid(raw):
+            config[key] = list(raw) if key == "paths" else raw
+        else:
+            problems.append(f"{where} mutation.{key} {message}")
 
 def _mutation_config():
     """(config dict, problems) from zh.json "mutation" merged
@@ -6401,7 +6397,7 @@ def _doctor_mutation_row():
     state = CONFIG_PRESENT if pathlib.Path(
         MUTATION_REL).is_file() \
         or isinstance(ZH_CONFIG.get("mutation"), dict) \
-        else "pending decision, default off"
+        else PENDING_DEFAULT_OFF
     return result("mutation", "pass",
                   f"{state}; engine(s) "
                   f"{', '.join(engines) or 'none installed/configured'}; "
