@@ -3268,8 +3268,8 @@ _SUPPRESS_MESSAGE_RE = re.compile(r"\bSuppressMessage\s*\(")
 _JUSTIFICATION_RE = re.compile(
     r"Justification\s*=\s*\"([^\"]*)\"")
 _ESLINT_DISABLE_RE = re.compile(r"(?:eslint|stylelint)-disable")
-_TS_SUPPRESSION_RE = re.compile(
-    r"@ts-(ignore|expect-error|nocheck)\b\s*(.*)$")
+_TS_SUPPRESSION_RE = re.compile(r"@ts-")
+_TS_KINDS = ("expect-error", "nocheck", "ignore")
 _REASON_SEPARATORS = " \t-:;,.()[]"
 _COMMENT_PREFIXES = ("//", "#", "/*", "*", "<!--")
 
@@ -3412,51 +3412,63 @@ def _js_suppression_problems(path, changed, lines):
 
 
 def _js_line_problems(path, lineno, line, lines):
-    problems = []
+    return (_eslint_line_problems(path, lineno, line, lines)
+            + _ts_line_problems(path, lineno, line, lines)
+            + _nosonar_line_problems(path, lineno, line, lines))
+
+
+def _eslint_line_problems(path, lineno, line, lines):
     match = _ESLINT_DISABLE_RE.search(line)
-    if match and _in_js_comment(line, match.start()):
-        # Consume the -next-line/-line suffix by hand: one regex
-        # for token+suffix+rest backtracks (Sonar S8786).
-        rest = line[match.end():]
-        for suffix in ("-next-line", "-line"):
-            if rest.startswith(suffix):
-                rest = rest[len(suffix):]
-                break
-        rest = rest.replace("*/", " ")
-        rules, _sep, trailing = rest.partition("--")
-        rules = rules.strip(" ,")
-        label = "eslint/stylelint disable"
-        problems += _coded_suppression_problems(
-            path, lineno, lines, label, bool(rules), trailing,
-            "name the rules being disabled; a blanket disable "
-            "silences the whole file or line")
+    if not match or not _in_js_comment(line, match.start()):
+        return []
+    # Consume the -next-line/-line suffix by hand: one regex
+    # for token+suffix+rest backtracks (Sonar S8786).
+    rest = line[match.end():]
+    for suffix in ("-next-line", "-line"):
+        if rest.startswith(suffix):
+            rest = rest[len(suffix):]
+            break
+    rules, _sep, trailing = rest.replace("*/", " ").partition("--")
+    return _coded_suppression_problems(
+        path, lineno, lines, "eslint/stylelint disable",
+        bool(rules.strip(" ,")), trailing,
+        "name the rules being disabled; a blanket disable "
+        "silences the whole file or line")
+
+
+def _ts_line_problems(path, lineno, line, lines):
     match = _TS_SUPPRESSION_RE.search(line)
-    if match and _in_js_comment(line, match.start()):
-        kind = match.group(1)
-        if kind == "nocheck":
-            problems.append(_suppression_problem(
-                path, lineno, "blanket @ts-nocheck silences type "
-                "checking for the whole file",
-                "fix the types or scope the suppression to the "
-                "line with @ts-expect-error and a reason"))
-        elif not _is_reason(match.group(2)) \
-                and not _reason_above(lines, lineno):
-            fix = ("add the reason after it or in the comment "
-                   "above; prefer @ts-expect-error so a fixed "
-                   "error re-raises") if kind == "ignore" else (
-                   "add the reason after it or in the comment "
-                   "above")
-            problems.append(_suppression_problem(
-                path, lineno, f"@ts-{kind} without a justification",
-                fix))
+    if not match or not _in_js_comment(line, match.start()):
+        return []
+    rest = line[match.end():]
+    kind = next((k for k in _TS_KINDS if rest.startswith(k)), None)
+    if kind is None:
+        return []
+    if kind == "nocheck":
+        return [_suppression_problem(
+            path, lineno, "blanket @ts-nocheck silences type "
+            "checking for the whole file",
+            "fix the types or scope the suppression to the "
+            "line with @ts-expect-error and a reason")]
+    if _is_reason(rest[len(kind):]) or _reason_above(lines, lineno):
+        return []
+    fix = ("add the reason after it or in the comment "
+           "above; prefer @ts-expect-error so a fixed "
+           "error re-raises") if kind == "ignore" else (
+           "add the reason after it or in the comment above")
+    return [_suppression_problem(
+        path, lineno, f"@ts-{kind} without a justification", fix)]
+
+
+def _nosonar_line_problems(path, lineno, line, lines):
     match = _NOSONAR_RE.search(line)
-    if match and _in_js_comment(line, match.start()) \
-            and not _is_reason(match.group(1)) \
-            and not _reason_above(lines, lineno):
-        problems.append(_suppression_problem(
-            path, lineno, _NOSONAR_LABEL,
-            "add the reason after NOSONAR or in the comment above"))
-    return problems
+    if not match or not _in_js_comment(line, match.start()) \
+            or _is_reason(match.group(1)) \
+            or _reason_above(lines, lineno):
+        return []
+    return [_suppression_problem(
+        path, lineno, _NOSONAR_LABEL,
+        "add the reason after NOSONAR or in the comment above")]
 
 
 def _in_js_comment(line, index):
