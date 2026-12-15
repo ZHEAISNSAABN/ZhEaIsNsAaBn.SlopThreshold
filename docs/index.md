@@ -47,7 +47,7 @@ SlopThreshold checks code at three moments, cheapest first:
 Granular gates run standalone too: `zh tags`, `zh chars`, `zh git`,
 `zh ci`, `zh health`, `zh drift`, `zh format`, `zh lint`, `zh secrets`,
 `zh build`, `zh test`, `zh types`, `zh deps`, `zh agent-config`,
-`zh suppressions`, `zh licenses`, `zh deadcode`, `zh complexity`,
+`zh suppressions`, `zh baseline`, `zh licenses`, `zh deadcode`, `zh complexity`,
 `zh docs-drift`, `zh api-diff`, `zh packaging`, `zh profile`,
 `zh metrics`,
 `zh codeql`, `zh skillspector`; composites are `zh check`, `zh pr`
