@@ -2603,6 +2603,18 @@ _TOOL_MODEL_RE = re.compile(r"^[A-Za-z0-9][\w.+-]*(:[\w.+-]+)?"
                             r"( [\w.+-]+)*$")
 _URL_RE = re.compile(r"^https://\S+$")
 _TOKEN_RE = re.compile(r"^\S+$")
+# Signed-off-by is a human legal attestation (DCO): an agent/vendor
+# identity there fails; a human sign-off passes untouched.
+_SIGNOFF_PREFIX = "signed-off-by:"
+_AGENT_IDENTITY_MARKERS = (
+    "claude", "codex", "copilot", "cursor", "aider", "gemini",
+    "chatgpt", "anthropic", "openai", "[bot]")
+_SESSION_TRAILERS = ("agent-logs-url", "claude-session")
+# PR-description attribution footer some tools append; recognized,
+# never counted as body detail.
+def _is_pr_footer(stripped):
+    text = stripped.lstrip("\U0001F916").strip().lower()
+    return text.startswith("generated with ")
 
 
 def _trailer_value_problem(key, value):
@@ -2629,18 +2641,41 @@ def _trailer_value_problem(key, value):
 def _msg_trailer_problems(lines):
     problems = []
     for ln in lines[1:]:
-        match = _TRAILER_RE.match(ln.strip())
+        stripped = ln.strip()
+        match = _TRAILER_RE.match(stripped)
         if match:
             problem = _trailer_value_problem(match.group(1),
                                              match.group(2).strip())
             if problem:
                 problems.append(problem)
+        if stripped.lower().startswith(_SIGNOFF_PREFIX) and any(
+                marker in stripped.lower()
+                for marker in _AGENT_IDENTITY_MARKERS):
+            problems.append(
+                "Signed-off-by names an agent/vendor identity — "
+                "sign-off is a human attestation; the human signs "
+                "(ST-GIT-10)")
     return problems
+
+
+def _msg_attribution_warnings(lines):
+    """Session/log URL trailers can leak internal links into
+    permanent, widely cloned history: warn, never fail."""
+    present = sorted({m.group(1) for ln in lines[1:]
+                      for m in [_TRAILER_RE.match(ln.strip())]
+                      if m and m.group(1).lower() in _SESSION_TRAILERS})
+    if not present:
+        return []
+    return [", ".join(present) + " trailer(s) present — session/log "
+            "links can leak internal URLs into public/shared history; "
+            "keep them only where the repo audience may see them "
+            "(ST-GIT-10)"]
 
 
 def _msg_body_problems(lines):
     long_lines = [ln for ln in lines[1:]
-                  if len(ln) > 100 and not _TRAILER_RE.match(ln.strip())]
+                  if len(ln) > 100 and not _TRAILER_RE.match(ln.strip())
+                  and not _is_pr_footer(ln.strip())]
     if not long_lines:
         return []
     return [f"{len(long_lines)} body line(s) over 100 chars"]
@@ -2663,7 +2698,9 @@ _MSG_BODY_CHAR_LIMIT = 1200
 
 def _msg_disclosure_warnings(lines):
     body = [ln for ln in lines[1:]
-            if ln.strip() and not _TRAILER_RE.match(ln.strip())]
+            if ln.strip() and not _TRAILER_RE.match(ln.strip())
+            and not _is_pr_footer(ln.strip())
+            and not ln.strip().lower().startswith(_SIGNOFF_PREFIX)]
     warnings = []
     tokens = sorted({m.group(0) for ln in body
                      for m in _SETTINGS_TOKEN_RE.finditer(ln)})
@@ -2704,7 +2741,8 @@ def check_msg(args):
         return result("msg", "pass", "merge/revert/fixup subject exempt")
     problems = (_msg_subject_problems(subject) + _msg_body_problems(lines)
                 + _msg_trailer_problems(lines))
-    warnings = _msg_disclosure_warnings(lines)
+    warnings = (_msg_disclosure_warnings(lines)
+                + _msg_attribution_warnings(lines))
     if problems:
         return result("msg", "fail", "; ".join(problems + warnings))
     if warnings:

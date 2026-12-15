@@ -362,6 +362,13 @@ mechanics — history is permanent. Keep any PR template to summary,
 risk, and test evidence; sensitive detail goes through a private
 channel. `zh msg` warns on settings-like tokens and over-long bodies.
 
+Attribution completes the same discipline (ST-GIT-10): agent-written
+commits carry a recognized attribution trailer and PR descriptions a
+one-line `Generated with <tool>` footer; an agent never adds
+`Signed-off-by` (the human signs); session/log URL trailers
+(`Claude-Session`, `Agent-Logs-Url`) warn, because they can leak
+internal links into public/shared history.
+
 ## 5. Keep it honest
 
 - `zh health` grades your NuGet/npm pins against the dependency

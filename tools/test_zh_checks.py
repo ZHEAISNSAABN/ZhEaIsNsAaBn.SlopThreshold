@@ -351,6 +351,39 @@ class MsgTests(ZhTestCase):
         url = "Agent-Logs-Url: https://example.com/" + "a" * 120
         self.assertEqual(zh._msg_body_problems(["feat: ok", url]), [])
 
+    def test_agent_signoff_fails_human_passes(self):
+        for bad in ["Signed-off-by: Claude <noreply@anthropic.com>",
+                    "Signed-off-by: copilot-swe-agent[bot] <x@y.z>",
+                    "Signed-off-by: Codex <noreply@openai.com>"]:
+            problems = zh._msg_trailer_problems(["feat: x", "", bad])
+            self.assertTrue(problems, bad)
+            self.assertIn("ST-GIT-10", problems[0])
+        human = ["feat: x", "", "Signed-off-by: Jane Dev <jane@example.com>"]
+        self.assertEqual(zh._msg_trailer_problems(human), [])
+        self.write("msg.txt", "feat: add the thing\n\n"
+                              "Signed-off-by: Cursor <agent@cursor.sh>\n")
+        self.assertEqual(zh.check_msg(args(msg_file="msg.txt"))["status"],
+                         "fail")
+
+    def test_session_trailers_warn_never_fail(self):
+        lines = ["feat: x", "", "Claude-Session: https://example.com/s/1",
+                 "Agent-Logs-Url: https://example.com/logs/1"]
+        warnings = zh._msg_attribution_warnings(lines)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("ST-GIT-10", warnings[0])
+        self.assertEqual(zh._msg_attribution_warnings(["feat: x"]), [])
+        self.write("msg.txt", "feat: add the thing\n\n"
+                              "Claude-Session: https://example.com/s/1\n")
+        result = zh.check_msg(args(msg_file="msg.txt"))
+        self.assertEqual(result["status"], "warn")
+        self.assertIn("Claude-Session", result["detail"])
+
+    def test_pr_footer_recognized_not_body_detail(self):
+        footer = "Generated with Claude Code " + "x" * 120
+        self.assertEqual(zh._msg_body_problems(["feat: ok", footer]), [])
+        lines = ["feat: ok", "", footer]
+        self.assertEqual(zh._msg_disclosure_warnings(lines), [])
+
     def test_disclosure_warnings_settings_and_prereq(self):
         lines = ["feat: send queued notifications", "",
                  "Sends when Notifications:WorkerEnabled is on; "
