@@ -168,7 +168,13 @@ The debt registers follow the same discipline: tracked
 `baseline.json` counts may shrink freely, growth needs a
 `"reasons"` entry per grown check (adopt writes the adopt-time
 reasons; a purely local untracked baseline is machinery and is not
-graded), and type-exemption entries need a reason and only shrink
+graded). Debt can be refined per file and rule with optional
+`"entries"` (`check`/`file`/`rule`/`count`/`reason` beside
+`"counts"`; old baseline files parse unchanged) so grandfathered
+debt cannot move between files - each new or grown entry needs its
+own reason. `zh baseline` shows counts and entries and validates
+shape; `zh baseline add <check> <file> <rule> <count> --reason
+"..."` records one entry, and type-exemption entries need a reason and only shrink
 (graded by `zh types` in Python repos, by `zh suppressions`
 otherwise - one reporter, same rule). `zh doctor` reports the
 baseline/exemption state.
