@@ -10,6 +10,8 @@
   href: adopt.md
 - name: Package profiles
   href: profiles.md
+- name: Security and provenance
+  href: security.md
 - name: SonarQube
   href: sonar.md
 - name: Troubleshooting

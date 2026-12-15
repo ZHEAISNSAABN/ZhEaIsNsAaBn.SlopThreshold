@@ -3666,6 +3666,23 @@ def _baseline_growth_problems(base):
     return problems
 
 
+def _baseline_entry_shape(entry):
+    if not isinstance(entry, dict):
+        return (f"{BASELINE_REL} entry is not an object "
+                f"({_SUPPRESSION_RULE})")
+    check, file, rule = _baseline_entry_key(entry)
+    if not check or not file or not rule:
+        return (f"{BASELINE_REL} entry needs check, file and "
+                f"rule ({_SUPPRESSION_RULE})")
+    count = entry.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) \
+            or count < 0:
+        return (f"{BASELINE_REL} entry {check} {file} {rule} "
+                "count is not a non-negative integer "
+                f"({_SUPPRESSION_RULE})")
+    return ""
+
+
 def _baseline_entry_problems(entries, old_entries, reasons):
     """Per-entry shape + growth governance: a new or grown
     file+rule entry needs its own reason (entry "reason", or
@@ -3678,24 +3695,13 @@ def _baseline_entry_problems(entries, old_entries, reasons):
     problems = []
     seen = set()
     for entry in entries:
-        if not isinstance(entry, dict):
-            problems.append(f"{BASELINE_REL} entry is not an "
-                            f"object ({_SUPPRESSION_RULE})")
+        problem = _baseline_entry_shape(entry)
+        if problem:
+            problems.append(problem)
             continue
         check, file, rule = _baseline_entry_key(entry)
         count = entry.get("count")
         label = f"{check} {file} {rule}".strip()
-        if not check or not file or not rule:
-            problems.append(
-                f"{BASELINE_REL} entry needs check, file and "
-                f"rule ({_SUPPRESSION_RULE})")
-            continue
-        if not isinstance(count, int) \
-                or isinstance(count, bool) or count < 0:
-            problems.append(
-                f"{BASELINE_REL} entry {label} count is not a "
-                f"non-negative integer ({_SUPPRESSION_RULE})")
-            continue
         if (check, file, rule) in seen:
             problems.append(f"{BASELINE_REL} duplicate entry "
                             f"{label} ({_SUPPRESSION_RULE})")
@@ -3862,7 +3868,11 @@ def _baseline_add(args):
                     "count": count, "reason": args.reason})
     data.setdefault("version", 1)
     data["entries"] = sorted(entries, key=_baseline_entry_key)
-    path = pathlib.Path(BASELINE_REL)
+    root = pathlib.Path.cwd().resolve()
+    path = (root / BASELINE_REL).resolve()
+    if root not in path.parents:
+        return result("baseline", "fail",
+                      "baseline path escapes the repo root")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n",
                     encoding="utf-8")

@@ -45,7 +45,7 @@ python3 run_local.py --keep          # retain scratch on success
 ./run-local.sh --only infra-gitleaks # same, via the shell wrapper
 ```
 
-Prerequisites: Python 3.10+, Node 24 (frontend checks), internet on first
+Prerequisites: Python 3.11+, Node 24 (frontend checks), internet on first
 run (SDK, NuGet, npm and linter downloads). Everything else is
 bootstrapped into the scratch cache:
 
