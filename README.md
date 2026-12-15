@@ -9,7 +9,7 @@
 **The threshold slop doesn't cross.**
 
 SlopThreshold keeps code quality from depending on who reviewed the
-change. It writes the rules down (one style guide, 298 rules), makes
+change. It writes the rules down (one style guide, 299 rules), makes
 most of them automatic (editor packs, hooks, CI gates), and reviews
 the rest with an AI skill that reports only judgment calls.
 
@@ -100,6 +100,13 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    review CODEOWNERS forces — adopt's `codeowners` group covers
    `AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.claude/`, `.codex/`
    and `.cursor/rules/` beside workflows and gate wiring.
+   `zh suppressions` (ST-GATE-07, all stacks, in
+   `check`/`pr`/`release`) governs the escape hatches: a
+   suppression added in the diff names its rules and carries a
+   justification on the line or directly above, blanket forms
+   (uncoded `noqa`, rule-less `eslint-disable`, `@ts-nocheck`)
+   fail outright, and baseline growth records its reason -
+   pre-existing suppressions are judged when touched, not swept.
    A feature group added in a newer version arrives as a pending
    decision, default off — updates never add anything you did not
    agree to. Package profiles (`zh adopt --profile <name>`,
