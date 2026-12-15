@@ -4146,7 +4146,7 @@ def _doctor_licenses_row():
     allowed, package_allow, problems = _license_config()
     if problems:
         return result("licenses", "warn", "; ".join(problems))
-    state = "config present" if pathlib.Path(LICENSES_REL).is_file() \
+    state = CONFIG_PRESENT if pathlib.Path(LICENSES_REL).is_file() \
         or isinstance(ZH_CONFIG.get("licenses"), dict) \
         else "default allow-list"
     return result("licenses", "pass",
@@ -4596,7 +4596,7 @@ def _doctor_deadcode_row():
     min_lines, allow, problems = _deadcode_config()
     if problems:
         return result("deadcode", "warn", "; ".join(problems))
-    state = "config present" if pathlib.Path(DEADCODE_REL).is_file() \
+    state = CONFIG_PRESENT if pathlib.Path(DEADCODE_REL).is_file() \
         or isinstance(ZH_CONFIG.get("deadcode"), dict) \
         else "pending decision, default off"
     engine = "vulture" if shutil.which("vulture") \
@@ -4629,6 +4629,7 @@ def _doctor_deadcode_row():
 
 _COMPLEXITY_RULE = "ST-GATE-10"
 COMPLEXITY_REL = ".slopthreshold/complexity.json"
+CONFIG_PRESENT = "config present"
 _COMPLEXITY_DEFAULTS = {"max_cyclomatic": 10, "max_depth": 4,
                         "max_length": 80}
 _COMPLEXITY_SUFFIXES = (".py", ".cs")
@@ -4929,6 +4930,12 @@ def check_complexity(args):
         scope += ("; no base ref beyond HEAD, only uncommitted "
                   "functions can fail")
     parts.append(scope)
+    return _complexity_verdict(parts, problems, fresh, old,
+                               baseline, grandfathered)
+
+
+def _complexity_verdict(parts, problems, fresh, old, baseline,
+                        grandfathered):
     grew = isinstance(baseline, int) \
         and not isinstance(baseline, bool) \
         and len(old) > baseline
@@ -4950,7 +4957,7 @@ def _doctor_complexity_row():
     limits, allow, problems = _complexity_config()
     if problems:
         return result("complexity", "warn", "; ".join(problems))
-    state = "config present" if pathlib.Path(
+    state = CONFIG_PRESENT if pathlib.Path(
         COMPLEXITY_REL).is_file() \
         or isinstance(ZH_CONFIG.get("complexity"), dict) \
         else "pending decision, default off"
