@@ -6765,8 +6765,9 @@ def _mutation_score_from_text(text):
             return 100.0 * (killed + timeout) / total
     counts = {}
     for name in _MUTMUT_COUNTS:
-        found = re.search(rf"\b{name}[:\s]+(\d+)", text or "", re.I)
-        counts[name] = int(found.group(1)) if found else 0
+        found = re.search(rf'\b{name}"?\s*[:=]\s*(\d+)|\b{name}[:\s]+(\d+)', text or "", re.I)
+        counts[name] = int(found.group(1) or found.group(2)) \
+            if found else 0
     total = sum(counts.values())
     if total > 0:
         return 100.0 * counts["killed"] / total
