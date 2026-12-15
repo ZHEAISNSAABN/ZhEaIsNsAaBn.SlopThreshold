@@ -2606,10 +2606,9 @@ _TOKEN_RE = re.compile(r"^\S+$")
 # Signed-off-by is a human legal attestation (DCO): an agent/vendor
 # identity there fails; a human sign-off passes untouched.
 _SIGNOFF_RE = re.compile(r"^Signed-off-by:[ \t]*(.*)$", re.IGNORECASE)
-_AGENT_IDENTITY_RE = re.compile(
-    r"claude|codex|copilot|cursor|aider|gemini|chatgpt|anthropic|"
-    r"openai|\[bot\]",
-    re.IGNORECASE)
+_AGENT_IDENTITY_MARKERS = (
+    "claude", "codex", "copilot", "cursor", "aider", "gemini",
+    "chatgpt", "anthropic", "openai", "[bot]")
 _SESSION_TRAILERS = ("agent-logs-url", "claude-session")
 # PR-description attribution footer some tools append; recognized,
 # never counted as body detail.
@@ -2649,7 +2648,8 @@ def _msg_trailer_problems(lines):
             if problem:
                 problems.append(problem)
         signoff = _SIGNOFF_RE.match(stripped)
-        if signoff and _AGENT_IDENTITY_RE.search(signoff.group(1)):
+        if signoff and any(marker in signoff.group(1).lower()
+                           for marker in _AGENT_IDENTITY_MARKERS):
             problems.append(
                 "Signed-off-by names an agent/vendor identity — "
                 "sign-off is a human attestation; the human signs "
