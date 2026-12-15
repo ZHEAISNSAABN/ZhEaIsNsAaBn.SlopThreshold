@@ -27,6 +27,11 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  instruction comments in agent instruction files fail;
                  MCP/hook/permission changes vs the base ref are named
                  as warnings for owner review (CODEOWNERS)
+  zh suppressions
+                 suppression governance (ST-GATE-07): new
+                 suppressions in the diff name their rules and
+                 carry a reason; blanket forms fail; baseline
+                 growth records why
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
@@ -3225,6 +3230,397 @@ def _doctor_agent_config_row():
                   f"{len(files)} file(s): {shown}; {coverage}")
 
 
+# --- Suppression governance (ST-GATE-07) --------------------------------
+# ST-GATE-03 says suppressions live in code with justification; this
+# gate makes the justification machine-checked on the diff. Only
+# suppressions the change introduces are graded (judge the change,
+# not repo history): a new suppression must name the rule(s) it
+# silences - blanket forms fail outright - and carry a reason on the
+# same line or in the comment directly above. Baseline growth and
+# type-exemption entries follow the same reason rule, so debt can
+# only grow in the open. No adopt group: like agent-config the gate
+# writes no files and diff-scoping means existing adopters see no
+# legacy failures, only their next unjustified suppression.
+
+_SUPPRESSION_RULE = "ST-GATE-07"
+_PY_SUFFIXES = (".py",)
+_CS_SUFFIXES = (".cs",)
+_JS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+                ".vue", ".html")
+_SUPPRESSION_SUFFIXES = _PY_SUFFIXES + _CS_SUFFIXES + _JS_SUFFIXES
+# Generated copies of the guide/skill: the source is graded, copies
+# would only duplicate the finding.
+_SUPPRESSION_SKIP_PREFIXES = ("skill/slopthreshold_review/dist/",
+                              "skills/slopthreshold-review")
+_NOQA_RE = re.compile(r"#\s*noqa\b\s*(?::\s*([A-Za-z0-9_,\s]+))?(.*)$")
+_TYPE_IGNORE_RE = re.compile(
+    r"#\s*(?:type|pyright):\s*ignore\s*(?:\[([^\]]*)\])?(.*)$")
+_MYPY_IGNORE_ERRORS_RE = re.compile(r"#\s*mypy:\s*ignore-errors\b")
+_NOSONAR_RE = re.compile(r"\bNOSONAR\b(.*)$")
+_PRAGMA_DISABLE_RE = re.compile(
+    r"^\s*#pragma\s+warning\s+disable\b\s*([A-Za-z0-9_,\s]*?)\s*"
+    r"(?://(.*))?$")
+_SUPPRESS_MESSAGE_RE = re.compile(r"\bSuppressMessage\s*\(")
+_JUSTIFICATION_RE = re.compile(
+    r"Justification\s*=\s*\"([^\"]*)\"")
+_ESLINT_DISABLE_RE = re.compile(
+    r"(?:eslint|stylelint)-disable(-next-line|-line)?\b\s*"
+    r"([A-Za-z0-9@/_.,\s-]*?)\s*(?:--(.*)|\*/\s*(.*))?$")
+_TS_SUPPRESSION_RE = re.compile(
+    r"@ts-(ignore|expect-error|nocheck)\b\s*(.*)$")
+_REASON_SEPARATORS = " \t-:;,.()[]"
+_COMMENT_PREFIXES = ("//", "#", "/*", "*", "<!--")
+
+
+def _is_reason(text):
+    """True when text reads as a justification, not punctuation or
+    a bare rule list. Two words minimum: 'legacy' alone explains
+    nothing a reviewer can act on."""
+    prose = (text or "").strip(_REASON_SEPARATORS)
+    prose = re.sub(r"\*/\s*$", "", prose).strip(_REASON_SEPARATORS)
+    return len([w for w in prose.split() if any(c.isalnum()
+                                                for c in w)]) >= 2
+
+
+def _reason_above(lines, lineno):
+    """Justification in the comment directly above (1-based line).
+
+    The house form for coded suppressions is a bare coded comment
+    with the reason above it, so the line above is a first-class
+    reason location, not a fallback."""
+    if lineno < 2 or lineno - 1 > len(lines):
+        return False
+    above = lines[lineno - 2].strip()
+    for prefix in _COMMENT_PREFIXES:
+        if above.startswith(prefix):
+            body = above[len(prefix):].strip()
+            if _NOQA_RE.search(above) or _TYPE_IGNORE_RE.search(above) \
+                    or _ESLINT_DISABLE_RE.search(above) \
+                    or _TS_SUPPRESSION_RE.search(above) \
+                    or _NOSONAR_RE.search(above):
+                return False  # another suppression, not a reason
+            return _is_reason(body)
+    return False
+
+
+def _suppression_problem(path, lineno, what, fix):
+    return (f"{path}:{lineno} {what} ({_SUPPRESSION_RULE}: {fix})")
+
+
+def _py_suppression_problems(path, changed, lines):
+    problems = []
+    comments = _comment_text_by_line(path)
+    for lineno in sorted(changed):
+        comment = comments.get(lineno, "")
+        if not comment:
+            continue
+        problems += _py_comment_problems(path, lineno, comment, lines)
+    return problems
+
+
+def _py_comment_problems(path, lineno, comment, lines):
+    problems = []
+    if _MYPY_IGNORE_ERRORS_RE.search(comment):
+        problems.append(_suppression_problem(
+            path, lineno, "blanket '# mypy: ignore-errors' silences "
+            "the whole file", "fix the types or exempt the module "
+            "in type-exemptions.txt with a reason"))
+    match = _NOQA_RE.search(comment)
+    if match:
+        problems += _coded_suppression_problems(
+            path, lineno, lines, "# noqa", bool(match.group(1)),
+            match.group(2), "name the codes, e.g. '# noqa: S314'")
+    match = _TYPE_IGNORE_RE.search(comment)
+    if match:
+        problems += _coded_suppression_problems(
+            path, lineno, lines, "type ignore", bool(match.group(1)),
+            match.group(2), "name the error code, e.g. "
+            "'# type: ignore[arg-type]'")
+    match = _NOSONAR_RE.search(comment)
+    if match and not _is_reason(match.group(1)) \
+            and not _reason_above(lines, lineno):
+        problems.append(_suppression_problem(
+            path, lineno, "NOSONAR without a justification",
+            "add the reason after NOSONAR or in the comment above"))
+    return problems
+
+
+def _coded_suppression_problems(path, lineno, lines, label, coded,
+                                trailing, blanket_fix):
+    """Blanket (uncoded) fails outright; coded needs a reason on
+    the line or directly above it."""
+    if not coded:
+        return [_suppression_problem(
+            path, lineno, f"blanket {label} silences every rule",
+            blanket_fix)]
+    if _is_reason(trailing) or _reason_above(lines, lineno):
+        return []
+    return [_suppression_problem(
+        path, lineno, f"{label} without a justification",
+        "add the reason on the line or in the comment above")]
+
+
+def _cs_suppression_problems(path, changed, lines):
+    problems = []
+    for lineno in sorted(changed):
+        if lineno > len(lines):
+            continue
+        line = lines[lineno - 1]
+        match = _PRAGMA_DISABLE_RE.match(line)
+        if match:
+            problems += _coded_suppression_problems(
+                path, lineno, lines, "#pragma warning disable",
+                bool(match.group(1).strip()), match.group(2),
+                "name the warning codes, e.g. "
+                "'#pragma warning disable CS0618'")
+        if _SUPPRESS_MESSAGE_RE.search(line):
+            problems += _suppress_message_problems(
+                path, lineno, lines)
+        match = _NOSONAR_RE.search(line)
+        if match and "//" in line[:match.start()] \
+                and not _is_reason(match.group(1)) \
+                and not _reason_above(lines, lineno):
+            problems.append(_suppression_problem(
+                path, lineno, "NOSONAR without a justification",
+                "add the reason after NOSONAR or in the comment "
+                "above"))
+    return problems
+
+
+def _suppress_message_problems(path, lineno, lines):
+    """SuppressMessage carries its justification in the attribute;
+    the attribute may span lines, so look a few lines ahead."""
+    window = "\n".join(lines[lineno - 1:lineno + 3])
+    match = _JUSTIFICATION_RE.search(window)
+    if match and _is_reason(match.group(1)):
+        return []
+    return [_suppression_problem(
+        path, lineno, "SuppressMessage without a Justification",
+        'add Justification = "why this rule does not apply"')]
+
+
+def _js_suppression_problems(path, changed, lines):
+    problems = []
+    for lineno in sorted(changed):
+        if lineno > len(lines):
+            continue
+        line = lines[lineno - 1]
+        problems += _js_line_problems(path, lineno, line, lines)
+    return problems
+
+
+def _js_line_problems(path, lineno, line, lines):
+    problems = []
+    match = _ESLINT_DISABLE_RE.search(line)
+    if match and _in_js_comment(line, match.start()):
+        rules = (match.group(2) or "").strip(" ,")
+        trailing = match.group(3) or match.group(4) or ""
+        label = "eslint/stylelint disable"
+        problems += _coded_suppression_problems(
+            path, lineno, lines, label, bool(rules), trailing,
+            "name the rules being disabled; a blanket disable "
+            "silences the whole file or line")
+    match = _TS_SUPPRESSION_RE.search(line)
+    if match and _in_js_comment(line, match.start()):
+        kind = match.group(1)
+        if kind == "nocheck":
+            problems.append(_suppression_problem(
+                path, lineno, "blanket @ts-nocheck silences type "
+                "checking for the whole file",
+                "fix the types or scope the suppression to the "
+                "line with @ts-expect-error and a reason"))
+        elif not _is_reason(match.group(2)) \
+                and not _reason_above(lines, lineno):
+            fix = ("add the reason after it or in the comment "
+                   "above; prefer @ts-expect-error so a fixed "
+                   "error re-raises") if kind == "ignore" else (
+                   "add the reason after it or in the comment "
+                   "above")
+            problems.append(_suppression_problem(
+                path, lineno, f"@ts-{kind} without a justification",
+                fix))
+    match = _NOSONAR_RE.search(line)
+    if match and _in_js_comment(line, match.start()) \
+            and not _is_reason(match.group(1)) \
+            and not _reason_above(lines, lineno):
+        problems.append(_suppression_problem(
+            path, lineno, "NOSONAR without a justification",
+            "add the reason after NOSONAR or in the comment above"))
+    return problems
+
+
+def _in_js_comment(line, index):
+    """Suppression tokens count in comments, not string literals:
+    a comment marker must precede the token on the line."""
+    head = line[:index]
+    return "//" in head or "/*" in head or "<!--" in head
+
+
+def _suppression_file_problems(path, changed):
+    if path in _VENDORED_TOOL_FILES or path.startswith(
+            _SUPPRESSION_SKIP_PREFIXES):
+        return []
+    suffix = pathlib.Path(path).suffix.lower()
+    if suffix not in _SUPPRESSION_SUFFIXES:
+        return []
+    try:
+        lines = pathlib.Path(path).read_text(
+            encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+    if suffix in _PY_SUFFIXES:
+        return _py_suppression_problems(path, changed, lines)
+    if suffix in _CS_SUFFIXES:
+        return _cs_suppression_problems(path, changed, lines)
+    return _js_suppression_problems(path, changed, lines)
+
+
+def _parse_baseline_text(text):
+    """(counts, reasons, error) from baseline.json text.
+
+    Format v1 is {"version": 1, "counts": {check: n}}; governance
+    adds an optional "reasons": {check: "why"} beside it, so old
+    files parse unchanged and only growth needs a reason."""
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        return {}, {}, f"does not parse ({exc})"
+    if not isinstance(data, dict):
+        return {}, {}, "must be a JSON object"
+    counts = data.get("counts")
+    reasons = data.get("reasons")
+    return (counts if isinstance(counts, dict) else {},
+            reasons if isinstance(reasons, dict) else {}, "")
+
+
+def _baseline_growth_problems(base):
+    """Baseline counts may shrink freely; growth vs the base ref
+    needs a recorded reason per grown check. A purely local
+    baseline (untracked, absent at base) is machinery, not a
+    reviewed contract, and is not graded."""
+    path = pathlib.Path(BASELINE_REL)
+    base_text = _base_text(base, BASELINE_REL)
+    tracked, _out = run(["git", "ls-files", "--error-unmatch",
+                         "--", BASELINE_REL])
+    if base_text is None and tracked != 0:
+        return []
+    if not path.is_file():
+        return []  # deleted baseline: debt un-grandfathered, shrink
+    counts, reasons, error = _parse_baseline_text(
+        path.read_text(encoding="utf-8", errors="ignore"))
+    if error:
+        return [f"{BASELINE_REL} {error} ({_SUPPRESSION_RULE}: a "
+                "corrupt baseline grandfathers nothing; fix or "
+                "re-run zh adopt --force)"]
+    old_counts, _old_reasons, _err = _parse_baseline_text(
+        base_text or "{}")
+    problems = []
+    for name, count in sorted(counts.items()):
+        if not isinstance(count, int) or isinstance(count, bool):
+            problems.append(
+                f"{BASELINE_REL} count for {name} is not an "
+                f"integer ({_SUPPRESSION_RULE})")
+            continue
+        old = old_counts.get(name)
+        old = old if isinstance(old, int) else 0
+        if count > old and not _is_reason(str(reasons.get(name, ""))):
+            problems.append(
+                f"{BASELINE_REL} {name} baseline grew {old} -> "
+                f"{count} without a reason ({_SUPPRESSION_RULE}: "
+                f'add "reasons": {{"{name}": "why this debt is '
+                'grandfathered"}} or fix the violations)')
+    return problems
+
+
+def _exemption_governance_problems(args):
+    """Type-exemptions reason/ratchet, graded here only when the
+    types gate skips (no Python project): one reporter, same rule
+    and same helpers either way."""
+    if _python_root() is not None:
+        return []
+    if not pathlib.Path(TYPE_EXEMPTIONS_REL).is_file():
+        return []
+    entries, problems = _type_exemptions()
+    base_arg = "HEAD" if getattr(args, "staged", False) else \
+        getattr(args, "base", None)
+    return problems + _exemption_ratchet_problems(entries, base_arg)
+
+
+def _governance_changed(args):
+    """({path: changed lines}, base, degraded) for the diff the
+    change introduces: staged index, else vs the base ref with
+    untracked files counting as fully changed."""
+    if getattr(args, "staged", False):
+        return _changed_lines(True), "HEAD", False
+    base, degraded = _health_base_ref(getattr(args, "base", None))
+    code, out = run(["git", "-c", GIT_QUOTEPATH, "diff", "-U0",
+                     "--no-color", base])
+    changed = _parse_diff_hunks(out) if code == 0 else {}
+    _add_untracked_files(changed)
+    return changed, base, degraded
+
+
+def _suppressions_relevant(name):
+    return (pathlib.Path(name).suffix.lower()
+            in _SUPPRESSION_SUFFIXES
+            or name in (BASELINE_REL, TYPE_EXEMPTIONS_REL))
+
+
+def check_suppressions(args):
+    """Suppression governance: new suppressions name their rules
+    and carry a reason; baseline growth records why (ST-GATE-07)."""
+    if not _staged_relevant(args, _suppressions_relevant):
+        return result("suppressions", "skip",
+                      "no code, baseline or exemptions file staged "
+                      "(whole-repo zh check still grades "
+                      "suppressions)")
+    changed, base, degraded = _governance_changed(args)
+    problems = []
+    scanned = 0
+    for path, lines in sorted(changed.items()):
+        if not lines or not pathlib.Path(path).is_file():
+            continue
+        if pathlib.Path(path).suffix.lower() \
+                in _SUPPRESSION_SUFFIXES:
+            scanned += 1
+        problems += _suppression_file_problems(path, lines)
+    problems += _baseline_growth_problems(base)
+    problems += _exemption_governance_problems(args)
+    scope = (f"{scanned} changed code file(s) scanned vs {base}; "
+             "baseline/exemptions growth graded")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "changes graded")
+    parts = problems[:20]
+    if len(problems) > 20:
+        parts.append(f"... and {len(problems) - 20} more")
+    parts.append(scope)
+    if not problems:
+        parts.insert(0, "no unjustified new suppressions "
+                        f"({_SUPPRESSION_RULE})")
+    return result("suppressions", "fail" if problems else "pass",
+                  "; ".join(parts))
+
+
+def _doctor_suppressions_row():
+    counts = _load_baseline()
+    entries, _problems = _type_exemptions()
+    if not counts and not entries:
+        return result("suppressions", "skip",
+                      "no baseline or type exemptions recorded; "
+                      f"new suppressions still graded "
+                      f"({_SUPPRESSION_RULE})")
+    parts = []
+    if counts:
+        parts.append("baseline " + ", ".join(
+            f"{k} {v}" for k, v in sorted(counts.items())))
+    if entries:
+        parts.append(f"{len(entries)} type exemption(s)")
+    return result("suppressions", "pass",
+                  "; ".join(parts) + "; growth needs a reason "
+                  f"({_SUPPRESSION_RULE})")
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -3241,19 +3637,20 @@ GRANULAR = {
     "types": check_types,
     "deps": check_deps,
     "agent-config": check_agent_config,
+    "suppressions": check_suppressions,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
-           "agent-config", "profile"],
+           "agent-config", "suppressions", "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config", "profile"],
+                "metrics", "types", "deps", "agent-config", "suppressions", "profile"],
 }
 
 
@@ -6731,9 +7128,12 @@ def _adopt_baseline_step(target, force):
     if not counts:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
+    reasons = {name: "adopt-time grandfathering of pre-existing "
+               f"{name} debt; growth needs a reviewed reason "
+               "(ST-GATE-07)" for name in counts}
     path.write_text(json.dumps(
-        {"version": 1, "counts": counts}, indent=2) + "\n",
-        encoding="utf-8")
+        {"version": 1, "counts": counts, "reasons": reasons},
+        indent=2) + "\n", encoding="utf-8")
     detail = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
     print(f"baseline: grandfathered pre-existing violations ({detail}) "
           f"in {BASELINE_REL}; checks fail only on growth")
@@ -7115,6 +7515,7 @@ def doctor(args):
     rows.append(_doctor_types_row())
     rows.append(_doctor_deps_row())
     rows.append(_doctor_agent_config_row())
+    rows.append(_doctor_suppressions_row())
     rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)
 

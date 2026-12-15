@@ -149,6 +149,30 @@ was already decided; the new paths ride it), and re-running
 reports the agent-config files found and whether CODEOWNERS covers
 the agent paths.
 
+Every repo also gets suppression governance, `zh suppressions`
+(in `check`, `pr` and `release`, all stacks; no adopt group and no
+files written, so existing adopters gain it on update with no
+pending decision - diff-scoping means only their next unjustified
+suppression fails, never legacy debt). A suppression the diff
+introduces must name the rule(s) it silences and carry a
+justification on the same line or in the comment directly above:
+coded `noqa` / `type: ignore` / `pyright: ignore`, `#pragma warning
+disable CSxxxx`, `eslint-disable` / `stylelint-disable` with rule
+names, `@ts-ignore` / `@ts-expect-error` and `NOSONAR` with a
+reason, `SuppressMessage` with its `Justification`. Blanket forms
+fail outright - uncoded `noqa` or `type: ignore`, `#pragma warning
+disable` without codes, rule-less `eslint-disable`, `@ts-nocheck`,
+file-level `mypy: ignore-errors` - because they silence rules
+nobody has seen yet. A one-word reason ("legacy") is not a reason.
+The debt registers follow the same discipline: tracked
+`baseline.json` counts may shrink freely, growth needs a
+`"reasons"` entry per grown check (adopt writes the adopt-time
+reasons; a purely local untracked baseline is machinery and is not
+graded), and type-exemption entries need a reason and only shrink
+(graded by `zh types` in Python repos, by `zh suppressions`
+otherwise - one reporter, same rule). `zh doctor` reports the
+baseline/exemption state.
+
 The adopted `ruff.toml` pins an **explicit rule selection** (E/F
 basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
 RUF, I) — never `ALL` and never Ruff's defaults, which widened
@@ -199,6 +223,9 @@ Adopt also records a violation baseline in
 `.slopthreshold/baseline.json`: pre-existing chars/format/health debt is
 grandfathered and whole-repo checks fail only when the count grows
 (`zh adopt --force` re-baselines; `zh doctor` shows the baseline).
+Baseline entries carry a `"reasons"` record: counts may shrink
+freely, but growth without a recorded reason fails `zh suppressions`
+(ST-GATE-07).
 Hook and staged checks judge the change itself — findings on
 unchanged lines and repo-level checks untouched by the staged files
 do not block. If the repo already contains Arabic text, adopt
@@ -348,7 +375,7 @@ invent around.
 ## 4. Check and gate
 
 ```bash
-zh check   # tags, characters, CI config, package health, format, lint, secrets, drift, types, deps, agent-config
+zh check   # tags, characters, CI config, package health, format, lint, secrets, drift, types, deps, agent-config, suppressions
 zh pr      # zh check + build + test — what CI runs
 ```
 
