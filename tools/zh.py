@@ -4269,14 +4269,11 @@ GRANULAR = {
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "docs-drift", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
-           "agent-config", "suppressions", "licenses", "profile"],
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "docs-drift", "profile"],
-    "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
-           "secrets", "drift", "build", "test", "types", "deps",
-           "agent-config", "suppressions", "docs-drift", "profile"],
+           "agent-config", "suppressions", "licenses", "docs-drift",
+           "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "profile"],
