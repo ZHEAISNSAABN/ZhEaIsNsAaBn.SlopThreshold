@@ -52,6 +52,12 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  the base ref fail unless a major version bump
                  or a changed breaking-changes note names them;
                  additions pass
+  zh flaky       flaky-test flagging (ST-GATE-12, opt-in, in
+                 check/pr): sleep/wall-clock/random/network/
+                 order/shared-state heuristics in tests warn;
+                 recorded pass/fail flips in
+                 .slopthreshold/flaky.json are named, quarantine
+                 needs reason + expiry, expired quarantine fails
   zh packaging   packaging + EOL (ST-DEP-14, opt-in, in
                  check/release): pyproject/package.json metadata,
                  requires-python/engines.node/TargetFramework not
@@ -5152,6 +5158,324 @@ def _doctor_complexity_row():
                   f"entr(ies) ({_COMPLEXITY_RULE})")
 
 
+# --- Flaky-test flagging (zh flaky, ST-GATE-12) ----------------------
+#
+# A test that passes and fails on the same code trains everyone to
+# ignore red. Two signals, graded differently: static heuristics in
+# test sources (sleep, wall clock, unseeded random, real network,
+# order-dependence markers, shared mutable state/fixtures) warn -
+# each is a smell, not proof - while the recorded CI history in
+# .slopthreshold/flaky.json is evidence: a test whose recorded runs
+# flip between pass and fail is flagged by name, a quarantine entry
+# (test + reason + expiry date) parks it visibly, and an expired
+# quarantine, or one without a reason/expiry, fails so the park
+# cannot become permanent. Adopt group "flaky" is pending-decision
+# default off for existing adopters: composites skip until agreed
+# or config exists; a direct `zh flaky` always runs. Config in
+# zh.json "flaky" or .slopthreshold/flaky.json (both merge):
+# "allow" (path or path:kind kept deliberately), "history"
+# ({test id: [pass/fail, ...]} recorded by CI) and "quarantine"
+# ([{"test", "reason", "expires"}]).
+
+_FLAKY_RULE = "ST-GATE-12"
+FLAKY_REL = ".slopthreshold/flaky.json"
+_FLAKY_SUFFIXES = (".py", ".cs", ".ts", ".js", ".tsx", ".jsx")
+_FLAKY_PATTERNS = (
+    ("sleep", re.compile(
+        r"\b(?:time|asyncio)\.sleep\s*\(|\bThread\.Sleep\s*\("
+        r"|\bTask\.Delay\s*\(|\bsetTimeout\s*\("),
+     "wait on a condition, not a duration"),
+    ("wall-clock", re.compile(
+        r"\bdatetime\.(?:now|today|utcnow)\s*\(|\btime\.time\s*\("
+        r"|\bDateTime\.(?:Now|UtcNow|Today)\b|\bDate\.now\s*\("
+        r"|\bnew Date\(\s*\)"),
+     "inject a clock or freeze time"),
+    ("random", re.compile(
+        r"\brandom\.\w+\s*\(|\bnew Random\s*\(|\bMath\.random\s*\("
+        r"|\buuid\.uuid4\s*\(|\bGuid\.NewGuid\s*\("),
+     "seed it or use fixed data"),
+    ("network", re.compile(
+        r"\brequests\.\w+\s*\(|\bhttpx\.\w+\s*\("
+        r"|\burllib\.request\b|\bsocket\.\w+\s*\("
+        r"|\bnew HttpClient\s*\(|\bfetch\s*\(|\baxios\.\w+\s*\("),
+     "fake the boundary; real network is not a unit test"),
+    ("order-dependence", re.compile(
+        r"pytest\.mark\.(?:dependency|order)\b|\[Order\("
+        r"|TestCaseOrderer|depends_on\s*\("),
+     "each test must pass alone and in any order"),
+    ("shared-fixture", re.compile(
+        r"@pytest\.fixture\(\s*scope\s*=\s*[\"'](?:session|module)"
+        r"[\"']|IClassFixture|CollectionFixture"),
+     "shared fixture state leaks between tests"),
+)
+_FLAKY_PY_MUTABLE = re.compile(
+    r"^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:[\[{]|set\(|dict\(|list\()")
+_FLAKY_CS_MUTABLE = re.compile(
+    r"\bstatic\s+(?!readonly\b|const\b)[\w<>\[\],?.]+\s+\w+\s*=")
+_FLAKY_JS_MUTABLE = re.compile(r"^(?:let|var)\s+\w+\s*=\s*[\[{]")
+_FLAKY_PASS = {"pass", "passed", "true", "ok"}
+_FLAKY_FAIL = {"fail", "failed", "false", "error"}
+
+
+def _flaky_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("flaky"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["flaky"]))
+    path = pathlib.Path(FLAKY_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{FLAKY_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((FLAKY_REL, data))
+    elif data is not None:
+        problems.append(f"{FLAKY_REL} must be a JSON object")
+    return sources
+
+
+def _flaky_apply_source(where, data, cfg, problems):
+    raw_allow = data.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            cfg["allow"].update(str(a) for a in raw_allow)
+        else:
+            problems.append(f"{where} flaky.allow must be a list")
+    raw_history = data.get("history")
+    if raw_history is not None:
+        if isinstance(raw_history, dict):
+            cfg["history"].update(raw_history)
+        else:
+            problems.append(
+                f"{where} flaky.history must be an object")
+    raw_quarantine = data.get("quarantine")
+    if raw_quarantine is not None:
+        if isinstance(raw_quarantine, list):
+            cfg["quarantine"].extend(raw_quarantine)
+        else:
+            problems.append(
+                f"{where} flaky.quarantine must be a list")
+
+
+def _flaky_config():
+    """({allow, history, quarantine}, problems) from zh.json
+    "flaky" merged with .slopthreshold/flaky.json."""
+    cfg = {"allow": set(), "history": {}, "quarantine": []}
+    problems = []
+    for where, data in _flaky_config_sources(problems):
+        _flaky_apply_source(where, data, cfg, problems)
+    return cfg, problems
+
+
+def _flaky_opted_in(args):
+    if getattr(args, "command", None) == "flaky":
+        return True
+    if pathlib.Path(FLAKY_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("flaky"), dict):
+        return True
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("flaky"))
+
+
+def _flaky_test_files():
+    found = []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DEADCODE_SKIP_DIRS]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if pathlib.PurePosixPath(rel).suffix.lower() \
+                    in _FLAKY_SUFFIXES \
+                    and _is_test_source(rel) \
+                    and rel not in _VENDORED_TOOL_FILES \
+                    and not rel.startswith(
+                        _SUPPRESSION_SKIP_PREFIXES):
+                found.append(rel)
+    return sorted(found)
+
+
+def _flaky_allowed(rel, kind, allow):
+    return rel in allow or f"{rel}:{kind}" in allow
+
+
+def _flaky_line_findings(rel, lines, allow):
+    findings = []
+    for kind, pattern, hint in _FLAKY_PATTERNS:
+        if _flaky_allowed(rel, kind, allow):
+            continue
+        for index, line in enumerate(lines):
+            if pattern.search(line):
+                findings.append(
+                    f"{rel}:{index + 1} {kind} ({hint})")
+    return findings
+
+
+def _flaky_shared_state(rel, lines, allow):
+    if _flaky_allowed(rel, "shared-state", allow):
+        return []
+    suffix = pathlib.PurePosixPath(rel).suffix.lower()
+    pattern = {".py": _FLAKY_PY_MUTABLE,
+               ".cs": _FLAKY_CS_MUTABLE}.get(
+                   suffix, _FLAKY_JS_MUTABLE)
+    return [f"{rel}:{index + 1} shared-state (module/class-level "
+            "mutable state leaks between tests)"
+            for index, line in enumerate(lines)
+            if pattern.search(line)]
+
+
+def _flaky_static_findings(files, allow):
+    findings = []
+    for rel in files:
+        try:
+            lines = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        findings += _flaky_line_findings(rel, lines, allow)
+        findings += _flaky_shared_state(rel, lines, allow)
+    return sorted(findings)
+
+
+def _flaky_flips(runs):
+    """Pass/fail transitions in recorded runs; skips ignored,
+    unknown values count as neither."""
+    outcomes = []
+    if isinstance(runs, dict):
+        runs = runs.get("runs") or []
+    if not isinstance(runs, list):
+        return 0
+    for run_value in runs:
+        value = str(run_value).strip().lower()
+        if value in _FLAKY_PASS:
+            outcomes.append("pass")
+        elif value in _FLAKY_FAIL:
+            outcomes.append("fail")
+    return sum(1 for i in range(len(outcomes) - 1)
+               if outcomes[i] != outcomes[i + 1])
+
+
+def _flaky_quarantine_state(cfg, today):
+    """({test: expiry}, failures) - a quarantine without a reason
+    or expiry, or past its expiry, fails; valid entries park."""
+    parked, failures = {}, []
+    for entry in cfg["quarantine"]:
+        if not isinstance(entry, dict) \
+                or not str(entry.get("test") or "").strip():
+            failures.append(
+                "quarantine entry without a test name "
+                f"({_FLAKY_RULE})")
+            continue
+        test = str(entry["test"]).strip()
+        reason = str(entry.get("reason") or "").strip()
+        expires = str(entry.get("expires") or "").strip()
+        if len(reason.split()) < 2:
+            failures.append(
+                f"quarantined {test} needs a reason (two words "
+                f"minimum) ({_FLAKY_RULE})")
+        try:
+            expiry = datetime.date.fromisoformat(expires)
+        except ValueError:
+            failures.append(
+                f"quarantined {test} needs an expiry date "
+                f"(YYYY-MM-DD) ({_FLAKY_RULE})")
+            continue
+        if expiry < today:
+            failures.append(
+                f"quarantine for {test} expired {expires} - fix "
+                f"it, unquarantine it, or renew with a reason "
+                f"({_FLAKY_RULE})")
+        else:
+            parked[test] = expires
+    return parked, failures
+
+
+def _flaky_history_findings(cfg, parked):
+    findings = []
+    for test in sorted(cfg["history"]):
+        flips = _flaky_flips(cfg["history"][test])
+        if not flips:
+            continue
+        if test in parked:
+            findings.append(
+                f"{test} flipped {flips}x in recorded runs "
+                f"(quarantined until {parked[test]})")
+        else:
+            findings.append(
+                f"{test} flipped {flips}x in recorded runs - "
+                "fix it or quarantine with reason + expiry")
+    return findings
+
+
+def _flaky_relevant(name):
+    return name == FLAKY_REL or (
+        pathlib.PurePosixPath(name).suffix.lower()
+        in _FLAKY_SUFFIXES and _is_test_source(name))
+
+
+def check_flaky(args):
+    """Flaky-test flagging: static heuristics warn, recorded flips
+    are named, expired quarantine fails (ST-GATE-12). Opt-in
+    group, pending default off."""
+    if not _flaky_opted_in(args):
+        return result("flaky", "skip",
+                      "flaky group not agreed (pending decision, "
+                      "default off); enable it in adopt or add "
+                      "flaky config to opt in")
+    if not _staged_relevant(args, _flaky_relevant):
+        return result("flaky", "skip",
+                      "no test source or flaky config staged "
+                      "(whole-repo zh check still grades flaky)")
+    cfg, problems = _flaky_config()
+    files = _flaky_test_files()
+    if not files and not cfg["history"] and not cfg["quarantine"]:
+        return result("flaky", "skip",
+                      "no test sources or recorded history to "
+                      "grade")
+    parked, failures = _flaky_quarantine_state(
+        cfg, datetime.datetime.now(datetime.timezone.utc).date())
+    static = _flaky_static_findings(files, cfg["allow"])
+    history = _flaky_history_findings(cfg, parked)
+    parts = list(problems) + failures
+    parts += history[:10]
+    parts += static[:10]
+    extra = len(history) + len(static) - 20
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    parts.append(
+        f"{len(files)} test file(s), {len(cfg['history'])} "
+        f"recorded test(s), {len(parked)} quarantined "
+        f"({_FLAKY_RULE})")
+    if problems or failures:
+        return result("flaky", "fail", "; ".join(parts))
+    if history or static:
+        return result("flaky", "warn", "; ".join(parts))
+    parts.insert(0, "no flaky-test signals")
+    return result("flaky", "pass", "; ".join(parts))
+
+
+def _doctor_flaky_row():
+    cfg, problems = _flaky_config()
+    if problems:
+        return result("flaky", "warn", "; ".join(problems))
+    parked, failures = _flaky_quarantine_state(
+        cfg, datetime.datetime.now(datetime.timezone.utc).date())
+    if failures:
+        return result("flaky", "warn", "; ".join(failures))
+    state = CONFIG_PRESENT if pathlib.Path(FLAKY_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("flaky"), dict) \
+        else PENDING_DEFAULT_OFF
+    return result("flaky", "pass",
+                  f"{state}; {len(cfg['history'])} recorded "
+                  f"test(s), {len(parked)} quarantined "
+                  f"({_FLAKY_RULE})")
+
+
+
 # Docs drift (ST-GATE-08): README/docs claims that are mechanically
 # checkable must match reality - guide rule count, VERSION stamps,
 # zh subcommands, adopt template/smell names. Count/version/unknown
@@ -6598,6 +6922,7 @@ GRANULAR = {
     "licenses": check_licenses,
     "deadcode": check_deadcode,
     "complexity": check_complexity,
+    "flaky": check_flaky,
     "docs-drift": check_docs_drift,
     "api-diff": check_api_diff,
     "packaging": check_packaging,
@@ -6608,11 +6933,11 @@ GRANULAR = {
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "docs-drift", "packaging", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "flaky", "docs-drift", "packaging", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "docs-drift", "api-diff", "profile"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile"],
@@ -7580,6 +7905,13 @@ FEATURE_GROUPS = (
         (MUTATION_REL,),
         semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "flaky",
+        "Flaky-test flagging: .slopthreshold/flaky.json history "
+        "+ quarantine (zh flaky, ST-GATE-12)",
+        (FLAKY_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
 )
 FEATURE_GROUP_IDS = tuple(g["id"] for g in FEATURE_GROUPS)
 
@@ -7611,6 +7943,7 @@ def _legacy_decisions():
     decisions["deadcode"] = False
     decisions["packaging"] = False
     decisions["complexity"] = False
+    decisions["flaky"] = False
     decisions["mutation"] = False
     return decisions
 
@@ -8510,6 +8843,24 @@ def _plan_complexity(entries, target=None):
             group="complexity"))
 
 
+_FLAKY_STARTER = """{
+  "allow": [],
+  "history": {},
+  "quarantine": []
+}
+"""
+
+
+def _plan_flaky(entries, target=None):
+    """Flaky history/quarantine starter; an existing file is
+    respected, never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / FLAKY_REL).is_file():
+        entries.append(_adopt_entry(
+            None, FLAKY_REL,
+            content=_FLAKY_STARTER.encode(), group="flaky"))
+
+
 def _wiring_template_dir():
     """ai-hooks-pack templates: vendored copy, pip bundle, or repo packs."""
     candidates = [HERE / "ai-hooks-pack"]
@@ -8901,7 +9252,8 @@ def _plan_gate_configs(entries, on, target=None, notes=None):
                          ("deadcode", _plan_deadcode),
                          ("packaging", _plan_packaging),
                          ("complexity", _plan_complexity),
-                         ("mutation", _plan_mutation)):
+                         ("mutation", _plan_mutation),
+                         ("flaky", _plan_flaky)):
         if on(gid):
             planner(entries, target=target)
 
@@ -10650,6 +11002,7 @@ def doctor(args):
     rows.append(_doctor_deadcode_row())
     rows.append(_doctor_packaging_row())
     rows.append(_doctor_complexity_row())
+    rows.append(_doctor_flaky_row())
     rows.append(_doctor_mutation_row())
     rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)

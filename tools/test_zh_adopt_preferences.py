@@ -77,7 +77,7 @@ class RegistryTests(unittest.TestCase):
              "codeowners", "dependabot", "baseline", "lockfiles", "docs",
              "style-guide", "skill-install", "python-types", "legacy-warn",
              "package-profile", "licenses", "deadcode", "api-diff",
-             "packaging", "complexity", "mutation"})
+             "packaging", "complexity", "mutation", "flaky"})
 
     def test_every_group_declares_files_placement_templates(self):
         for group in zh.FEATURE_GROUPS:
@@ -96,7 +96,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(committed, {"editorconfig", "style-guide",
                                      "python-types", "package-profile",
                                      "licenses", "deadcode", "api-diff",
-                                     "packaging", "complexity", "mutation"})
+                                     "packaging", "complexity", "mutation",
+                                     "flaky"})
 
     def test_github_only_groups_skip_when_not_smelly(self):
         for gid in ("ci-workflows", "codeowners", "dependabot"):
@@ -271,7 +272,7 @@ class CheckboxTests(unittest.TestCase):
         lines = zh._checkbox_render(self._state())
         text = "\n".join(lines)
         self.assertIn("> [x] gitignore", text)
-        self.assertIn("showing 1-4 of 20", text)
+        self.assertIn("showing 1-4 of 21", text)
         self.assertIn("template: full", text)
         self.assertIn("smell: smelly", text)
 

@@ -313,6 +313,18 @@ growth past the baseline fails. The `complexity` feature group
 (minimal/full templates) writes the starter, existing adopters
 get it as a pending decision, default off, and semi-smelly
 commits the config because CI needs the same verdict.
+Flaky tests face the same opt-in shape: `zh flaky`
+(ST-GATE-12, in `check`/`pr` once agreed) warns on static
+heuristics in test sources — sleep, wall clock, unseeded random,
+real network, order-dependence markers, shared mutable state or
+session/module fixtures — and grades the recorded CI history in
+`.slopthreshold/flaky.json`: a test whose recorded runs flip
+between pass and fail is flagged by name, quarantine entries park
+a test only with a reason and an expiry date, and an expired
+quarantine fails. The `flaky` feature group (minimal/full
+templates) writes the starter, existing adopters get it as a
+pending decision, default off, and semi-smelly commits the file
+because CI needs the same verdict.
 Mutation testing faces the same opt-in shape with a slower
 cadence: `zh mutation` (ST-GATE-11, in `release` once agreed,
 never in `pr`) runs the repo's own engine — mutmut when
@@ -355,8 +367,8 @@ choices decide what adopt writes and where it lives:
   (minimal/full: licence allow-list config, ST-DEP-13), deadcode
   (minimal/full: dead-code + duplication config, ST-GATE-09),
   complexity (minimal/full: complexity config, ST-GATE-10),
-  mutation (minimal/full: mutation config, ST-GATE-11),
-  api-diff
+  mutation (minimal/full: mutation config, ST-GATE-11), flaky
+  (minimal/full: flaky history + quarantine, ST-GATE-12), api-diff
   (minimal/full: API breaking-change config, ST-API-10).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
