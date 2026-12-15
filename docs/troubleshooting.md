@@ -31,10 +31,26 @@ machines own, then re-review. See [Adopt](adopt.md).
 
 ## `zh` command not found
 
-The CLI comes from the pip package: `pip install slopthreshold`,
-then `zh doctor`. In repos adopted with
-`zh adopt --pip`, run `scripts/install-tools.sh` once to create
-`.venv-tools`, or call `scripts/zh.sh` directly.
+"zh is not recognized" (Windows) or "command not found" (Unix)
+means the wrapper is not on PATH yet, or this terminal predates
+the PATH change. In order:
+
+1. Open a **new terminal** and retry `zh --version`. PATH edits
+   never reach already-open terminals — this alone fixes most
+   cases right after installing pipx or running `zh self-install`.
+2. Never bootstrapped? Follow
+   [Install: pipx not installed?](install.md) — including the
+   `py -m pipx run slopthreshold self-install` form that needs no
+   PATH change, and the plain `pip install --user` fallback.
+3. Bootstrapped but still missing? Check the wrapper exists:
+   `%LOCALAPPDATA%\Microsoft\WindowsApps\zh.cmd` on Windows
+   (that folder is on PATH by default), `~/.local/bin/zh` on Unix
+   (add `~/.local/bin` to PATH if your shell does not). Re-run
+   `zh self-install` from the pip-installed package to recreate it.
+4. Inside an adopted repo, `scripts/zh.sh` (or
+   `.venv-tools\Scripts\zh.exe` on Windows) always works without
+   the global wrapper; run `scripts/install-tools.sh` once to
+   create `.venv-tools`.
 
 ## `zh drift` says my Sonar profile disagrees
 

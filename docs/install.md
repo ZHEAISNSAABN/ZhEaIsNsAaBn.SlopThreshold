@@ -55,9 +55,60 @@ automatically. It needs Python 3.11 or newer. Bootstrap it once
 
 ```bash
 pipx run slopthreshold self-install
-# or: py -m pip install --user slopthreshold && zh self-install
 zh doctor
 ```
+
+### pipx not installed?
+
+`pipx` is not part of Python — a fresh machine usually does not
+have it, and the command above fails with "pipx is not recognized"
+(Windows) or "command not found" (Unix). Install pipx first, put
+its bin folder on PATH, then open a **new terminal** (PATH changes
+do not reach already-open terminals):
+
+Windows (PowerShell or cmd):
+
+```bat
+py -m pip install --user pipx
+py -m pipx ensurepath
+```
+
+Unix (macOS/Linux):
+
+```bash
+python3 -m pip install --user pipx
+python3 -m pipx ensurepath
+```
+
+Close the terminal, open a new one, and verify before continuing:
+
+```bash
+pipx --version
+pipx run slopthreshold self-install
+zh doctor
+```
+
+If `pipx --version` still fails in the new terminal, `ensurepath`
+could not update your PATH (common with managed/enterprise
+profiles): run pipx through Python instead —
+`py -m pipx run slopthreshold self-install` on Windows,
+`python3 -m pipx run slopthreshold self-install` on Unix. That
+works without any PATH change.
+
+No pipx at all is also fine — install zh directly with pip:
+
+```bash
+py -m pip install --user slopthreshold   # Windows
+python3 -m pip install --user slopthreshold  # Unix
+zh self-install
+zh doctor
+```
+
+If `zh` is then "not recognized", pip's user Scripts folder is not
+on PATH: run `py -m site --user-base`, add its `Scripts` subfolder
+(Windows) or `bin` subfolder (Unix) to PATH, open a new terminal,
+and retry. See also
+[Troubleshooting: `zh` command not found](troubleshooting.md).
 
 `zh self-install` puts a small delegating wrapper on PATH (Windows:
 `%LOCALAPPDATA%\Microsoft\WindowsApps\zh.cmd`, no admin needed;
