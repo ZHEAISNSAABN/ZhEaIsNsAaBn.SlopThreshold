@@ -213,12 +213,18 @@ class ResolveSelectionTests(unittest.TestCase):
         self.assertTrue(selection["decisions"]["gitignore"])
         self.assertFalse(selection["decisions"]["editorconfig"])
 
-    def test_noninteractive_first_adopt_is_legacy(self):
+    def test_noninteractive_first_adopt_is_safe_default(self):
         with mock.patch.object(sys.stdin, "isatty", return_value=False):
             selection = zh._resolve_adopt_selection(_args(), self.target)
-        self.assertEqual(selection["template"], "legacy")
-        self.assertEqual(selection["smell"], "smelly")
-        self.assertFalse(selection["decisions"]["ci-workflows"])
+        self.assertEqual(selection["template"], "stealth")
+        self.assertEqual(selection["smell"], "non-smelly")
+        self.assertEqual(selection["source"], "safe-default")
+
+    def test_plan_first_adopt_is_safe_default(self):
+        selection = zh._resolve_adopt_selection(
+            _args(plan=True), self.target)
+        self.assertEqual(selection["template"], "stealth")
+        self.assertEqual(selection["smell"], "non-smelly")
 
 
 class LocalizeGitEntriesTests(unittest.TestCase):
