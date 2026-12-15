@@ -32,6 +32,9 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  suppressions in the diff name their rules and
                  carry a reason; blanket forms fail; baseline
                  growth records why
+  zh docs-drift  docs claims vs reality (ST-GATE-08): guide rule
+                 count, VERSION stamps, zh subcommands and adopt
+                 template/smell names in README/docs
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
@@ -3681,6 +3684,130 @@ def _doctor_suppressions_row():
                   f"({_SUPPRESSION_RULE})")
 
 
+# Docs drift (ST-GATE-08): README/docs claims that are mechanically
+# checkable must match reality - guide rule count, VERSION stamps,
+# zh subcommands, adopt template/smell names. Count/version/unknown
+# mismatches fail; undocumented commands only warn. No adopt group:
+# the gate writes no files and skips repos without docs claims.
+_DOCS_DRIFT_RULE = "ST-GATE-08"
+README_MD = "README.md"
+_RULE_COUNT_RE = re.compile(r"\b(\d{1,4})\s+rules\b")
+_DOCS_RULE_BULLET_RE = re.compile(r"^- \*\*ST-[A-Z0-9-]+-\d+", re.M)
+_DOC_CMD_RE = re.compile(r"`zh\s+([a-z][a-z-]*)")
+_DOC_PIN_RE = re.compile(r"slopthreshold==(\d+\.\d+\.\d+)")
+_DOC_STAMP_RE = re.compile(r"\((\d+\.\d+\.\d+)\)")
+_DOC_TEMPLATE_RE = re.compile(r"--template[ =]([a-z][a-z-]*)")
+_DOC_SMELL_RE = re.compile(r"--smell[ =]([a-z][a-z-]*)")
+_SPECIAL_COMMANDS = ("adopt", "doctor", "hook", "hooks", "pdf",
+                     "skillspector", "review-pack", "self-install",
+                     "self-uninstall", "update", "version", "purge")
+
+
+def _docs_files():
+    files = [pathlib.Path(README_MD)] if pathlib.Path(
+        README_MD).is_file() else []
+    docs = pathlib.Path("docs")
+    if docs.is_dir():
+        files += sorted(docs.glob("*.md"))
+    return files
+
+
+def _guide_rule_count():
+    for candidate in ("docs/style-guide.md", "docs/STYLE_GUIDE.md",
+                      STYLE_GUIDE_MD):
+        path = pathlib.Path(candidate)
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            return len(_DOCS_RULE_BULLET_RE.findall(text))
+    return None
+
+
+def _docs_drift_problems(files, texts):
+    problems, warnings = [], []
+    count = _guide_rule_count()
+    version_file = pathlib.Path("VERSION")
+    version = (version_file.read_text(encoding="utf-8").strip()
+               if version_file.is_file() else None)
+    mentioned = set()
+    for path, text in zip(files, texts, strict=True):
+        for lineno, line in enumerate(text.splitlines(), 1):
+            problems += _docs_line_problems(
+                path, lineno, line, count, version)
+            mentioned.update(_DOC_CMD_RE.findall(line))
+    known = set(GRANULAR) | set(COMPOSITES) | set(_SPECIAL_COMMANDS)
+    for cmd in sorted(mentioned - known):
+        problems.append(f"docs mention unknown command `zh {cmd}`")
+    undocumented = sorted(known - mentioned - {"version", "pdf"})
+    if undocumented:
+        warnings.append("undocumented command(s): "
+                        + ", ".join(f"zh {c}" for c in undocumented))
+    return problems, warnings
+
+
+def _docs_count_problems(where, line, count):
+    if count is None or "guide" not in line.lower():
+        return []
+    return [f"{where} claims {claim} rules, guide has {count}"
+            for claim in _RULE_COUNT_RE.findall(line)
+            if int(claim) != count]
+
+
+def _docs_version_problems(where, line, version):
+    if not version:
+        return []
+    problems = [f"{where} pins slopthreshold=={pin}, "
+                f"VERSION is {version}"
+                for pin in _DOC_PIN_RE.findall(line) if pin != version]
+    if any(w in line for w in ("zh", "Bootstrap", "Install")):
+        problems += [f"{where} stamps version {stamp}, "
+                     f"VERSION is {version}"
+                     for stamp in _DOC_STAMP_RE.findall(line)
+                     if stamp != version]
+    return problems
+
+
+def _docs_enum_problems(where, line):
+    problems = [f"{where} --template {name} is not one of "
+                + "|".join(ADOPT_TEMPLATES)
+                for name in _DOC_TEMPLATE_RE.findall(line)
+                if name not in ADOPT_TEMPLATES]
+    problems += [f"{where} --smell {name} is not one of "
+                 + "|".join(ADOPT_SMELLS)
+                 for name in _DOC_SMELL_RE.findall(line)
+                 if name not in ADOPT_SMELLS]
+    return problems
+
+
+def _docs_line_problems(path, lineno, line, count, version):
+    where = f"{path}:{lineno}"
+    return (_docs_count_problems(where, line, count)
+            + _docs_version_problems(where, line, version)
+            + _docs_enum_problems(where, line))
+
+
+def check_docs_drift(args):
+    """Docs claims vs reality: rule count, version stamps, commands,
+    adopt enums (ST-GATE-08)."""
+    if not _staged_relevant(
+            args, lambda n: n == README_MD or n == "VERSION"
+            or (n.startswith("docs/") and n.endswith(".md"))):
+        return result("docs-drift", "skip",
+                      "no README/docs/VERSION staged (whole-repo "
+                      "zh check still grades docs-drift)")
+    files = _docs_files()
+    if not files:
+        return result("docs-drift", "skip", "no README or docs/*.md")
+    texts = [p.read_text(encoding="utf-8", errors="replace")
+             for p in files]
+    problems, warnings = _docs_drift_problems(files, texts)
+    parts = problems[:20] + warnings
+    if problems:
+        return result("docs-drift", "fail", "; ".join(parts))
+    if warnings:
+        return result("docs-drift", "warn", "; ".join(parts))
+    return result("docs-drift", "pass",
+                  f"docs claims match reality ({_DOCS_DRIFT_RULE})")
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -3698,16 +3825,17 @@ GRANULAR = {
     "deps": check_deps,
     "agent-config": check_agent_config,
     "suppressions": check_suppressions,
+    "docs-drift": check_docs_drift,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "docs-drift", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
-           "agent-config", "suppressions", "profile"],
+           "agent-config", "suppressions", "docs-drift", "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "profile"],
@@ -3792,7 +3920,7 @@ _LOCAL_STATE_PATTERNS = (
 ADOPT_STAGING = ".slopthreshold/adopt-staging"
 ADOPT_BACKUP = ".slopthreshold/backup"
 ADOPT_BRIEF = ".slopthreshold/ADOPT-MERGE.md"
-_ADOPT_SKIP_NAMES = {"README.md"}
+_ADOPT_SKIP_NAMES = {README_MD}
 _PACKAGE_VERSION_RE = re.compile(r'<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"')
 _PACKAGE_REFERENCE_RE = re.compile(r'<PackageReference\s+Include="([^"]+)"')
 _PROPERTY_RE = re.compile(r"<([A-Za-z][A-Za-z0-9_.]*)>([^<]+)</\1>")
@@ -6462,7 +6590,7 @@ _BRIEF_GUIDANCE = {
                     "Merge sources; keep the repo's clears/mappings unless wrong.",
     STYLE_GUIDE_MD: "Keep the project guide. Take starter sections only where the "
                     "project guide has no equivalent rule; never replace project rules.",
-    "README.md": "Keep the repo README. The pack file is pack documentation, not repo content.",
+    README_MD: "Keep the repo README. The pack file is pack documentation, not repo content.",
 }
 
 
@@ -9715,7 +9843,7 @@ def review_pack(args):
 
 def _build_parser():
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
-    ap.add_argument("command", nargs="?", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "hooks", "pdf", "skillspector", "review-pack", "self-install", "self-uninstall", "update", "version", "purge"])
+    ap.add_argument("command", nargs="?", choices=[*GRANULAR, *COMPOSITES, *_SPECIAL_COMMANDS])
     ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend|python; default: detected, python repos adopt as python), msg file path, or skills root (skillspector)")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
