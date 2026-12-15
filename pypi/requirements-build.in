@@ -1,2 +1,5 @@
 # Build tooling for the PyPI publish workflow (ST-DEP-04 evidence: build 1.6.1 MIT, latest stable checked 2026-12-03 on PyPI).
 build==1.6.1
+# hatchling is the PEP 517 backend for both packages; pinned + hash-locked so
+# `python -m build --no-isolation` never fetches it unpinned (checked 2026-12-15).
+hatchling==1.33.0
