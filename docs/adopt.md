@@ -487,6 +487,22 @@ one-line `Generated with <tool>` footer; an agent never adds
 (`Claude-Session`, `Agent-Logs-Url`) warn, because they can leak
 internal links into public/shared history.
 
+### Fresh-session review (optional stage)
+
+Deterministic gates cannot catch defects born from the author's own
+assumptions. The skill's optional fresh-session stage closes that gap:
+after `zh check`/`zh pr` pass, `zh review-pack --base <target>`
+generates a mechanical evidence pack (git facts, diff, guide rules the
+diff mentions plus the full rule index, check output — no author
+summary) for a reviewer session with no memory of writing the code.
+The reviewer works three lenses (correctness, silent failure, guide
+conflict); every finding is verified against the code
+(confirmed/refuted/nuanced) before anything is fixed, at most two
+rounds. Skip it for docs-only or small mechanical diffs; a repo opts
+out entirely with `"fresh_review": false` in `zh.json`. If no fresh
+session is possible, the review is labelled same-context, never
+presented as independent.
+
 ## 5. Keep it honest
 
 - `zh health` grades your NuGet/npm pins against the dependency
