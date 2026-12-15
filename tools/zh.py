@@ -5459,9 +5459,15 @@ def _pyproject_project(text):
         return project if isinstance(project, dict) else {}
     except (ImportError, ValueError):
         project = {}
-        section = re.search(r"\[project\](.*?)(?:\n\[|\Z)", text,
-                            re.DOTALL)
-        body = section.group(1) if section else ""
+        body_lines, in_project = [], False
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("["):
+                in_project = stripped == "[project]"
+                continue
+            if in_project:
+                body_lines.append(line)
+        body = "\n".join(body_lines)
         for key in ("name", "version", "readme", "license",
                     "requires-python"):
             found = re.search(

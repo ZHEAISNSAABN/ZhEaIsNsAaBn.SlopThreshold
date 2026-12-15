@@ -183,6 +183,67 @@ class PackagingGateTests(unittest.TestCase):
         self.assertFalse(group["templates"]["stealth"])
         self.assertFalse(zh._legacy_decisions()["packaging"])
 
+    def test_doctor_row_and_bad_config(self):
+        self.assertEqual(zh._doctor_packaging_row()["status"],
+                         "pass")
+        self.write(".slopthreshold/packaging.json", "{not json")
+        self.assertEqual(zh._doctor_packaging_row()["status"],
+                         "warn")
+        self.write("pyproject.toml", PYPROJECT)
+        res = zh.check_packaging(_args())
+        self.assertEqual(res["status"], "fail")
+        self.assertIn("does not parse", res["detail"])
+
+    def test_no_project_table_and_missing_floor_warn(self):
+        self.write("pyproject.toml", "[build-system]\n")
+        res = zh.check_packaging(_args())
+        self.assertEqual(res["status"], "warn")
+        self.assertIn("no [project] table", res["detail"])
+        self.write("pyproject.toml", PYPROJECT.replace(
+            'requires-python = ">=3.12"\n', ""))
+        res = zh.check_packaging(_args())
+        self.assertEqual(res["status"], "warn")
+        self.assertIn("requires-python floor missing",
+                      res["detail"])
+
+    def test_dynamic_metadata_counts_present(self):
+        self.write("pyproject.toml",
+                   '[project]\nname = "demo"\n'
+                   'dynamic = ["version", "readme", "license"]\n'
+                   'requires-python = ">=3.12"\n')
+        res = zh.check_packaging(_args())
+        self.assertEqual(res["status"], "pass")
+
+    def test_netstandard_and_props_and_digest(self):
+        self.write("Directory.Build.props",
+                   "<Project><PropertyGroup>"
+                   "<TargetFramework>netstandard2.0"
+                   "</TargetFramework>"
+                   "</PropertyGroup></Project>")
+        self.write("Dockerfile",
+                   "FROM python@sha256:" + "a" * 64 + "\n")
+        res = zh.check_packaging(_args())
+        self.assertEqual(res["status"], "pass")
+        self.assertIn("no EOL date", res["detail"])
+
+    def test_staged_irrelevant_skips(self):
+        self.write("pyproject.toml", PYPROJECT)
+        with mock.patch.object(zh, "staged_files",
+                               return_value=["src/app.py"]):
+            res = zh.check_packaging(_args(staged=True))
+        self.assertEqual(res["status"], "skip")
+        with mock.patch.object(zh, "staged_files",
+                               return_value=["pyproject.toml"]):
+            res = zh.check_packaging(_args(staged=True))
+        self.assertEqual(res["status"], "pass")
+
+    def test_opt_in_via_feature_and_config(self):
+        self.write("pyproject.toml", PYPROJECT)
+        with mock.patch.object(zh, "ZH_CONFIG", {"adopt": {
+                "features": {"packaging": True}}}):
+            res = zh.check_packaging(_args(command="check"))
+        self.assertEqual(res["status"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main()
