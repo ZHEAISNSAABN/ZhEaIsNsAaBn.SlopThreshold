@@ -3725,6 +3725,7 @@ def _doctor_suppressions_row():
 # direct `zh licenses` always runs.
 
 _LICENSE_RULE = "ST-DEP-13"
+_CONFIG_PRESENT = "config present"
 LICENSES_REL = ".slopthreshold/licenses.json"
 _APACHE_2 = "Apache-2.0"
 _MPL_2 = "MPL-2.0"
@@ -4148,7 +4149,7 @@ def _doctor_licenses_row():
     allowed, package_allow, problems = _license_config()
     if problems:
         return result("licenses", "warn", "; ".join(problems))
-    state = "config present" if pathlib.Path(LICENSES_REL).is_file() \
+    state = _CONFIG_PRESENT if pathlib.Path(LICENSES_REL).is_file() \
         or isinstance(ZH_CONFIG.get("licenses"), dict) \
         else "default allow-list"
     return result("licenses", "pass",
@@ -4598,7 +4599,7 @@ def _doctor_deadcode_row():
     min_lines, allow, problems = _deadcode_config()
     if problems:
         return result("deadcode", "warn", "; ".join(problems))
-    state = "config present" if pathlib.Path(DEADCODE_REL).is_file() \
+    state = _CONFIG_PRESENT if pathlib.Path(DEADCODE_REL).is_file() \
         or isinstance(ZH_CONFIG.get("deadcode"), dict) \
         else "pending decision, default off"
     engine = "vulture" if shutil.which("vulture") \
@@ -5356,8 +5357,9 @@ _USES_RE = re.compile(r"uses:\s*([^\s#]+)")
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 _TFM_RE = re.compile(
     r"<TargetFrameworks?>([^<]+)</TargetFrameworks?>")
-_VERSION_FLOOR_RE = re.compile(r"(?:>=|~=|==|\^|>|)\s*v?(\d+)"
-                               r"(?:\.(\d+))?")
+_VERSION_FLOOR_RE = re.compile(
+    r"(?:>=|~=|==|\^|>)\s*v?(\d+)(?:\.(\d+))?")
+_BARE_VERSION_RE = re.compile(r"^\s*v?(\d+)(?:\.(\d+))?")
 
 
 def _pkg_today():
@@ -5369,10 +5371,8 @@ def _pkg_today():
             datetime.timezone.utc).date()
 
 
-def _packaging_config():
-    """({target: reason}, problems) from zh.json "packaging"
-    merged with .slopthreshold/packaging.json."""
-    allow, problems, sources = {}, [], []
+def _packaging_sources(problems):
+    sources = []
     if isinstance(ZH_CONFIG.get("packaging"), dict):
         sources.append((ZH_JSON_NAME, ZH_CONFIG["packaging"]))
     path = pathlib.Path(PACKAGING_REL)
@@ -5386,7 +5386,14 @@ def _packaging_config():
             sources.append((PACKAGING_REL, data))
         elif data is not None:
             problems.append(f"{PACKAGING_REL} must be a JSON object")
-    for where, cfg in sources:
+    return sources
+
+
+def _packaging_config():
+    """({target: reason}, problems) from zh.json "packaging"
+    merged with .slopthreshold/packaging.json."""
+    allow, problems = {}, []
+    for where, cfg in _packaging_sources(problems):
         entries = cfg.get("allow") or {}
         if not isinstance(entries, dict):
             problems.append(
@@ -5436,7 +5443,8 @@ def _floor_version(spec):
     """(major, minor) floor of a version range, or None."""
     if not spec:
         return None
-    match = _VERSION_FLOOR_RE.search(str(spec))
+    match = _VERSION_FLOOR_RE.search(str(spec)) \
+        or _BARE_VERSION_RE.match(str(spec))
     if not match:
         return None
     return match.group(1), match.group(2) or "0"
@@ -5550,27 +5558,29 @@ def _packaging_dotnet(ctx):
              if not any(part in CSPROJ_SKIP_DIRS
                         for part in p.parts)]
     files += _discover_files(DIRECTORY_BUILD_PROPS)
+    return sum(_packaging_dotnet_file(rel, ctx)
+               for rel in sorted(set(files)))
+
+
+def _packaging_dotnet_file(rel, ctx):
+    try:
+        text = pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return 0
     graded = 0
-    for rel in sorted(set(files)):
-        try:
-            text = pathlib.Path(rel).read_text(
-                encoding="utf-8-sig", errors="replace")
-        except OSError:
-            continue
-        for group in _TFM_RE.findall(text):
-            for tfm in group.split(";"):
-                if not tfm.strip() or "$(" in tfm:
-                    continue
-                graded += 1
-                base, eol = _tfm_eol(tfm)
-                if eol:
-                    _eol_check(f"{rel} TargetFramework", base,
-                               eol, ctx)
-                elif base.startswith("net4") \
-                        or base.startswith("netstandard"):
-                    ctx[3].append(
-                        f"{rel} {base}: no EOL date in table, "
-                        "lifecycle follows the host runtime")
+    for group in _TFM_RE.findall(text):
+        for tfm in group.split(";"):
+            if not tfm.strip() or "$(" in tfm:
+                continue
+            graded += 1
+            base, eol = _tfm_eol(tfm)
+            if eol:
+                _eol_check(f"{rel} TargetFramework", base, eol, ctx)
+            elif base.startswith(("net4", "netstandard")):
+                ctx[3].append(
+                    f"{rel} {base}: no EOL date in table, "
+                    "lifecycle follows the host runtime")
     return graded
 
 
@@ -5606,45 +5616,51 @@ def _packaging_dockerfile(rel, ctx):
         alias = re.search(r"\sAS\s+(\S+)", line, re.IGNORECASE)
         if alias:
             stages.add(alias.group(1).lower())
-        if image.lower() in stages or image == "scratch" \
-                or "$" in image:
-            continue
-        if "@sha256:" in image:
-            continue
-        name = image.rsplit("/", 1)[-1]
-        tag = name.rsplit(":", 1)[-1] if ":" in name else ""
-        if not tag or tag == "latest":
+        if _docker_base_unpinned(image, stages):
             fails.append(
                 f"{rel}:{lineno} base image {image} is not "
                 f"pinned to a version tag or digest "
                 f"({_PACKAGING_RULE})")
 
 
+def _docker_base_unpinned(image, stages):
+    if image.lower() in stages or image == "scratch" \
+            or "$" in image or "@sha256:" in image:
+        return False
+    name = image.rsplit("/", 1)[-1]
+    tag = name.rsplit(":", 1)[-1] if ":" in name else ""
+    return not tag or tag == "latest"
+
+
 def _packaging_workflows(ctx):
     """Workflow actions pinned by full SHA (ST-CI-01 reuse)."""
     fails = ctx[1]
-    graded = 0
     workflows = pathlib.Path(WORKFLOWS_DIR)
     if not workflows.is_dir():
-        return graded
-    for path in sorted(workflows.glob("*.y*ml")):
-        lines = path.read_text(encoding="utf-8-sig",
-                               errors="replace").splitlines()
-        for lineno, line in enumerate(lines, 1):
-            if line.strip().startswith("#"):
-                continue
-            match = _USES_RE.search(line)
-            if not match:
-                continue
-            ref = match.group(1)
-            if ref.startswith(("./", "$/", "docker://")):
-                continue
-            graded += 1
-            pinned = ref.rsplit("@", 1)[-1] if "@" in ref else ""
-            if not _SHA40_RE.match(pinned):
-                fails.append(
-                    f"{path}:{lineno} action {ref} not pinned "
-                    "by full SHA (ST-CI-01)")
+        return 0
+    return sum(_packaging_workflow_file(path, fails)
+               for path in sorted(workflows.glob("*.y*ml")))
+
+
+def _packaging_workflow_file(path, fails):
+    graded = 0
+    lines = path.read_text(encoding="utf-8-sig",
+                           errors="replace").splitlines()
+    for lineno, line in enumerate(lines, 1):
+        if line.strip().startswith("#"):
+            continue
+        match = _USES_RE.search(line)
+        if not match:
+            continue
+        ref = match.group(1)
+        if ref.startswith(("./", "$/", "docker://")):
+            continue
+        graded += 1
+        pinned = ref.rsplit("@", 1)[-1] if "@" in ref else ""
+        if not _SHA40_RE.match(pinned):
+            fails.append(
+                f"{path}:{lineno} action {ref} not pinned "
+                "by full SHA (ST-CI-01)")
     return graded
 
 
@@ -5705,7 +5721,7 @@ def _doctor_packaging_row():
     allow, problems = _packaging_config()
     if problems:
         return result("packaging", "warn", "; ".join(problems))
-    state = "config present" if pathlib.Path(PACKAGING_REL).is_file() \
+    state = _CONFIG_PRESENT if pathlib.Path(PACKAGING_REL).is_file() \
         or isinstance(ZH_CONFIG.get("packaging"), dict) \
         else "no config"
     return result("packaging", "pass",
