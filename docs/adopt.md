@@ -161,7 +161,7 @@ disable CSxxxx`, `eslint-disable` / `stylelint-disable` with rule
 names, `@ts-ignore` / `@ts-expect-error` and `NOSONAR` with a
 reason, `SuppressMessage` with its `Justification`. Blanket forms
 fail outright - uncoded `noqa` or `type: ignore`, `#pragma warning
-disable` without codes, rule-less `eslint-disable`, `@ts-nocheck`,
+disable` with codes omitted, rule-less `eslint-disable`, `@ts-nocheck`,
 file-level `mypy: ignore-errors` - because they silence rules
 nobody has seen yet. A one-word reason ("legacy") is not a reason.
 The debt registers follow the same discipline: tracked
