@@ -4610,7 +4610,7 @@ def _doctor_deadcode_row():
         return result("deadcode", "warn", "; ".join(problems))
     state = CONFIG_PRESENT if pathlib.Path(DEADCODE_REL).is_file() \
         or isinstance(ZH_CONFIG.get("deadcode"), dict) \
-        else "pending decision, default off"
+        else PENDING_DEFAULT_OFF
     engine = "vulture" if shutil.which("vulture") \
         or importlib.util.find_spec("vulture") else "built-in AST"
     return result("deadcode", "pass",
@@ -4642,6 +4642,7 @@ def _doctor_deadcode_row():
 _COMPLEXITY_RULE = "ST-GATE-10"
 COMPLEXITY_REL = ".slopthreshold/complexity.json"
 CONFIG_PRESENT = "config present"
+PENDING_DEFAULT_OFF = "pending decision, default off"
 _COMPLEXITY_DEFAULTS = {"max_cyclomatic": 10, "max_depth": 4,
                         "max_length": 80}
 _COMPLEXITY_SUFFIXES = (".py", ".cs")
@@ -4972,7 +4973,7 @@ def _doctor_complexity_row():
     state = CONFIG_PRESENT if pathlib.Path(
         COMPLEXITY_REL).is_file() \
         or isinstance(ZH_CONFIG.get("complexity"), dict) \
-        else "pending decision, default off"
+        else PENDING_DEFAULT_OFF
     return result("complexity", "pass",
                   f"{state}; cyclomatic "
                   f"{limits['max_cyclomatic']}, nesting "
@@ -5032,10 +5033,10 @@ _FLAKY_PATTERNS = (
      "shared fixture state leaks between tests"),
 )
 _FLAKY_PY_MUTABLE = re.compile(
-    r"^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:\[|\{|set\(|dict\(|list\()")
+    r"^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:[\[{]|set\(|dict\(|list\()")
 _FLAKY_CS_MUTABLE = re.compile(
     r"\bstatic\s+(?!readonly\b|const\b)[\w<>\[\],?.]+\s+\w+\s*=")
-_FLAKY_JS_MUTABLE = re.compile(r"^(?:let|var)\s+\w+\s*=\s*(?:\[|\{)")
+_FLAKY_JS_MUTABLE = re.compile(r"^(?:let|var)\s+\w+\s*=\s*[\[{]")
 _FLAKY_PASS = {"pass", "passed", "true", "ok"}
 _FLAKY_FAIL = {"fail", "failed", "false", "error"}
 
@@ -5291,7 +5292,7 @@ def _doctor_flaky_row():
         return result("flaky", "warn", "; ".join(failures))
     state = CONFIG_PRESENT if pathlib.Path(FLAKY_REL).is_file() \
         or isinstance(ZH_CONFIG.get("flaky"), dict) \
-        else "pending decision, default off"
+        else PENDING_DEFAULT_OFF
     return result("flaky", "pass",
                   f"{state}; {len(cfg['history'])} recorded "
                   f"test(s), {len(parked)} quarantined "
