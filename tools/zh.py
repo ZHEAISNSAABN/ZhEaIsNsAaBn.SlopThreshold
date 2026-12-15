@@ -147,6 +147,7 @@ MCP_JSON_NAME = ".mcp.json"
 GITHOOKS_NAME = ".githooks"
 AGENTS_IMPORT = "@AGENTS.md"
 SLOPTHRESHOLD_DIR = ".slopthreshold"
+CONFTEST_NAME = "conftest.py"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 MYPY_INI = "mypy.ini"
 PYRIGHTCONFIG_JSON = "pyrightconfig.json"
@@ -2124,7 +2125,7 @@ def _is_test_py(rel):
     name = parts[-1]
     return ("tests" in parts or "test" in parts
             or name.startswith("test_") or name.endswith(TEST_PY_SUFFIX)
-            or name == "conftest.py")
+            or name == CONFTEST_NAME)
 
 
 def _file_modules(path):
@@ -4172,7 +4173,7 @@ DEADCODE_REL = ".slopthreshold/deadcode.json"
 _DEADCODE_DEFAULT_MIN_CLONE = 8
 _DEADCODE_SUFFIXES = _SUPPRESSION_SUFFIXES
 _DEADCODE_SKIP_DIRS = _DISCOVERY_SKIP_DIRS | {
-    ".slopthreshold", ".agents", ".claude", ".codex", "skills",
+    SLOPTHRESHOLD_DIR, ".agents", ".claude", ".codex", "skills",
     "site-packages", "migrations"}
 _DEADCODE_TRIVIAL = {"{", "}", "(", ")", "[", "]", "};", ");", "],",
                      "else:", "try:", "finally:", "pass", "return",
@@ -4245,7 +4246,7 @@ def _is_test_source(rel):
     return name.startswith("test_") or name.endswith(
         (TEST_PY_SUFFIX, ".test.ts", ".test.js", ".spec.ts",
          ".spec.js", "tests.cs", "test.cs")) \
-        or name == "conftest.py" \
+        or name == CONFTEST_NAME \
         or any(p.lower() in ("tests", "test", "__tests__")
                for p in parts[:-1])
 
@@ -4748,7 +4749,7 @@ API_DIFF_REL = ".slopthreshold/api-diff.json"
 _BREAKING_NOTE_DEFAULT = ".slopthreshold/breaking-changes.md"
 _API_SKIP_PARTS = {"tests", "test", "__pycache__", "node_modules",
                    "bin", "obj", "dist", ".venv", ".venv-tools",
-                   ".slopthreshold", "skills"}
+                   SLOPTHRESHOLD_DIR, "skills"}
 _API_SUFFIXES = (".py", ".cs")
 
 
@@ -4803,7 +4804,7 @@ def _api_relevant(path):
     if path in _VENDORED_TOOL_FILES or name.endswith(".g.cs"):
         return False
     if name.startswith("test_") or name.endswith(TEST_PY_SUFFIX) \
-            or name == "conftest.py":
+            or name == CONFTEST_NAME:
         return False
     return name.endswith(_API_SUFFIXES)
 
