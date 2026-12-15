@@ -1,4 +1,4 @@
-"""Flaky-test flagging gate (zh flaky, ST-GATE-11).
+"""Flaky-test flagging gate (zh flaky, ST-GATE-12).
 
 Unittest style: the CI tool unit-test step runs unittest without
 pytest.

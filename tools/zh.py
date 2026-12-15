@@ -52,7 +52,7 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  the base ref fail unless a major version bump
                  or a changed breaking-changes note names them;
                  additions pass
-  zh flaky       flaky-test flagging (ST-GATE-11, opt-in, in
+  zh flaky       flaky-test flagging (ST-GATE-12, opt-in, in
                  check/pr): sleep/wall-clock/random/network/
                  order/shared-state heuristics in tests warn;
                  recorded pass/fail flips in
@@ -63,6 +63,11 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  requires-python/engines.node/TargetFramework not
                  end-of-life, Dockerfile bases pinned, workflow
                  actions pinned by full SHA (ST-CI-01)
+  zh mutation    mutation score (ST-GATE-11, opt-in, release/
+                 nightly only, never pr): mutmut when installed,
+                 Stryker when configured, else skip with reason;
+                 default threshold 60 warns, a configured
+                 threshold fails below it
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
@@ -5153,7 +5158,7 @@ def _doctor_complexity_row():
                   f"entr(ies) ({_COMPLEXITY_RULE})")
 
 
-# --- Flaky-test flagging (zh flaky, ST-GATE-11) ----------------------
+# --- Flaky-test flagging (zh flaky, ST-GATE-12) ----------------------
 #
 # A test that passes and fails on the same code trains everyone to
 # ignore red. Two signals, graded differently: static heuristics in
@@ -5172,7 +5177,7 @@ def _doctor_complexity_row():
 # ({test id: [pass/fail, ...]} recorded by CI) and "quarantine"
 # ([{"test", "reason", "expires"}]).
 
-_FLAKY_RULE = "ST-GATE-11"
+_FLAKY_RULE = "ST-GATE-12"
 FLAKY_REL = ".slopthreshold/flaky.json"
 _FLAKY_SUFFIXES = (".py", ".cs", ".ts", ".js", ".tsx", ".jsx")
 _FLAKY_PATTERNS = (
@@ -5414,7 +5419,7 @@ def _flaky_relevant(name):
 
 def check_flaky(args):
     """Flaky-test flagging: static heuristics warn, recorded flips
-    are named, expired quarantine fails (ST-GATE-11). Opt-in
+    are named, expired quarantine fails (ST-GATE-12). Opt-in
     group, pending default off."""
     if not _flaky_opted_in(args):
         return result("flaky", "skip",
@@ -6599,6 +6604,301 @@ def _doctor_packaging_row():
                   f"{state}: {len(allow)} EOL exception(s), EOL "
                   f"table as of {_EOL_AS_OF} ({_PACKAGING_RULE})")
 
+# --- Mutation gate (zh mutation, ST-GATE-11) ------------------------
+#
+# Coverage says lines ran; mutation score says tests would notice
+# if the code changed. Expensive, so release/nightly only - never
+# in the pr composite. Engines are the repo's own: mutmut when
+# installed (Python), Stryker when configured (.NET/JS); neither
+# present skips with the reason named, never a silent pass. Adopt
+# group "mutation" is pending-decision default off for existing
+# adopters: the release composite skips until agreed or config
+# exists; a direct `zh mutation` always runs. Config in zh.json
+# "mutation" or .slopthreshold/mutation.json (both merge, file
+# wins per key): "min_score" (default 60; below it warns, and
+# fails when the threshold was explicitly configured or
+# "fail_below" is true), "paths" (diff-scoped mutate targets;
+# empty means changed source files vs the base ref), "engine"
+# (auto|mutmut|stryker).
+
+_MUTATION_RULE = "ST-GATE-11"
+MUTATION_REL = ".slopthreshold/mutation.json"
+_MUTATION_DEFAULT_SCORE = 60
+_MUTATION_ENGINES = ("auto", "mutmut", "stryker")
+_MUTATION_SUFFIXES = (".py", ".cs", ".js", ".jsx", ".ts", ".tsx")
+_MUTATION_SCORE_RE = re.compile(
+    r"mutation score\D*(\d+(?:\.\d+)?)\s*%", re.I)
+_MUTATION_KILLED_RE = re.compile(
+    r"\bkilled[:\s]+(\d+)\s*/\s*(\d+)", re.I)
+_STRYKER_CONFIGS = ("stryker-config.json", "stryker-config.js",
+                    "stryker-config.mjs", "stryker.conf.js",
+                    ".stryker-config.json")
+_STRYKER_REPORTS = ("reports/mutation/mutation.json",
+                    "reports/mutation-report.json",
+                    "mutation-report.json")
+_MUTMUT_COUNTS = ("killed", "survived", "timeout", "suspicious")
+
+
+def _mutation_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("mutation"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["mutation"]))
+    path = pathlib.Path(MUTATION_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{MUTATION_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((MUTATION_REL, data))
+    elif data is not None:
+        problems.append(f"{MUTATION_REL} must be a JSON object")
+    return sources
+
+
+def _mutation_apply_score(where, data, config, problems):
+    raw = data.get("min_score")
+    if raw is None:
+        return
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) \
+            and 0 <= raw <= 100:
+        config["min_score"] = float(raw)
+        config["configured"] = True
+    else:
+        problems.append(f"{where} mutation.min_score must be 0-100")
+
+
+def _mutation_apply_source(where, data, config, problems):
+    _mutation_apply_score(where, data, config, problems)
+    for key, valid, message in (
+            ("fail_below", lambda v: isinstance(v, bool),
+             "must be true/false"),
+            ("paths", lambda v: isinstance(v, list) and all(
+                isinstance(p, str) for p in v),
+             "must be a list of paths"),
+            ("engine", lambda v: v in _MUTATION_ENGINES,
+             f"must be one of {'|'.join(_MUTATION_ENGINES)}")):
+        raw = data.get(key)
+        if raw is None:
+            continue
+        if valid(raw):
+            config[key] = list(raw) if key == "paths" else raw
+        else:
+            problems.append(f"{where} mutation.{key} {message}")
+
+def _mutation_config():
+    """(config dict, problems) from zh.json "mutation" merged
+    with .slopthreshold/mutation.json."""
+    config = {"min_score": float(_MUTATION_DEFAULT_SCORE),
+              "configured": False, "fail_below": False,
+              "paths": [], "engine": "auto"}
+    problems = []
+    for where, data in _mutation_config_sources(problems):
+        _mutation_apply_source(where, data, config, problems)
+    return config, problems
+
+
+def _mutation_opted_in(args):
+    if getattr(args, "command", None) == "mutation":
+        return True
+    if pathlib.Path(MUTATION_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("mutation"), dict):
+        return True
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("mutation"))
+
+
+def _mutmut_available():
+    return bool(shutil.which("mutmut")) or \
+        importlib.util.find_spec("mutmut") is not None
+
+
+def _stryker_configured():
+    if any(pathlib.Path(name).is_file()
+           for name in _STRYKER_CONFIGS):
+        return True
+    for rel in ("package.json", ".config/dotnet-tools.json"):
+        path = pathlib.Path(rel)
+        if path.is_file() and "stryker" in path.read_text(
+                encoding="utf-8", errors="ignore").lower():
+            return True
+    return False
+
+
+def _mutation_paths(args, config):
+    """Configured paths win; else changed source files vs base."""
+    if config["paths"]:
+        return list(config["paths"]), "configured paths"
+    changed, base, _degraded = _governance_changed(args)
+    paths = sorted(
+        rel for rel in changed
+        if rel.lower().endswith(_MUTATION_SUFFIXES)
+        and "test" not in pathlib.PurePosixPath(rel).name.lower())
+    return paths, f"changed source vs {base}"
+
+
+def _mutation_score_from_text(text):
+    """Mutation score percent from engine output, or None."""
+    match = _MUTATION_SCORE_RE.search(text or "")
+    if match:
+        return float(match.group(1))
+    match = _MUTATION_KILLED_RE.search(text or "")
+    if match and int(match.group(2)) > 0:
+        return 100.0 * int(match.group(1)) / int(match.group(2))
+    counts = {}
+    for name in _MUTMUT_COUNTS:
+        found = re.search(rf"\b{name}[:\s]+(\d+)", text or "", re.I)
+        counts[name] = int(found.group(1)) if found else 0
+    total = sum(counts.values())
+    if total > 0:
+        return 100.0 * counts["killed"] / total
+    return None
+
+
+def _stryker_report_score():
+    for rel in _STRYKER_REPORTS:
+        path = pathlib.Path(rel)
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(
+                encoding="utf-8", errors="ignore"))
+        except ValueError:
+            continue
+        score = _stryker_json_score(data)
+        if score is not None:
+            return score
+    return None
+
+
+def _stryker_json_score(data):
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        return None
+    killed = total = 0
+    for entry in files.values():
+        mutants = entry.get("mutants") if isinstance(
+            entry, dict) else None
+        for mutant in mutants or []:
+            status = str(mutant.get("status", "")).lower()
+            if status in ("killed", "timeout"):
+                killed += 1
+                total += 1
+            elif status in ("survived", "nocoverage", "no coverage"):
+                total += 1
+    return 100.0 * killed / total if total else None
+
+
+def _run_mutmut(paths):
+    py_paths = [p for p in paths if p.lower().endswith(".py")]
+    cmd = ["mutmut", "run"]
+    if py_paths:
+        cmd += ["--paths-to-mutate", ",".join(py_paths)]
+    code, out = run(cmd)
+    _code, results = run(["mutmut", "results"])
+    score = _mutation_score_from_text(out + "\n" + results)
+    return score, code, (out + "\n" + results).strip()
+
+
+def _run_stryker(paths):
+    dotnet = (pathlib.Path(".config/dotnet-tools.json").is_file()
+              and _stryker_configured()) or any(
+                  p.lower().endswith(".cs") for p in paths)
+    if dotnet:
+        cmd = ["dotnet", "stryker"]
+    else:
+        cmd = ["npx", "stryker", "run"]
+        js_paths = [p for p in paths
+                    if not p.lower().endswith((".py", ".cs"))]
+        if js_paths:
+            cmd += ["--mutate", ",".join(js_paths)]
+    code, out = run(cmd)
+    score = _stryker_report_score()
+    if score is None:
+        score = _mutation_score_from_text(out)
+    return score, code, out.strip()
+
+
+def _mutation_engines(config):
+    """[(name, runner)] the config/repo actually offers."""
+    engines = []
+    if config["engine"] in ("auto", "mutmut") \
+            and _mutmut_available():
+        engines.append(("mutmut", _run_mutmut))
+    if config["engine"] in ("auto", "stryker") \
+            and _stryker_configured():
+        engines.append(("stryker", _run_stryker))
+    return engines
+
+
+def check_mutation(args):
+    """Mutation gate: score vs threshold, release/nightly only
+    (ST-GATE-11). Opt-in group, pending default off."""
+    if not _mutation_opted_in(args):
+        return result("mutation", "skip",
+                      "mutation group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add mutation config to opt in")
+    config, problems = _mutation_config()
+    if problems:
+        return result("mutation", "fail", "; ".join(problems))
+    engines = _mutation_engines(config)
+    if not engines:
+        return result("mutation", "skip",
+                      "no mutation engine: install mutmut "
+                      "(Python) or configure Stryker (.NET/JS) "
+                      f"({_MUTATION_RULE})")
+    paths, scope = _mutation_paths(args, config)
+    scores, errors = [], []
+    for name, runner in engines:
+        score, code, out = runner(paths)
+        if score is None:
+            tail = out.splitlines()[-1] if out else "no output"
+            errors.append(f"{name} produced no score "
+                          f"(exit {code}): {tail}")
+        else:
+            scores.append((name, score))
+    return _mutation_verdict(config, scores, errors, scope, paths)
+
+
+def _mutation_verdict(config, scores, errors, scope, paths):
+    parts = [f"{name} score {score:.1f}%"
+             for name, score in scores]
+    parts += errors
+    parts.append(f"threshold {config['min_score']:.0f}%, "
+                 f"{scope}: {len(paths)} path(s) "
+                 f"({_MUTATION_RULE})")
+    if errors:
+        return result("mutation", "fail", "; ".join(parts))
+    worst = min(score for _name, score in scores)
+    if worst >= config["min_score"]:
+        return result("mutation", "pass", "; ".join(parts))
+    if config["configured"] or config["fail_below"]:
+        return result("mutation", "fail", "; ".join(parts))
+    parts.insert(0, "below the default threshold (warn only "
+                    "until min_score is configured)")
+    return result("mutation", "warn", "; ".join(parts))
+
+
+def _doctor_mutation_row():
+    config, problems = _mutation_config()
+    if problems:
+        return result("mutation", "warn", "; ".join(problems))
+    engines = [name for name, _runner in _mutation_engines(config)]
+    state = CONFIG_PRESENT if pathlib.Path(
+        MUTATION_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("mutation"), dict) \
+        else PENDING_DEFAULT_OFF
+    return result("mutation", "pass",
+                  f"{state}; engine(s) "
+                  f"{', '.join(engines) or 'none installed/configured'}; "
+                  f"min score {config['min_score']:.0f}% "
+                  f"({_MUTATION_RULE})")
+
 
 
 GRANULAR = {
@@ -6626,6 +6926,7 @@ GRANULAR = {
     "docs-drift": check_docs_drift,
     "api-diff": check_api_diff,
     "packaging": check_packaging,
+    "mutation": check_mutation,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
@@ -6639,7 +6940,7 @@ COMPOSITES = {
            "complexity", "flaky", "docs-drift", "api-diff", "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "profile"],
+                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile"],
 }
 
 
@@ -7598,9 +7899,16 @@ FEATURE_GROUPS = (
         semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.6.0"),
     _feature_group(
+        "mutation",
+        "Mutation gate (release/nightly): "
+        ".slopthreshold/mutation.json (zh mutation, ST-GATE-11)",
+        (MUTATION_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
+    _feature_group(
         "flaky",
         "Flaky-test flagging: .slopthreshold/flaky.json history "
-        "+ quarantine (zh flaky, ST-GATE-11)",
+        "+ quarantine (zh flaky, ST-GATE-12)",
         (FLAKY_REL,),
         semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.6.0"),
@@ -7636,6 +7944,7 @@ def _legacy_decisions():
     decisions["packaging"] = False
     decisions["complexity"] = False
     decisions["flaky"] = False
+    decisions["mutation"] = False
     return decisions
 
 
@@ -8506,6 +8815,23 @@ def _plan_packaging(entries, target=None):
             content=_PACKAGING_STARTER.encode(), group="packaging"))
 
 
+_MUTATION_STARTER = """{
+  "min_score": 60,
+  "paths": []
+}
+"""
+
+
+def _plan_mutation(entries, target=None):
+    """Mutation config starter; an existing file is respected,
+    never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / MUTATION_REL).is_file():
+        entries.append(_adopt_entry(
+            None, MUTATION_REL,
+            content=_MUTATION_STARTER.encode(), group="mutation"))
+
+
 def _plan_complexity(entries, target=None):
     """Complexity config starter; an existing file is respected,
     never merged into or overwritten."""
@@ -8917,7 +9243,8 @@ def _collect_install_entries(source, pip_mode, enabled, entries,
     return entries
 
 
-def _collect_gate_entries(on, entries, target, notes):
+def _plan_gate_configs(entries, on, target=None, notes=None):
+    """Plan opt-in gate config starters, one per agreed group."""
     if on("python-types"):
         _plan_python_types(entries, target=target, notes=notes)
     for gid, planner in (("licenses", _plan_licenses),
@@ -8925,6 +9252,7 @@ def _collect_gate_entries(on, entries, target, notes):
                          ("deadcode", _plan_deadcode),
                          ("packaging", _plan_packaging),
                          ("complexity", _plan_complexity),
+                         ("mutation", _plan_mutation),
                          ("flaky", _plan_flaky)):
         if on(gid):
             planner(entries, target=target)
@@ -8952,7 +9280,7 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_ai_pack(entries)
     if on("ci-workflows"):
         _plan_ci_workflows(source, entries, kind=kind)
-    _collect_gate_entries(on, entries, target, notes)
+    _plan_gate_configs(entries, on, target=target, notes=notes)
     if profiles:
         _plan_profiles(entries, profiles)
     if on("gitignore"):
@@ -10675,6 +11003,7 @@ def doctor(args):
     rows.append(_doctor_packaging_row())
     rows.append(_doctor_complexity_row())
     rows.append(_doctor_flaky_row())
+    rows.append(_doctor_mutation_row())
     rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)
 
