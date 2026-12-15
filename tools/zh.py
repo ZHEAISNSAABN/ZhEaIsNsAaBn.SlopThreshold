@@ -6314,9 +6314,9 @@ def _run_mutmut(paths):
 
 
 def _run_stryker(paths):
-    dotnet = pathlib.Path(".config/dotnet-tools.json").is_file() \
-        and _stryker_configured() or any(
-            p.lower().endswith(".cs") for p in paths)
+    dotnet = (pathlib.Path(".config/dotnet-tools.json").is_file()
+              and _stryker_configured()) or any(
+                  p.lower().endswith(".cs") for p in paths)
     if dotnet:
         cmd = ["dotnet", "stryker"]
     else:
@@ -8724,6 +8724,20 @@ def _collect_install_entries(source, pip_mode, enabled, entries,
     return entries
 
 
+def _plan_gate_configs(entries, on, target=None, notes=None):
+    """Plan opt-in gate config starters, one per agreed group."""
+    if on("python-types"):
+        _plan_python_types(entries, target=target, notes=notes)
+    for gid, planner in (("licenses", _plan_licenses),
+                         ("api-diff", _plan_api_diff),
+                         ("deadcode", _plan_deadcode),
+                         ("packaging", _plan_packaging),
+                         ("complexity", _plan_complexity),
+                         ("mutation", _plan_mutation)):
+        if on(gid):
+            planner(entries, target=target)
+
+
 def _collect_plan(source, kind, pip_mode, target=None, selection=None,
                   profiles=()):
     entries, notes = [], []
@@ -8746,20 +8760,7 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_ai_pack(entries)
     if on("ci-workflows"):
         _plan_ci_workflows(source, entries, kind=kind)
-    if on("python-types"):
-        _plan_python_types(entries, target=target, notes=notes)
-    if on("licenses"):
-        _plan_licenses(entries, target=target)
-    if on("api-diff"):
-        _plan_api_diff(entries, target=target)
-    if on("deadcode"):
-        _plan_deadcode(entries, target=target)
-    if on("packaging"):
-        _plan_packaging(entries, target=target)
-    if on("complexity"):
-        _plan_complexity(entries, target=target)
-    if on("mutation"):
-        _plan_mutation(entries, target=target)
+    _plan_gate_configs(entries, on, target=target, notes=notes)
     if profiles:
         _plan_profiles(entries, profiles)
     if on("gitignore"):
