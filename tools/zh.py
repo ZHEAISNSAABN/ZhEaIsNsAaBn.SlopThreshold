@@ -5823,26 +5823,30 @@ def _pyproject_project(text):
         project = data.get("project") or {}
         return project if isinstance(project, dict) else {}
     except (ImportError, ValueError):
-        project = {}
-        body_lines, in_project = [], False
-        for line in text.splitlines():
-            stripped = line.strip()
-            if stripped.startswith("["):
-                in_project = stripped == "[project]"
-                continue
-            if in_project:
-                body_lines.append(line)
-        body = "\n".join(body_lines)
-        for key in ("name", "version", "readme", "license",
-                    "requires-python"):
-            found = re.search(
-                rf"^\s*{re.escape(key)}\s*=\s*(.+)$", body,
-                re.MULTILINE)
-            if found:
-                project[key] = found.group(1).strip().strip("\"'")
-        if "dynamic" in body:
-            project["dynamic"] = body
-        return project
+        return _pyproject_project_fallback(text)
+
+
+def _pyproject_project_fallback(text):
+    project = {}
+    body_lines, in_project = [], False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_project = stripped == "[project]"
+            continue
+        if in_project:
+            body_lines.append(line)
+    body = "\n".join(body_lines)
+    for key in ("name", "version", "readme", "license",
+                "requires-python"):
+        found = re.search(
+            rf"^\s*{re.escape(key)}\s*=\s*(.+)$", body,
+            re.MULTILINE)
+        if found:
+            project[key] = found.group(1).strip().strip("\"'")
+    if "dynamic" in body:
+        project["dynamic"] = body
+    return project
 
 
 def _packaging_pyproject(rel, ctx):
