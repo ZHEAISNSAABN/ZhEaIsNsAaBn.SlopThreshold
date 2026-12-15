@@ -6818,8 +6818,16 @@ def _run_mutmut(paths):
         # repo's mutmut config scopes the run instead.
         code, out = run(["mutmut", "run"])
     _code, results = run(["mutmut", "results"])
-    score = _mutation_score_from_text(out + "\n" + results)
-    return score, code, (out + "\n" + results).strip()
+    # mutmut 3: machine-readable stats beat parsing its emoji
+    # summary (which rich may render differently off a TTY).
+    run(["mutmut", "export-cicd-stats"])
+    stats_path = pathlib.Path("mutants/mutmut-cicd-stats.json")
+    stats = stats_path.read_text(encoding="utf-8",
+                                 errors="ignore") \
+        if stats_path.is_file() else ""
+    combined = out + "\n" + results + "\n" + stats
+    score = _mutation_score_from_text(combined)
+    return score, code, combined.strip()
 
 
 def _run_stryker(paths):
