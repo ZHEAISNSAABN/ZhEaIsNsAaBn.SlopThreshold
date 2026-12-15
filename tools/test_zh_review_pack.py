@@ -1,5 +1,4 @@
 """Fresh-session review pack: mechanical evidence, no author prose."""
-import os
 import pathlib
 import subprocess
 import sys
