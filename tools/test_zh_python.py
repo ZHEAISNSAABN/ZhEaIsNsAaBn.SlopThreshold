@@ -209,14 +209,14 @@ class PythonSkillReferenceTests(unittest.TestCase):
     def test_reference_covers_error_handling_and_io_bounds(self):
         ref = (ROOT / "skill/slopthreshold_review/references/python.md")
         text = ref.read_text(encoding="utf-8")
-        for needle in ("## Error handling", "Never swallow",
+        for needle in ("## ST-PY-03 Error handling", "Never swallow",
                        "Partial failure leaves no partial state",
                        "from exc", "idempotent", "backoff with jitter",
                        "Timeout on every external call",
                        "Transient vs permanent",
                        "Log once, at the boundary",
                        "No secrets/PII in logs or exception messages",
-                       "## Excessive I/O and resource bounds",
+                       "## ST-PY-05 Excessive I/O and resource bounds",
                        "N+1 queries", "fetchall()", "pagination",
                        "Repeated open/parse in a loop",
                        "Connection/session reuse",
