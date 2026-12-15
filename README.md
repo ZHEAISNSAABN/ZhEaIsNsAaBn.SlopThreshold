@@ -9,7 +9,7 @@
 **The threshold slop doesn't cross.**
 
 SlopThreshold keeps code quality from depending on who reviewed the
-change. It writes the rules down (one style guide, 301 rules), makes
+change. It writes the rules down (one style guide, 302 rules), makes
 most of them automatic (editor packs, hooks, CI gates), and reviews
 the rest with an AI skill that reports only judgment calls.
 
@@ -111,7 +111,12 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    (Python, npm, NuGet) against a permissive allow-list
    (MIT/Apache-2.0/BSD/ISC/MPL-2.0) from local metadata only:
    unknown licences warn, copyleft fails unless explicitly
-   allowed with a reason.
+   allowed with a reason. `zh api-diff` (ST-API-10, opt-in, in
+   `pr`/`release`) diffs the public Python/C# surface of touched
+   files against the base ref: removed, renamed or
+   signature-changed public members fail unless a major version
+   step or a changed breaking-changes note names them; additions
+   pass.
    A feature group added in a newer version arrives as a pending
    decision, default off — updates never add anything you did not
    agree to. Package profiles (`zh adopt --profile <name>`,

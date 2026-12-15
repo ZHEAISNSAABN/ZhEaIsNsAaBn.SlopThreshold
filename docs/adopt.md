@@ -247,6 +247,25 @@ licence fail unless explicitly allowed in `zh.json` `"licenses"` or
 feature group (minimal/full templates) writes the config starter;
 existing adopters get it as a pending decision, default off, and
 semi-smelly commits the config because CI needs the same verdict.
+Public API breaks face the same declared-or-fail discipline:
+`zh api-diff` (ST-API-10, opt-in, in `pr`/`release` once agreed)
+snapshots the public surface of the Python/C# files a diff
+touches against the base ref - Python via AST (`__all__` when
+declared, else public top-level names, public class members and
+`__init__`), C# regex-light (public types and members, interface
+members without the modifier; enum members and nested types are
+approximate). Removed or renamed members and incompatible
+signature changes fail; additions and new optional parameters
+pass. A break is covered only by a major version step in
+`VERSION`, `pyproject.toml`, `package.json` or
+`Directory.Build.props` (0.x: a minor step), or by a
+breaking-changes note (`.slopthreshold/breaking-changes.md` by
+default, configurable in `.slopthreshold/api-diff.json` or
+`zh.json` `"api_diff"`) that changed in the same diff and names
+each break - a stale note from a previous release excuses
+nothing. The `api-diff` feature group (minimal/full templates)
+writes the config starter; existing adopters get it as a pending
+decision, default off, and semi-smelly commits the config.
 Hook and staged checks judge the change itself — findings on
 unchanged lines and repo-level checks untouched by the staged files
 do not block. If the repo already contains Arabic text, adopt
@@ -273,7 +292,8 @@ choices decide what adopt writes and where it lives:
   (stealth only: health/format stop-hook failures warn, not block),
   package-profile (minimal/full: preferred packages + usage rules
   copied whole; see [Package profiles](profiles.md)), licenses
-  (minimal/full: licence allow-list config, ST-DEP-13).
+  (minimal/full: licence allow-list config, ST-DEP-13), api-diff
+  (minimal/full: API breaking-change config, ST-API-10).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
   contract — `zh.json`, the project style guide and `.editorconfig` —

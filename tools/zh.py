@@ -38,6 +38,12 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh docs-drift  docs claims vs reality (ST-GATE-08): guide rule
                  count, VERSION stamps, zh subcommands and adopt
                  template/smell names in README/docs
+  zh api-diff    public API breaking-change diff (ST-API-10,
+                 opt-in, in pr/release): removed/renamed/
+                 signature-changed public Python/C# members vs
+                 the base ref fail unless a major version bump
+                 or a changed breaking-changes note names them;
+                 additions pass
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
@@ -70,6 +76,7 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
+import ast
 import contextlib
 import fnmatch
 import importlib.util
@@ -4261,6 +4268,545 @@ def check_docs_drift(args):
     return result("docs-drift", "pass",
                   f"docs claims match reality ({_DOCS_DRIFT_RULE})")
 
+
+# --- API breaking-change diff (zh api-diff, ST-API-10) -------------
+#
+# Public surface snapshot vs the base ref, opt-in like licenses:
+# direct `zh api-diff` always runs; pr/release composites grade it
+# only when the api-diff adopt group was agreed or api-diff config
+# exists, so existing adopters are never surprised. Only files the
+# diff touches are parsed - an unchanged file contributes the same
+# surface to both sides. Python surface comes from the AST
+# (__all__ when declared, else public top-level names, public
+# class members, __init__); C# surface is regex-light (public
+# types and members, interface members without the modifier).
+# Removed/renamed members and incompatible signature changes fail
+# unless the version moved a major step (0.x: a minor step) or a
+# breaking-changes note changed in this diff names them. Additions
+# and new optional parameters pass.
+
+_API_RULE = "ST-API-10"
+API_DIFF_REL = ".slopthreshold/api-diff.json"
+_BREAKING_NOTE_DEFAULT = ".slopthreshold/breaking-changes.md"
+_API_SKIP_PARTS = {"tests", "test", "__pycache__", "node_modules",
+                   "bin", "obj", "dist", ".venv", ".venv-tools",
+                   ".slopthreshold", "skills"}
+_API_SUFFIXES = (".py", ".cs")
+
+
+def _api_config():
+    """(config, problems): zh.json "api_diff" merged with
+    .slopthreshold/api-diff.json (file wins per key)."""
+    config, problems = {}, []
+    sources = []
+    if isinstance(ZH_CONFIG.get("api_diff"), dict):
+        sources.append(("zh.json", ZH_CONFIG["api_diff"]))
+    path = pathlib.Path(API_DIFF_REL)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"{API_DIFF_REL} does not parse ({exc})")
+            data = None
+        if isinstance(data, dict):
+            sources.append((API_DIFF_REL, data))
+        elif data is not None:
+            problems.append(f"{API_DIFF_REL} must be a JSON object")
+    for where, data in sources:
+        note = data.get("breaking_note")
+        if note is None:
+            continue
+        if not isinstance(note, str) or not note.strip() \
+                or note.startswith(("/", "\\")) or ".." in \
+                pathlib.PurePosixPath(note.replace("\\", "/")).parts:
+            problems.append(
+                f"{where} api_diff.breaking_note must be a "
+                "repo-relative path")
+        else:
+            config["breaking_note"] = note.replace("\\", "/")
+    return config, problems
+
+
+def _api_opted_in(args):
+    if getattr(args, "command", None) == "api-diff":
+        return True
+    if pathlib.Path(API_DIFF_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("api_diff"), dict):
+        return True
+    features = (ZH_CONFIG.get("adopt") or {}).get("features") or {}
+    return bool(features.get("api-diff"))
+
+
+def _api_relevant(path):
+    parts = pathlib.PurePosixPath(path).parts
+    name = parts[-1] if parts else ""
+    if any(part in _API_SKIP_PARTS for part in parts[:-1]):
+        return False
+    if path in _VENDORED_TOOL_FILES or name.endswith(".g.cs"):
+        return False
+    if name.startswith("test_") or name.endswith("_test.py") \
+            or name == "conftest.py":
+        return False
+    return name.endswith(_API_SUFFIXES)
+
+
+def _api_changed_files(args, base):
+    """Changed .py/.cs paths: staged index, else vs base plus
+    untracked (a new file is all additions)."""
+    if getattr(args, "staged", False):
+        code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
+                         "--cached", "--name-only"])
+        names = out.splitlines() if code == 0 else []
+    else:
+        code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
+                         "--name-only", base])
+        names = out.splitlines() if code == 0 else []
+        code, out = run(["git", "-c", GIT_QUOTEPATH, "ls-files",
+                         "--others", "--exclude-standard"])
+        if code == 0:
+            names += out.splitlines()
+    return sorted({n.replace("\\", "/") for n in names
+                   if _api_relevant(n.replace("\\", "/"))})
+
+
+def _api_current_text(path, staged):
+    if staged:
+        return _staged_text(path, "")
+    target = pathlib.Path(path)
+    if not target.is_file():
+        return None
+    return target.read_text(encoding="utf-8", errors="ignore")
+
+
+def _py_module_name(path):
+    parts = list(pathlib.PurePosixPath(path).parts)
+    if parts and parts[0] == "src":
+        parts = parts[1:]
+    stem = parts[-1][:-3] if parts else ""
+    parts = parts[:-1] + ([] if stem == "__init__" else [stem])
+    return ".".join(parts) or "__init__"
+
+
+def _py_annotation(node):
+    return ast.unparse(node) if node is not None else ""
+
+
+def _py_params(node):
+    """((name, kind, has_default, annotation), ...) for a def."""
+    args = node.args
+    params = []
+    positional = list(args.posonlyargs) + list(args.args)
+    defaults = [False] * (len(positional) - len(args.defaults)) \
+        + [True] * len(args.defaults)
+    for arg, has_default in zip(positional, defaults, strict=True):
+        params.append((arg.arg, "pos", has_default,
+                       _py_annotation(arg.annotation)))
+    if args.vararg:
+        params.append((args.vararg.arg, "var", True,
+                       _py_annotation(args.vararg.annotation)))
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+        params.append((arg.arg, "kwonly", default is not None,
+                       _py_annotation(arg.annotation)))
+    if args.kwarg:
+        params.append((args.kwarg.arg, "kwarg", True,
+                       _py_annotation(args.kwarg.annotation)))
+    return tuple(params)
+
+
+def _py_func_sig(node):
+    return ("func", _py_params(node), _py_annotation(node.returns))
+
+
+def _py_all_names(tree):
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "__all__"
+                for t in node.targets) and isinstance(
+                node.value, (ast.List, ast.Tuple)):
+            return {elt.value for elt in node.value.elts
+                    if isinstance(elt, ast.Constant)
+                    and isinstance(elt.value, str)}
+    return None
+
+
+def _py_attr_sig(node):
+    annotation = _py_annotation(node.annotation) \
+        if isinstance(node, ast.AnnAssign) else ""
+    return ("attr", annotation)
+
+
+def _py_class_surface(module, node, surface):
+    prefix = f"{module}.{node.name}"
+    surface[prefix] = ("class", tuple(
+        ast.unparse(base) for base in node.bases))
+    for item in node.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not item.name.startswith("_") \
+                    or item.name == "__init__":
+                surface[f"{prefix}.{item.name}"] = _py_func_sig(item)
+        elif isinstance(item, (ast.AnnAssign, ast.Assign)):
+            for name in _py_assign_names(item):
+                if not name.startswith("_"):
+                    surface[f"{prefix}.{name}"] = _py_attr_sig(item)
+
+
+def _py_assign_names(node):
+    targets = [node.target] if isinstance(node, ast.AnnAssign) \
+        else list(node.targets)
+    return [t.id for t in targets if isinstance(t, ast.Name)]
+
+
+def _py_surface(path, text):
+    """({key: signature}, error) for one Python module."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        return {}, f"{path} does not parse ({exc.msg})"
+    module = _py_module_name(path)
+    declared = _py_all_names(tree)
+    surface = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)):
+            if node.name.startswith("_") or (
+                    declared is not None
+                    and node.name not in declared):
+                continue
+            if isinstance(node, ast.ClassDef):
+                _py_class_surface(module, node, surface)
+            else:
+                surface[f"{module}.{node.name}"] = _py_func_sig(node)
+        elif isinstance(node, (ast.AnnAssign, ast.Assign)):
+            for name in _py_assign_names(node):
+                if not name.startswith("_") and (
+                        declared is None or name in declared):
+                    surface[f"{module}.{name}"] = _py_attr_sig(node)
+        elif isinstance(node, ast.ImportFrom) and declared:
+            for alias in node.names:
+                name = alias.asname or alias.name
+                if name in declared:
+                    surface[f"{module}.{name}"] = (
+                        "reexport", f"{node.module or ''}.{alias.name}")
+    return surface, ""
+
+
+_CS_NAMESPACE_RE = re.compile(r"^\s*namespace\s+([\w.]+)", re.M)
+_CS_TYPE_RE = re.compile(
+    r"^\s*public\s+(?:(?:sealed|abstract|static|partial|readonly|"
+    r"ref|unsafe|new)\s+)*"
+    r"(class|interface|struct|record|enum)\s+(\w+)"
+    r"(?:\s*<[^>{}]*>)?\s*(?:\(([^)]*)\))?\s*"
+    r"(?::\s*([^{;]+?))?\s*(?:[{;]|$)")
+_CS_MEMBER_RE = re.compile(
+    r"^\s*public\s+(?:(?:static|virtual|override|abstract|sealed|"
+    r"async|partial|readonly|ref|unsafe|new|extern|required)\s+)*"
+    r"([\w<>\[\],.?]+(?:\s*<[^>{}]*>)?)\s+(\w+)\s*(.*)$")
+_CS_IFACE_MEMBER_RE = re.compile(
+    r"^\s*([\w<>\[\],.?]+(?:\s*<[^>{}]*>)?)\s+(\w+)\s*(.*)$")
+_CS_CTOR_RE = re.compile(r"^\s*public\s+(\w+)\s*\(([^)]*)\)")
+_CS_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_CS_STRING_RE = re.compile(r'\$?@"(?:[^"]|"")*"|\$?"(?:\\.|[^"\\])*"'
+                           r"|'(?:\\.|[^'\\])'")
+
+
+def _cs_clean(text):
+    return _CS_STRING_RE.sub('""', _CS_COMMENT_RE.sub("", text))
+
+
+def _cs_param_types(params):
+    """(key types, full normalized params) splitting on top-level
+    commas only (generic arguments contain commas too)."""
+    parts, depth, current = [], 0, ""
+    for char in params:
+        if char in "<([":
+            depth += 1
+        elif char in ">)]":
+            depth -= 1
+        if char == "," and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += char
+    if current.strip():
+        parts.append(current)
+    types, full = [], []
+    for part in parts:
+        cleaned = re.sub(r"\[[^\]]*\]", "", part).strip()
+        cleaned = " ".join(cleaned.split())
+        if not cleaned:
+            continue
+        full.append(cleaned)
+        head = cleaned.split("=")[0].strip()
+        tokens = head.split()
+        types.append(" ".join(tokens[:-1]) if len(tokens) > 1
+                     else head)
+    return tuple(types), tuple(full)
+
+
+def _cs_member(namespace, type_name, match, surface):
+    return_type, name, rest = match.groups()
+    rest = rest.strip()
+    prefix = f"{namespace}.{type_name}" if namespace else type_name
+    if rest.startswith("("):
+        params = rest[1:rest.rfind(")")] if ")" in rest else ""
+        types, full = _cs_param_types(params)
+        surface[f"{prefix}.{name}({', '.join(types)})"] = (
+            "method", return_type, full)
+    elif rest.startswith(("{", "=>", "=", ";")):
+        kind = "event" if return_type == "event" else "member"
+        surface[f"{prefix}.{name}"] = (kind, return_type,
+                                        rest.rstrip(";").strip())
+
+
+def _cs_surface(path, text):
+    """({key: signature}, error) for one C# file, regex-light:
+    public types/members; the enclosing type is the last public
+    type declared above the member (nested types approximate)."""
+    cleaned = _cs_clean(text)
+    found = _CS_NAMESPACE_RE.search(cleaned)
+    namespace = found.group(1) if found else ""
+    surface, type_name, type_kind = {}, "", ""
+    for line in cleaned.splitlines():
+        match = _CS_TYPE_RE.match(line)
+        if match:
+            type_kind, type_name = match.group(1), match.group(2)
+            prefix = f"{namespace}.{type_name}" if namespace \
+                else type_name
+            bases = tuple(sorted(
+                b.strip() for b in (match.group(4) or "").split(",")
+                if b.strip()))
+            surface[prefix] = ("type", type_kind, bases,
+                               _cs_param_types(match.group(3) or ""))
+            continue
+        if not type_name or type_kind == "enum":
+            continue
+        ctor = _CS_CTOR_RE.match(line)
+        if ctor and ctor.group(1) == type_name:
+            types, full = _cs_param_types(ctor.group(2))
+            prefix = f"{namespace}.{type_name}" if namespace \
+                else type_name
+            surface[f"{prefix}.{type_name}({', '.join(types)})"] = (
+                "method", "", full)
+            continue
+        match = _CS_MEMBER_RE.match(line)
+        if match and match.group(2) != type_name:
+            _cs_member(namespace, type_name, match, surface)
+        elif type_kind == "interface":
+            match = _CS_IFACE_MEMBER_RE.match(line)
+            if match and match.group(1) not in (
+                    "public", "private", "protected", "internal"):
+                _cs_member(namespace, type_name, match, surface)
+    return surface, ""
+
+
+def _api_surface(path, text):
+    if text is None:
+        return {}, ""
+    if path.endswith(".py"):
+        return _py_surface(path, text)
+    return _cs_surface(path, text)
+
+
+def _py_func_compatible(old, new):
+    """Adding optional parameters passes; removing, renaming,
+    reordering, making required, or re-annotating breaks."""
+    if old[2] != new[2]:
+        return False
+    new_by_name = {p[0]: p for p in new[1]}
+    old_names = [p[0] for p in old[1]]
+    if [n for n in (p[0] for p in new[1]) if n in old_names] \
+            != old_names:
+        return False
+    for param in old[1]:
+        current = new_by_name.get(param[0])
+        if current is None or current[1] != param[1] \
+                or current[3] != param[3] \
+                or (param[2] and not current[2]):
+            return False
+    return all(p[2] for p in new[1] if p[0] not in old_names)
+
+
+def _sig_compatible(old, new):
+    if old[0] != new[0]:
+        return False
+    if old[0] == "func":
+        return _py_func_compatible(old, new)
+    if old[0] == "class":
+        return set(old[1]) <= set(new[1])
+    if old[0] == "type":
+        return old[1] == new[1] and set(old[2]) <= set(new[2]) \
+            and old[3] == new[3]
+    return old == new
+
+
+def _api_breaking(old, new):
+    """(breaking keys with reasons, additions count)."""
+    breaking = []
+    for key in sorted(old):
+        if key not in new:
+            breaking.append((key, "removed or renamed"))
+        elif not _sig_compatible(old[key], new[key]):
+            breaking.append((key, "signature changed"))
+    return breaking, len(set(new) - set(old))
+
+
+def _version_tuple(text):
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    if not match:
+        return None
+    return tuple(int(g or 0) for g in match.groups())
+
+
+def _declared_version(path, text):
+    if text is None:
+        return None
+    if path == PACKAGE_JSON:
+        try:
+            return _version_tuple(
+                str(json.loads(text).get("version", "")))
+        except ValueError:
+            return None
+    if path.endswith(PYPROJECT_TOML):
+        match = re.search(r"(?m)^version\s*=\s*[\"']([^\"']+)",
+                          text)
+        return _version_tuple(match.group(1)) if match else None
+    if path.endswith(PROPS_SUFFIX):
+        match = re.search(
+            r"<Version(?:Prefix)?>([^<]+)</Version(?:Prefix)?>", text)
+        return _version_tuple(match.group(1)) if match else None
+    return _version_tuple(text.strip().splitlines()[0]
+                          if text.strip() else "")
+
+
+def _api_major_bump(args, base):
+    """Description of a major (0.x: minor) version step vs base
+    across VERSION/pyproject/package.json/Directory.Build.props,
+    or "" - the semver licence to break."""
+    staged = getattr(args, "staged", False)
+    sources = ["VERSION", PYPROJECT_TOML, PACKAGE_JSON,
+               DIRECTORY_BUILD_PROPS]
+    sources += [p for p in _discover_files(PYPROJECT_TOML)
+                if p not in sources]
+    for path in sources:
+        new = _declared_version(path, _api_current_text(path, staged))
+        old = _declared_version(path, _base_text(base, path))
+        if not new or not old:
+            continue
+        if new[0] > old[0] or (old[0] == 0 and new[0] == 0
+                                and new[1] > old[1]):
+            return (f"{path} {'.'.join(map(str, old))} -> "
+                    f"{'.'.join(map(str, new))}")
+    return ""
+
+
+def _api_note_excuses(breaking, args, base, note_rel):
+    """Breaking keys a changed-in-this-diff note names (full key,
+    leaf, or enclosing type). A stale note excuses nothing."""
+    staged = getattr(args, "staged", False)
+    changed = note_rel in staged_files() if staged \
+        else _changed_vs_base(base, note_rel)
+    if not changed:
+        return set()
+    text = _api_current_text(note_rel, staged) or ""
+    excused = set()
+    for key, _reason in breaking:
+        leaf = key.rsplit(".", 1)[-1].split("(")[0]
+        parent = key.rsplit(".", 2)[-2].split("(")[0] \
+            if key.count(".") >= 2 else ""
+        if key in text or leaf in text \
+                or (parent and parent in text):
+            excused.add(key)
+    return excused
+
+
+def _doctor_api_diff_row():
+    config, problems = _api_config()
+    if problems:
+        return result("api-diff", "warn", "; ".join(problems))
+    features = (ZH_CONFIG.get("adopt") or {}).get("features") or {}
+    if pathlib.Path(API_DIFF_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("api_diff"), dict) \
+            or features.get("api-diff"):
+        note = config.get("breaking_note", _BREAKING_NOTE_DEFAULT)
+        return result("api-diff", "pass",
+                      f"opted in; breaking note {note} ({_API_RULE})")
+    return result("api-diff", "skip",
+                  "not opted in (pending decision, default off); "
+                  f"zh api-diff runs it directly ({_API_RULE})")
+
+
+def check_api_diff(args):
+    """Public API breaking-change diff vs the base ref (ST-API-10):
+    removals/renames/incompatible signatures fail unless a major
+    version step or a changed breaking note covers them."""
+    if not _api_opted_in(args):
+        return result("api-diff", "skip",
+                      "api-diff group not agreed (pending decision, "
+                      "default off); run zh api-diff directly or "
+                      "add api-diff config to opt in")
+    config, problems = _api_config()
+    if problems:
+        return result("api-diff", "fail", "; ".join(problems))
+    staged = getattr(args, "staged", False)
+    if staged:
+        base, degraded = "HEAD", False
+    else:
+        base, degraded = _health_base_ref(
+            getattr(args, "base", None))
+    files = _api_changed_files(args, base)
+    if not files:
+        return result("api-diff", "pass",
+                      f"no Python/C# files changed vs {base}; "
+                      f"public surface unchanged ({_API_RULE})")
+    old_surface, new_surface, errors = {}, {}, []
+    for path in files:
+        old, error = _api_surface(path, _base_text(base, path))
+        if error:
+            errors.append(error + " at base")
+        new, error = _api_surface(
+            path, _api_current_text(path, staged))
+        if error:
+            errors.append(error)
+        old_surface.update(old)
+        new_surface.update(new)
+    breaking, additions = _api_breaking(old_surface, new_surface)
+    scope = (f"{len(files)} changed Python/C# file(s) vs {base}; "
+             f"{additions} public addition(s)")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "changes graded")
+    if errors:
+        return result("api-diff", "fail",
+                      "; ".join([*errors[:10], scope]))
+    if not breaking:
+        return result("api-diff", "pass",
+                      f"no breaking public changes ({_API_RULE}); "
+                      + scope)
+    bump = _api_major_bump(args, base)
+    if bump:
+        return result("api-diff", "pass",
+                      f"{len(breaking)} breaking change(s) covered "
+                      f"by major version step {bump} "
+                      f"({_API_RULE}); " + scope)
+    note_rel = config.get("breaking_note", _BREAKING_NOTE_DEFAULT)
+    excused = _api_note_excuses(breaking, args, base, note_rel)
+    remaining = [(k, r) for k, r in breaking if k not in excused]
+    if not remaining:
+        return result("api-diff", "pass",
+                      f"{len(breaking)} breaking change(s) named "
+                      f"in changed {note_rel} ({_API_RULE}); "
+                      + scope)
+    parts = [f"{key} {reason}" for key, reason in remaining[:20]]
+    if len(remaining) > 20:
+        parts.append(f"... and {len(remaining) - 20} more")
+    parts.append(
+        f"({_API_RULE}: restore the member, bump the major "
+        f"version, or name each break in {note_rel} changed in "
+        "this diff)")
+    parts.append(scope)
+    return result("api-diff", "fail", "; ".join(parts))
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -4280,6 +4826,7 @@ GRANULAR = {
     "suppressions": check_suppressions,
     "licenses": check_licenses,
     "docs-drift": check_docs_drift,
+    "api-diff": check_api_diff,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
@@ -4290,10 +4837,10 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "docs-drift",
-           "profile"],
+           "api-diff", "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "profile"],
+                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "profile"],
 }
 
 
@@ -5223,6 +5770,13 @@ FEATURE_GROUPS = (
         (LICENSES_REL,),
         semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "api-diff",
+        "API breaking-change diff: .slopthreshold/api-diff.json "
+        "(zh api-diff, ST-API-10)",
+        (API_DIFF_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
 )
 FEATURE_GROUP_IDS = tuple(g["id"] for g in FEATURE_GROUPS)
 
@@ -5250,6 +5804,7 @@ def _legacy_decisions():
     decisions["legacy-warn"] = False
     decisions["package-profile"] = False
     decisions["licenses"] = False
+    decisions["api-diff"] = False
     return decisions
 
 
@@ -6062,6 +6617,23 @@ def _plan_licenses(entries, target=None):
             content=_LICENSES_STARTER.encode(), group="licenses"))
 
 
+_API_DIFF_STARTER = """{
+  "breaking_note": ".slopthreshold/breaking-changes.md"
+}
+"""
+
+
+def _plan_api_diff(entries, target=None):
+    """Api-diff config starter; an existing file is respected,
+    never merged into or overwritten. The breaking note itself is
+    user content and is not written by adopt."""
+    base = target or pathlib.Path.cwd()
+    if not (base / API_DIFF_REL).is_file():
+        entries.append(_adopt_entry(
+            None, API_DIFF_REL,
+            content=_API_DIFF_STARTER.encode(), group="api-diff"))
+
+
 def _wiring_template_dir():
     """ai-hooks-pack templates: vendored copy, pip bundle, or repo packs."""
     candidates = [HERE / "ai-hooks-pack"]
@@ -6470,6 +7042,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_python_types(entries, target=target, notes=notes)
     if on("licenses"):
         _plan_licenses(entries, target=target)
+    if on("api-diff"):
+        _plan_api_diff(entries, target=target)
     if profiles:
         _plan_profiles(entries, profiles)
     if on("gitignore"):
@@ -8187,6 +8761,7 @@ def doctor(args):
     rows.append(_doctor_agent_config_row())
     rows.append(_doctor_suppressions_row())
     rows.append(_doctor_licenses_row())
+    rows.append(_doctor_api_diff_row())
     rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)
 
