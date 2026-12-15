@@ -70,6 +70,9 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  threshold fails below it
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
+  zh stats       local-only gate outcome counts (opt-in recording
+                 to .slopthreshold/stats.jsonl; nothing leaves
+                 this machine)
 
 Composite commands (one per moment; humans and hooks run these):
   zh check       tags + health + format + lint + secrets (+ drift)
@@ -289,8 +292,17 @@ def _zh_config_shape_error(config):
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
-    return _profiles_shape_error(config.get("profiles")) or \
+    return _stats_shape_error(config.get("stats")) or \
+        _profiles_shape_error(config.get("profiles")) or \
         _adopt_prefs_shape_error(config.get("adopt"))
+
+
+def _stats_shape_error(stats):
+    if stats is None or (isinstance(stats, dict)
+                         and isinstance(
+                             stats.get("enabled", False), bool)):
+        return ""
+    return 'zh.json stats must be {"enabled": true|false}'
 
 
 def _profiles_shape_error(profiles):
@@ -5492,7 +5504,8 @@ _DOC_TEMPLATE_RE = re.compile(r"--template[ =]([a-z][a-z-]*)")
 _DOC_SMELL_RE = re.compile(r"--smell[ =]([a-z][a-z-]*)")
 _SPECIAL_COMMANDS = ("adopt", "doctor", "hook", "hooks", "pdf",
                      "skillspector", "review-pack", "self-install",
-                     "self-uninstall", "update", "version", "purge")
+                     "self-uninstall", "update", "version", "purge",
+                     "stats")
 
 
 def _docs_files():
@@ -6928,6 +6941,125 @@ def _doctor_mutation_row():
 
 
 
+# Local gate stats: opt-in only, append-only JSONL beside the
+# baseline. One line per gate result: timestamp, gate, status -
+# never detail text, paths, or findings, and never any network
+# upload. Recording must not change a verdict: a write failure
+# warns on stderr and the gate result stands.
+STATS_REL = ".slopthreshold/stats.jsonl"
+_STATS_STATUSES = ("pass", "warn", "skip", "fail")
+
+
+def _stats_enabled():
+    if os.environ.get("ZH_STATS", "").strip().lower() in (
+            "1", "true", "yes", "on"):
+        return True
+    stats = ZH_CONFIG.get("stats")
+    return isinstance(stats, dict) and bool(stats.get("enabled"))
+
+
+def _record_stats(results):
+    if not _stats_enabled():
+        return
+    stamp = datetime.datetime.now(
+        datetime.timezone.utc).isoformat(timespec="seconds")
+    lines = [json.dumps({"ts": stamp, "check": r["check"],
+                          "status": r["status"]})
+             for r in results
+             if r.get("check") in GRANULAR
+             and r.get("status") in _STATS_STATUSES]
+    if not lines:
+        return
+    path = pathlib.Path(STATS_REL)
+    try:
+        # Inline containment at the write sink (Sonar S2083): the
+        # stats log is fixed local state under the repo root.
+        root = pathlib.Path.cwd().resolve()
+        target = (root / STATS_REL).resolve()
+        if root not in target.parents:
+            raise OSError(f"{STATS_REL} escapes the repo root")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        print(f"WARNING: could not record gate stats to {path} "
+              f"({exc}); verdict unchanged.", file=sys.stderr)
+
+
+def _read_stats():
+    """({gate: Counter(status)}, invalid_line_count)."""
+    counts = {}
+    invalid = 0
+    path = pathlib.Path(STATS_REL)
+    if not path.is_file():
+        return counts, invalid
+    for line in path.read_text(
+            encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            invalid += 1
+            continue
+        check = entry.get("check") if isinstance(entry, dict) else None
+        status = entry.get("status") if isinstance(entry, dict) else None
+        if not isinstance(check, str) \
+                or status not in _STATS_STATUSES:
+            invalid += 1
+            continue
+        counts.setdefault(check, Counter())[status] += 1
+    return counts, invalid
+
+
+def cmd_stats(args):
+    counts, invalid = _read_stats()
+    total = sum(sum(c.values()) for c in counts.values())
+    if args.json:
+        payload = {
+            "enabled": _stats_enabled(),
+            "path": STATS_REL,
+            "total": total,
+            "invalid_lines": invalid,
+            "gates": {gate: {status: counts[gate][status]
+                             for status in _STATS_STATUSES}
+                      for gate in sorted(counts)},
+        }
+        print(json.dumps(payload, indent=1))
+        return 1 if invalid else 0
+    if not total:
+        state = "enabled, no runs recorded yet" if _stats_enabled() \
+            else "recording is off (opt in with zh.json " \
+                 '"stats": {"enabled": true} or ZH_STATS=1)'
+        print(f"stats: {state}; log is {STATS_REL} "
+              "(local only, never uploaded).")
+        return 1 if invalid else 0
+    print(f"stats: {total} gate result(s) from {STATS_REL} "
+          "(local only, never uploaded)")
+    print(f"{'gate':16} {'pass':>6} {'warn':>6} {'skip':>6} "
+          f"{'fail':>6} {'total':>6}")
+    for gate in sorted(counts):
+        row = counts[gate]
+        print(f"{gate:16} {row['pass']:6} {row['warn']:6} "
+              f"{row['skip']:6} {row['fail']:6} "
+              f"{sum(row.values()):6}")
+    if invalid:
+        print(f"stats: {invalid} invalid line(s) ignored.")
+    return 1 if invalid else 0
+
+
+def _doctor_stats_row():
+    counts, invalid = _read_stats()
+    total = sum(sum(c.values()) for c in counts.values())
+    state = "recording on" if _stats_enabled() else \
+        "recording off (opt-in)"
+    detail = f"{state}; {total} recorded result(s) in {STATS_REL} " \
+             "(local only, never uploaded)"
+    if invalid:
+        detail += f"; {invalid} invalid line(s)"
+    return result("stats", "warn" if invalid else "pass", detail)
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -6971,7 +7103,9 @@ COMPOSITES = {
 }
 
 
-def emit(results, as_json):
+def emit(results, as_json, record=True):
+    if record:
+        _record_stats(results)
     first_run = not find_guide()
     if as_json:
         payload = {"results": results,
@@ -7043,6 +7177,7 @@ LEGACY_CURSOR_RULE = ".cursor/rules/slopthreshold.mdc"
 # so never blanket-exclude the whole .slopthreshold/ directory.
 _LOCAL_STATE_PATTERNS = (
     ".venv-tools/", ".slopthreshold/baseline.json",
+    ".slopthreshold/stats.jsonl",
     ".slopthreshold/adopt-staging/", ".slopthreshold/backup/",
     ".slopthreshold/ADOPT-MERGE.md", ".slopthreshold/review-pack.md",
 )
@@ -11032,8 +11167,9 @@ def doctor(args):
     rows.append(_doctor_complexity_row())
     rows.append(_doctor_flaky_row())
     rows.append(_doctor_mutation_row())
+    rows.append(_doctor_stats_row())
     rows.extend(_doctor_profile_rows())
-    return emit(rows, args.json)
+    return emit(rows, args.json, record=False)
 
 
 def _doctor_stack_row():
@@ -13266,6 +13402,8 @@ def _dispatch(args):
         return hooks_cmd(args)
     if args.command == "doctor":
         return doctor(args)
+    if args.command == "stats":
+        return cmd_stats(args)
     if args.command == "review-pack":
         return review_pack(args)
     if args.command in GRANULAR:
