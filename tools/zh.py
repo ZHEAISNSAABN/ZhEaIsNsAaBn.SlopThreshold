@@ -3267,8 +3267,7 @@ _PRAGMA_DISABLE_RE = re.compile(
 _SUPPRESS_MESSAGE_RE = re.compile(r"\bSuppressMessage\s*\(")
 _JUSTIFICATION_RE = re.compile(
     r"Justification\s*=\s*\"([^\"]*)\"")
-_ESLINT_DISABLE_RE = re.compile(
-    r"(?:eslint|stylelint)-disable(?:-next-line|-line)?\b(.*)$")
+_ESLINT_DISABLE_RE = re.compile(r"(?:eslint|stylelint)-disable")
 _TS_SUPPRESSION_RE = re.compile(
     r"@ts-(ignore|expect-error|nocheck)\b\s*(.*)$")
 _REASON_SEPARATORS = " \t-:;,.()[]"
@@ -3416,7 +3415,14 @@ def _js_line_problems(path, lineno, line, lines):
     problems = []
     match = _ESLINT_DISABLE_RE.search(line)
     if match and _in_js_comment(line, match.start()):
-        rest = match.group(1).replace("*/", " ")
+        # Consume the -next-line/-line suffix by hand: one regex
+        # for token+suffix+rest backtracks (Sonar S8786).
+        rest = line[match.end():]
+        for suffix in ("-next-line", "-line"):
+            if rest.startswith(suffix):
+                rest = rest[len(suffix):]
+                break
+        rest = rest.replace("*/", " ")
         rules, _sep, trailing = rest.partition("--")
         rules = rules.strip(" ,")
         label = "eslint/stylelint disable"
