@@ -6930,6 +6930,17 @@ def hook(args):
     return 2
 
 
+def _doctor_hook_row():
+    hook = pathlib.Path(".githooks/pre-commit").is_file()
+    if not hook:
+        return result("hook", "skip", "run zh adopt")
+    if pathlib.Path(".githooks/commit-msg").is_file():
+        return result("hook", "pass",
+                      "installed (pre-commit + commit-msg ST-GIT-10)")
+    return result("hook", "pass",
+                  "pre-commit only; re-run zh adopt for commit-msg")
+
+
 def doctor(args):
     rows = []
     for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "python3", "skillspector"]:
@@ -6946,13 +6957,7 @@ def doctor(args):
     rows.append(_doctor_guide_row())
     rows.append(result("validator", "pass" if find_tool(VALIDATE_GUIDE_TAGS_PY, BYPASS_TAG_VALIDATOR_SCRIPT) else "skip", ""))
     rows.append(result("health", "pass" if find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT) else "skip", ""))
-    hook = pathlib.Path(".githooks/pre-commit").is_file()
-    msg_hook = pathlib.Path(".githooks/commit-msg").is_file()
-    hook_detail = ("installed (pre-commit + commit-msg ST-GIT-10)"
-                   if hook and msg_hook else
-                   "pre-commit only; re-run zh adopt for commit-msg"
-                   if hook else "run zh adopt")
-    rows.append(result("hook", "pass" if hook else "skip", hook_detail))
+    rows.append(_doctor_hook_row())
     rows.append(_doctor_wiring_row())
     rows.append(_doctor_baseline_row())
     rows.append(_doctor_config_row())
