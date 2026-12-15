@@ -4,13 +4,16 @@ Judgment layer only: ruff (layer 1) owns complexity caps, bugbear,
 simplifications and the security subset in the adopted `ruff.toml`;
 `zh check` (layer 2) owns chars, secrets and CI hygiene. Do not
 re-report what those catch. Spend findings on failure modes below.
+Cite the section rule ID (ST-PY-01..12, guide section 34) in every
+Python finding's `Ref`; OVERRIDE/BYPASS tags name these IDs.
 
+## ST-PY-01 Version target
 **Check the Python version first**: `pyproject.toml`
 (`requires-python`), `setup.py`, or the CI matrix. Don't push newer
 syntax (`match`, `X | Y` unions at runtime, `tomllib`) onto older
 targets without flagging the upgrade.
 
-## Correctness traps
+## ST-PY-02 Correctness traps
 - **Mutable default arguments** (`def f(x=[])`): shared across calls.
   Default `None`, build inside. Same for mutable class attributes used
   as per-instance state.
@@ -26,7 +29,7 @@ targets without flagging the upgrade.
 - **Shadowing builtins** (`id`, `type`, `list`, `input`) in scopes
   where the builtin is later needed.
 
-## Error handling
+## ST-PY-03 Error handling
 Generated code fails here more than anywhere else: the happy path is
 written, the failure path is hand-waved. Review every `except` as a
 claim that the failure is understood.
@@ -74,7 +77,7 @@ claim that the failure is understood.
 - Cleanup in `finally` or context managers, never duplicated on both
   the success and error path.
 
-## Resources
+## ST-PY-04 Resources
 - **Context managers** for files, locks, connections, temp dirs
   (`with open(...)`, `contextlib.closing`, `ExitStack` for dynamic
   sets). Flag manual `close()` that an exception can skip.
@@ -83,7 +86,7 @@ claim that the failure is understood.
 - Subprocess/HTTP clients: timeouts always set; a missing timeout is
   a hang waiting for a network event.
 
-## Excessive I/O and resource bounds
+## ST-PY-05 Excessive I/O and resource bounds
 The other recurring generated-code failure: correct per item,
 catastrophic per thousand items. Count the calls and bound the
 memory before approving the logic.
@@ -118,7 +121,7 @@ memory before approving the logic.
   (slow-drip responses). Decompression counts: bound the expanded
   size, not just the wire size.
 
-## Security
+## ST-PY-06 Security
 - **Subprocess list form, never `shell=True`** with interpolated
   input. Build argv as a list; validate any user-derived element
   (path traversal via `../`, option injection via leading `-`).
@@ -133,7 +136,7 @@ memory before approving the logic.
 - TLS verification stays on; disabling it (the client's verify flag
   set to false) needs a named, expiring reason. Randomness for tokens: `secrets`, not `random`.
 
-## Typing and boundaries
+## ST-PY-07 Typing and boundaries
 - **Annotations on public functions** (params + return); internals
   where inference is not obvious. `Any` at a boundary is a hole:
   narrow with `isinstance`/parsing at the edge, typed inside.
@@ -146,7 +149,7 @@ memory before approving the logic.
 - Protocols/ABCs only where a second implementation or a test seam
   actually exists; a one-implementation abstraction is slop.
 
-## Async
+## ST-PY-08 Async
 - **No blocking calls in async code** (`time.sleep`, sync HTTP/file
   IO on the event loop): use async APIs or `asyncio.to_thread`.
 - Every created task is awaited, gathered, or owned with a done
@@ -157,7 +160,7 @@ memory before approving the logic.
 - Shared mutable state across awaits: the await point is a race
   window; guard with `asyncio.Lock` or restructure.
 
-## Imports and structure
+## ST-PY-09 Imports and structure
 - Import at module top; local imports only to break a real cycle or
   defer a heavy optional dependency, with the reason visible.
 - No wildcard imports; no import-time side effects (network, file
@@ -167,14 +170,14 @@ memory before approving the logic.
 - `__init__.py` re-exports are public API: additions are deliberate,
   removals are breaking for a published package.
 
-## Logging and observability
+## ST-PY-10 Logging and observability
 - `logging`, not `print`, in library/service code (CLI entry points
   excepted). Lazy `%`-args, not f-strings, in log calls.
 - Log the failure once, where it is handled, with the identifiers
   needed to act; no tokens/PII in messages (see Security).
 - Expected failures the caller handles are not ERROR logs.
 
-## Tests
+## ST-PY-11 Tests
 - `unittest` style where the repo uses it: `assertEqual(actual,
   expected)`, `assertTrue/assertFalse/assertIn/assertIsNone` over
   bare `assert` (Sonar S5906). Match the repo's framework; don't
@@ -187,7 +190,7 @@ memory before approving the logic.
 - A bug fix without a regression test that fails before the fix is
   incomplete.
 
-## Enforcement (recommend in repo)
+## ST-PY-12 Enforcement (recommend in repo)
 - Adopted `ruff.toml` (complexity/args caps, bugbear, security
   subset) in editor + CI; tests in CI on the supported matrix.
 - Don't report nits ruff already catches.
