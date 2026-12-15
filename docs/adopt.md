@@ -349,6 +349,12 @@ Wire `zh pr` (or the copied quality workflow) into CI so the gate
 runs on every pull request. The hooks `zh adopt` installs run the
 same checks locally at commit and push time; CI stays the hard gate.
 
+Commit and PR messages disclose the minimum (ST-GIT-11): feature-level
+what and why, no settings keys, deploy prerequisites, or security
+mechanics — history is permanent. Keep any PR template to summary,
+risk, and test evidence; sensitive detail goes through a private
+channel. `zh msg` warns on settings-like tokens and over-long bodies.
+
 ## 5. Keep it honest
 
 - `zh health` grades your NuGet/npm pins against the dependency

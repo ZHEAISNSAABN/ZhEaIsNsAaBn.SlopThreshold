@@ -2646,8 +2646,47 @@ def _msg_body_problems(lines):
     return [f"{len(long_lines)} body line(s) over 100 chars"]
 
 
+# ST-GIT-11: minimal disclosure. Heuristics only, so warnings, never
+# failures: settings-like tokens, prerequisite/deploy sections, and
+# over-long detail bodies suggest the message shares more than the
+# feature-level what/why that belongs in permanent history.
+_SETTINGS_TOKEN_RE = re.compile(
+    r"\b[A-Z][A-Za-z0-9]*(?::[A-Z][A-Za-z0-9]*)+\b"
+    r"|\bAppSettings\b|\bappsettings(?:\.\w+)?\.json\b"
+    r"|\bconnection ?strings?\b|\bConnectionStrings\b", re.IGNORECASE)
+_PREREQ_RE = re.compile(
+    r"\b(?:prerequisites?|deploy(?:ment)?\s+(?:steps|prerequisites|notes)"
+    r"|rollout\s+steps|before\s+deploy(?:ing|ment))\b", re.IGNORECASE)
+_MSG_BODY_LINE_LIMIT = 12
+_MSG_BODY_CHAR_LIMIT = 1200
+
+
+def _msg_disclosure_warnings(lines):
+    body = [ln for ln in lines[1:]
+            if ln.strip() and not _TRAILER_RE.match(ln.strip())]
+    warnings = []
+    tokens = sorted({m.group(0) for ln in body
+                     for m in _SETTINGS_TOKEN_RE.finditer(ln)})
+    if tokens:
+        warnings.append(
+            "settings-like token(s) in message body: "
+            + ", ".join(tokens[:3])
+            + " — config keys belong in a private channel (ST-GIT-11)")
+    if any(_PREREQ_RE.search(ln) for ln in body):
+        warnings.append(
+            "prerequisite/deploy section in message body — deploy "
+            "detail belongs in a private channel (ST-GIT-11)")
+    chars = sum(len(ln) for ln in body)
+    if len(body) > _MSG_BODY_LINE_LIMIT or chars > _MSG_BODY_CHAR_LIMIT:
+        warnings.append(
+            f"message body is {len(body)} lines / {chars} chars — "
+            f"keep to feature-level what/why (ST-GIT-11)")
+    return warnings
+
+
 def check_msg(args):
-    """ST-GIT-02/10: Conventional Commits + AI attribution trailers."""
+    """ST-GIT-02/10/11: Conventional Commits, attribution trailers,
+    minimal disclosure (warnings only)."""
     path = args.msg_file
     if not path:
         return result("msg", "skip", "no commit message file")
@@ -2665,8 +2704,11 @@ def check_msg(args):
         return result("msg", "pass", "merge/revert/fixup subject exempt")
     problems = (_msg_subject_problems(subject) + _msg_body_problems(lines)
                 + _msg_trailer_problems(lines))
+    warnings = _msg_disclosure_warnings(lines)
     if problems:
-        return result("msg", "fail", "; ".join(problems))
+        return result("msg", "fail", "; ".join(problems + warnings))
+    if warnings:
+        return result("msg", "warn", "; ".join(warnings))
     return result("msg", "pass", "conventional subject")
 
 
@@ -7029,7 +7071,7 @@ def _doctor_hook_row():
         return result("hook", "skip", "run zh adopt")
     if pathlib.Path(".githooks/commit-msg").is_file():
         return result("hook", "pass",
-                      "installed (pre-commit + commit-msg ST-GIT-10)")
+                      "installed (pre-commit + commit-msg ST-GIT-10/11)")
     return result("hook", "pass",
                   "pre-commit only; re-run zh adopt for commit-msg")
 
