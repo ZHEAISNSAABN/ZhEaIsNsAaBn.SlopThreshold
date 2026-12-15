@@ -3920,7 +3920,7 @@ _LOCAL_STATE_PATTERNS = (
 ADOPT_STAGING = ".slopthreshold/adopt-staging"
 ADOPT_BACKUP = ".slopthreshold/backup"
 ADOPT_BRIEF = ".slopthreshold/ADOPT-MERGE.md"
-_ADOPT_SKIP_NAMES = {"README.md"}
+_ADOPT_SKIP_NAMES = {README_MD}
 _PACKAGE_VERSION_RE = re.compile(r'<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"')
 _PACKAGE_REFERENCE_RE = re.compile(r'<PackageReference\s+Include="([^"]+)"')
 _PROPERTY_RE = re.compile(r"<([A-Za-z][A-Za-z0-9_.]*)>([^<]+)</\1>")
@@ -6590,7 +6590,7 @@ _BRIEF_GUIDANCE = {
                     "Merge sources; keep the repo's clears/mappings unless wrong.",
     STYLE_GUIDE_MD: "Keep the project guide. Take starter sections only where the "
                     "project guide has no equivalent rule; never replace project rules.",
-    "README.md": "Keep the repo README. The pack file is pack documentation, not repo content.",
+    README_MD: "Keep the repo README. The pack file is pack documentation, not repo content.",
 }
 
 
