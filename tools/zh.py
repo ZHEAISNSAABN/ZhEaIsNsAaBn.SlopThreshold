@@ -4677,10 +4677,16 @@ def _api_breaking(old, new):
 
 
 def _version_tuple(text):
-    match = re.search(r"(\d++)\.(\d++)(?:\.(\d++))?", text or "")
-    if not match:
+    token = ""
+    for char in text or "":
+        if char.isdigit() or (char == "." and token):
+            token += char
+        elif token:
+            break
+    parts = [part for part in token.split(".") if part]
+    if len(parts) < 2:
         return None
-    return tuple(int(g or 0) for g in match.groups())
+    return tuple(int(part) for part in [*parts, "0", "0"][:3])
 
 
 def _declared_version(path, text):
