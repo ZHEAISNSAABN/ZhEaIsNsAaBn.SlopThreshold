@@ -35,6 +35,10 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh licenses    license allow-list (ST-DEP-13): declared deps vs
                  permissive allow-list, local metadata only,
                  unknown warns, copyleft fails
+  zh deadcode    dead code + duplication (ST-GATE-09): vulture or
+                 built-in AST unused private defs/imports warn;
+                 normalized clone blocks warn, a clone the diff
+                 introduces fails (opt-in group, default off)
   zh docs-drift  docs claims vs reality (ST-GATE-08): guide rule
                  count, VERSION stamps, zh subcommands and adopt
                  template/smell names in README/docs
@@ -4137,6 +4141,418 @@ def _doctor_licenses_row():
                   f"{len(package_allow)} package exception(s) "
                   f"({_LICENSE_RULE})")
 
+# --- Dead code + duplication (zh deadcode, ST-GATE-09) ---------------
+#
+# Two slop signals one gate: code nothing calls, and blocks copied
+# instead of shared. Python dead code uses vulture when installed
+# (its whitelist conventions apply), else a built-in AST scan for
+# unused private definitions and unused imports - warn-only either
+# way, because reflection, entry points and framework wiring make
+# "unused" a review question, not a proof. Duplication is a
+# normalized-line clone scan across source files (blank, comment,
+# brace-only and import lines dropped): pre-existing clones warn
+# with both locations, a clone the diff introduces fails - judge
+# the change, not repo history (ST-GATE-05). Adopt group
+# "deadcode" is pending-decision default off for existing adopters:
+# composites skip until agreed or config exists; a direct
+# `zh deadcode` always runs. Config in zh.json "deadcode" or
+# .slopthreshold/deadcode.json (both merge): "min_clone_lines"
+# (default 8) and "allow" (names or path:name kept deliberately).
+
+_DEADCODE_RULE = "ST-GATE-09"
+DEADCODE_REL = ".slopthreshold/deadcode.json"
+_DEADCODE_DEFAULT_MIN_CLONE = 8
+_DEADCODE_SUFFIXES = _SUPPRESSION_SUFFIXES
+_DEADCODE_SKIP_DIRS = _DISCOVERY_SKIP_DIRS | {
+    ".slopthreshold", ".agents", ".claude", ".codex", "skills",
+    "site-packages", "migrations"}
+_DEADCODE_TRIVIAL = {"{", "}", "(", ")", "[", "]", "};", ");", "],",
+                     "else:", "try:", "finally:", "pass", "return",
+                     "break", "continue"}
+
+
+def _deadcode_config():
+    """(min_clone_lines, allow set, problems) from zh.json
+    "deadcode" merged with .slopthreshold/deadcode.json."""
+    min_lines = _DEADCODE_DEFAULT_MIN_CLONE
+    allow, problems = set(), []
+    sources = []
+    if isinstance(ZH_CONFIG.get("deadcode"), dict):
+        sources.append(("zh.json", ZH_CONFIG["deadcode"]))
+    path = pathlib.Path(DEADCODE_REL)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(
+                encoding="utf-8-sig", errors="ignore"))
+        except ValueError as exc:
+            problems.append(f"{DEADCODE_REL} does not parse ({exc})")
+            data = None
+        if isinstance(data, dict):
+            sources.append((DEADCODE_REL, data))
+        elif data is not None:
+            problems.append(f"{DEADCODE_REL} must be a JSON object")
+    for where, data in sources:
+        raw_min = data.get("min_clone_lines")
+        if raw_min is not None:
+            if isinstance(raw_min, int) and not isinstance(
+                    raw_min, bool) and raw_min >= 3:
+                min_lines = raw_min
+            else:
+                problems.append(
+                    f"{where} deadcode.min_clone_lines must be an "
+                    "integer >= 3")
+        raw_allow = data.get("allow")
+        if raw_allow is not None:
+            if isinstance(raw_allow, list):
+                allow.update(str(a) for a in raw_allow)
+            else:
+                problems.append(
+                    f"{where} deadcode.allow must be a list")
+    return min_lines, allow, problems
+
+
+def _deadcode_opted_in(args):
+    if getattr(args, "command", None) == "deadcode":
+        return True
+    if pathlib.Path(DEADCODE_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("deadcode"), dict):
+        return True
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("deadcode"))
+
+
+def _is_test_source(rel):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    parts = pathlib.PurePosixPath(rel).parts
+    return name.startswith("test_") or name.endswith(
+        ("_test.py", ".test.ts", ".test.js", ".spec.ts",
+         ".spec.js", "tests.cs", "test.cs")) \
+        or name == "conftest.py" \
+        or any(p.lower() in ("tests", "test", "__tests__")
+               for p in parts[:-1])
+
+
+def _deadcode_source_files():
+    """Source files the gate scans: tracked-shape walk with the
+    discovery skips, vendored zh tools and generated skill copies
+    excluded, test sources excluded (fixtures read as dead)."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DEADCODE_SKIP_DIRS]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if pathlib.PurePosixPath(rel).suffix.lower() \
+                    not in _DEADCODE_SUFFIXES:
+                continue
+            if rel in _VENDORED_TOOL_FILES or rel.startswith(
+                    _SUPPRESSION_SKIP_PREFIXES):
+                continue
+            if _is_test_source(rel):
+                continue
+            found.append(rel)
+    return sorted(found)
+
+
+def _py_deadcode_ast(py_files, allow):
+    """Unused private defs + unused imports, warn strings.
+
+    A private name used anywhere (Name or attribute access, string
+    literal for getattr-style dispatch) counts as used; recursion
+    inside the definition itself does not. Imports are judged in
+    their own file and respect __all__ re-export."""
+    import ast
+    trees = {}
+    for rel in py_files:
+        try:
+            trees[rel] = ast.parse(pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore"))
+        except (OSError, SyntaxError):
+            continue
+    findings = []
+    for rel, tree in sorted(trees.items()):
+        findings += _py_deadcode_file(rel, tree, trees, allow)
+    return findings
+
+
+def _py_used_names(tree, skip_span=None):
+    import ast
+    used = set()
+    for node in ast.walk(tree):
+        if skip_span and isinstance(node, ast.AST) \
+                and getattr(node, "lineno", None) is not None \
+                and skip_span[0] <= node.lineno <= skip_span[1]:
+            continue
+        if isinstance(node, ast.Name):
+            used.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            used.add(node.attr)
+        elif isinstance(node, ast.Constant) \
+                and isinstance(node.value, str):
+            used.add(node.value)
+    return used
+
+
+def _py_deadcode_file(rel, tree, trees, allow):
+    import ast
+    findings = []
+    exported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "__all__"
+                for t in node.targets):
+            exported.update(n.value for n in ast.walk(node)
+                            if isinstance(n, ast.Constant)
+                            and isinstance(n.value, str))
+    used_here = _py_used_names(tree)
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) \
+                and node.module == "__future__":
+            continue  # compiler directive, never a binding
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound == "*" or bound in used_here \
+                        or bound in exported \
+                        or _deadcode_allowed(rel, bound, allow):
+                    continue
+                findings.append(
+                    f"{rel}:{node.lineno} unused import {bound}")
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef,
+                                 ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+            continue
+        name = node.name
+        if not name.startswith("_") or name.startswith("__") \
+                or _deadcode_allowed(rel, name, allow):
+            continue
+        span = (node.lineno, getattr(node, "end_lineno",
+                                     node.lineno))
+        used = set()
+        for other_rel, other in trees.items():
+            used |= _py_used_names(
+                other, span if other_rel == rel else None)
+        if name not in used:
+            findings.append(
+                f"{rel}:{node.lineno} unused private {name}")
+    return findings
+
+
+def _deadcode_allowed(rel, name, allow):
+    return name in allow or f"{rel}:{name}" in allow
+
+
+def _py_deadcode_vulture(py_files, allow):
+    """Vulture findings when installed, else None (AST fallback).
+    Vulture exit 3 means dead code found; anything else unusual
+    falls back rather than failing the gate on tool trouble."""
+    exe = shutil.which("vulture")
+    cmd = [exe] if exe else None
+    if cmd is None and importlib.util.find_spec("vulture"):
+        cmd = [sys.executable, "-m", "vulture"]
+    if cmd is None:
+        return None
+    code, out = run([*cmd, *py_files])
+    if code not in (0, 3):
+        return None
+    findings = []
+    for line in out.splitlines():
+        match = re.match(r"^(.+?):(\d+): unused \w+ '([^']+)'",
+                         line.strip())
+        if not match:
+            continue
+        rel, lineno, name = match.groups()
+        if _deadcode_allowed(rel, name, allow):
+            continue
+        findings.append(f"{rel}:{lineno} unused {name} (vulture)")
+    return findings
+
+
+def _normalized_lines(rel):
+    """[(lineno, normalized)] with blank/comment/brace/import
+    lines dropped and whitespace collapsed, so a copy with
+    re-indentation or renamed comments still matches."""
+    try:
+        lines = pathlib.Path(rel).read_text(
+            encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+    kept = []
+    in_block = False
+    for lineno, raw in enumerate(lines, 1):
+        text = " ".join(raw.strip().split())
+        if in_block:
+            if "*/" in text:
+                in_block = False
+                text = text.split("*/", 1)[1].strip()
+            else:
+                continue
+        if text.startswith("/*"):
+            if "*/" not in text[2:]:
+                in_block = True
+                continue
+            text = text.split("*/", 1)[1].strip()
+        if not text or text in _DEADCODE_TRIVIAL \
+                or text.startswith(("#", "//", "<!--", "*")) \
+                or text.startswith(("import ", "from ", "using ",
+                                    "require(")):
+            continue
+        kept.append((lineno, text))
+    return kept
+
+
+def _clone_pairs(files, min_lines):
+    """[(rel_a, line_a, rel_b, line_b, length)] maximal clones.
+
+    Window-hash the normalized lines, then extend each duplicated
+    pair as far as it matches; a pair wholly inside a longer
+    reported pair is dropped so one copy reports once."""
+    sequences = {rel: _normalized_lines(rel) for rel in files}
+    windows = {}
+    for rel, seq in sequences.items():
+        for index in range(len(seq) - min_lines + 1):
+            key = tuple(text for _ln, text
+                        in seq[index:index + min_lines])
+            windows.setdefault(key, []).append((rel, index))
+    pairs = set()
+    for locations in windows.values():
+        if len(locations) < 2:
+            continue
+        for i in range(len(locations)):
+            for j in range(i + 1, len(locations)):
+                pair = _extend_clone(sequences, locations[i],
+                                     locations[j], min_lines)
+                if pair:
+                    pairs.add(pair)
+    maximal = []
+    for pair in sorted(pairs, key=lambda p: -p[4]):
+        if any(_clone_contains(kept, pair) for kept in maximal):
+            continue
+        maximal.append(pair)
+    return sorted(maximal)
+
+
+def _extend_clone(sequences, loc_a, loc_b, min_lines):
+    rel_a, idx_a = loc_a
+    rel_b, idx_b = loc_b
+    if rel_a == rel_b and abs(idx_a - idx_b) < min_lines:
+        return None  # overlapping windows of one block
+    seq_a, seq_b = sequences[rel_a], sequences[rel_b]
+    start_a, start_b = idx_a, idx_b
+    while start_a > 0 and start_b > 0 \
+            and seq_a[start_a - 1][1] == seq_b[start_b - 1][1] \
+            and not (rel_a == rel_b
+                     and start_a - 1 < idx_b + min_lines
+                     and start_b - 1 < idx_a + min_lines):
+        start_a -= 1
+        start_b -= 1
+    end_a, end_b = idx_a + min_lines, idx_b + min_lines
+    while end_a < len(seq_a) and end_b < len(seq_b) \
+            and seq_a[end_a][1] == seq_b[end_b][1]:
+        end_a += 1
+        end_b += 1
+    length = end_a - start_a
+    first = (rel_a, seq_a[start_a][0])
+    second = (rel_b, seq_b[start_b][0])
+    if second < first:
+        first, second = second, first
+    return (first[0], first[1], second[0], second[1], length)
+
+
+def _clone_contains(big, small):
+    return big[0] == small[0] and big[2] == small[2] \
+        and big[1] <= small[1] and big[3] <= small[3] \
+        and big[4] >= small[4]
+
+
+def _clone_is_new(pair, changed):
+    """A clone is introduced when changed lines touch either copy
+    (line span approximated by the normalized length)."""
+    for rel, start in ((pair[0], pair[1]), (pair[2], pair[3])):
+        lines = changed.get(rel) or set()
+        if any(start <= line < start + pair[4] + 4
+               for line in lines):
+            return True
+    return False
+
+
+def _deadcode_relevant(name):
+    return pathlib.PurePosixPath(name).suffix.lower() \
+        in _DEADCODE_SUFFIXES or name == DEADCODE_REL
+
+
+def check_deadcode(args):
+    """Dead code warns; a clone the diff introduces fails
+    (ST-GATE-09). Opt-in group, pending default off."""
+    if not _deadcode_opted_in(args):
+        return result("deadcode", "skip",
+                      "deadcode group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add deadcode config to opt in")
+    if not _staged_relevant(args, _deadcode_relevant):
+        return result("deadcode", "skip",
+                      "no source or deadcode config staged "
+                      "(whole-repo zh check still grades deadcode)")
+    min_lines, allow, problems = _deadcode_config()
+    files = _deadcode_source_files()
+    if not files:
+        return result("deadcode", "skip",
+                      "no source files to scan")
+    py_files = [f for f in files if f.endswith(".py")]
+    dead = []
+    engine = "built-in AST"
+    if py_files:
+        vulture = _py_deadcode_vulture(py_files, allow)
+        if vulture is None:
+            dead = _py_deadcode_ast(py_files, allow)
+        else:
+            dead, engine = vulture, "vulture"
+    changed, base, degraded = _governance_changed(args)
+    clones = _clone_pairs(files, min_lines)
+    new_clones = [c for c in clones if _clone_is_new(c, changed)]
+    old_clones = [c for c in clones if c not in new_clones]
+    parts = list(problems)
+    parts += [f"new clone {a}:{la} == {b}:{lb} ({n} lines, "
+              f"{_DEADCODE_RULE}: extract the shared block)"
+              for a, la, b, lb, n in new_clones[:10]]
+    parts += [f"clone {a}:{la} == {b}:{lb} ({n} lines)"
+              for a, la, b, lb, n in old_clones[:10]]
+    parts += dead[:15]
+    if len(dead) > 15:
+        parts.append(f"... and {len(dead) - 15} more dead-code "
+                     "finding(s)")
+    scope = (f"{len(files)} source file(s), {engine} dead-code "
+             f"scan, clone window {min_lines} lines vs {base}")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "clones can fail")
+    parts.append(scope)
+    if problems or new_clones:
+        return result("deadcode", "fail", "; ".join(parts))
+    if dead or old_clones:
+        return result("deadcode", "warn", "; ".join(parts))
+    parts.insert(0, f"no dead code or clones ({_DEADCODE_RULE})")
+    return result("deadcode", "pass", "; ".join(parts))
+
+
+def _doctor_deadcode_row():
+    min_lines, allow, problems = _deadcode_config()
+    if problems:
+        return result("deadcode", "warn", "; ".join(problems))
+    state = "config present" if pathlib.Path(DEADCODE_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("deadcode"), dict) \
+        else "pending decision, default off"
+    engine = "vulture" if shutil.which("vulture") \
+        or importlib.util.find_spec("vulture") else "built-in AST"
+    return result("deadcode", "pass",
+                  f"{state}; {engine}; clone window {min_lines} "
+                  f"lines; {len(allow)} allow entr(ies) "
+                  f"({_DEADCODE_RULE})")
+
+
 # Docs drift (ST-GATE-08): README/docs claims that are mechanically
 # checkable must match reality - guide rule count, VERSION stamps,
 # zh subcommands, adopt template/smell names. Count/version/unknown
@@ -4279,6 +4695,7 @@ GRANULAR = {
     "agent-config": check_agent_config,
     "suppressions": check_suppressions,
     "licenses": check_licenses,
+    "deadcode": check_deadcode,
     "docs-drift": check_docs_drift,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
@@ -4286,10 +4703,11 @@ GRANULAR = {
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "docs-drift", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "docs-drift", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
-           "agent-config", "suppressions", "licenses", "docs-drift",
+           "agent-config", "suppressions", "licenses", "deadcode",
+           "docs-drift",
            "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
@@ -5223,6 +5641,13 @@ FEATURE_GROUPS = (
         (LICENSES_REL,),
         semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "deadcode",
+        "Dead-code + duplication gate: .slopthreshold/deadcode.json "
+        "(zh deadcode, ST-GATE-09)",
+        (DEADCODE_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
 )
 FEATURE_GROUP_IDS = tuple(g["id"] for g in FEATURE_GROUPS)
 
@@ -5250,6 +5675,7 @@ def _legacy_decisions():
     decisions["legacy-warn"] = False
     decisions["package-profile"] = False
     decisions["licenses"] = False
+    decisions["deadcode"] = False
     return decisions
 
 
@@ -6062,6 +6488,23 @@ def _plan_licenses(entries, target=None):
             content=_LICENSES_STARTER.encode(), group="licenses"))
 
 
+_DEADCODE_STARTER = """{
+  "min_clone_lines": 8,
+  "allow": []
+}
+"""
+
+
+def _plan_deadcode(entries, target=None):
+    """Dead-code config starter; an existing file is respected,
+    never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / DEADCODE_REL).is_file():
+        entries.append(_adopt_entry(
+            None, DEADCODE_REL,
+            content=_DEADCODE_STARTER.encode(), group="deadcode"))
+
+
 def _wiring_template_dir():
     """ai-hooks-pack templates: vendored copy, pip bundle, or repo packs."""
     candidates = [HERE / "ai-hooks-pack"]
@@ -6470,6 +6913,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_python_types(entries, target=target, notes=notes)
     if on("licenses"):
         _plan_licenses(entries, target=target)
+    if on("deadcode"):
+        _plan_deadcode(entries, target=target)
     if profiles:
         _plan_profiles(entries, profiles)
     if on("gitignore"):
@@ -8187,6 +8632,7 @@ def doctor(args):
     rows.append(_doctor_agent_config_row())
     rows.append(_doctor_suppressions_row())
     rows.append(_doctor_licenses_row())
+    rows.append(_doctor_deadcode_row())
     rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)
 

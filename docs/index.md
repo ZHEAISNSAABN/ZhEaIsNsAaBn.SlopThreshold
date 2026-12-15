@@ -6,7 +6,7 @@ SlopThreshold keeps code quality from depending on who reviewed the
 change. It does three things:
 
 1. **It writes the rules down.** One style guide with stable rule IDs
-   (the [Style Guide](style-guide.md), 301 rules), so "good code" is
+   (the [Style Guide](style-guide.md), 302 rules), so "good code" is
    a document, not an opinion.
 2. **It makes most rules automatic.** Editor and lint packs, git
    hooks, and CI checks catch the machine-checkable rules before a
@@ -47,7 +47,8 @@ SlopThreshold checks code at three moments, cheapest first:
 Granular gates run standalone too: `zh tags`, `zh chars`, `zh git`,
 `zh ci`, `zh health`, `zh drift`, `zh format`, `zh lint`, `zh secrets`,
 `zh build`, `zh test`, `zh types`, `zh deps`, `zh agent-config`,
-`zh suppressions`, `zh docs-drift`, `zh profile`, `zh metrics`,
+`zh suppressions`, `zh licenses`, `zh deadcode`,
+`zh docs-drift`, `zh profile`, `zh metrics`,
 `zh codeql`, `zh skillspector`; composites are `zh check`, `zh pr`
 and `zh release`.
 
@@ -60,7 +61,7 @@ fallback.
 
 ## Reference
 
-- [Style Guide](style-guide.md) — the 301 rules, the OVERRIDE/BYPASS
+- [Style Guide](style-guide.md) — the 302 rules, the OVERRIDE/BYPASS
   tag system, the ZhEaIsNsAaBn library map, the dependency health gate.
 - [AI hooks](ai-hooks.md) — run the deterministic checks on every
   AI edit.
