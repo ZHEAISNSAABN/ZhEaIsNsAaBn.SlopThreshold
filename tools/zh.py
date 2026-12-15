@@ -129,6 +129,7 @@ QUOTED_SPEC_RE = r'"([^"]+)"|\'([^\']+)\''
 RUFF_TOML = "ruff.toml"
 ANGULAR_JSON = "angular.json"
 JSON_SUFFIX = ".json"
+TEST_PY_SUFFIX = "_test.py"
 YAML_SUFFIX = ".yaml"
 HTML_SUFFIX = ".html"
 PROPS_SUFFIX = ".props"
@@ -2118,7 +2119,7 @@ def _is_test_py(rel):
     parts = rel.split("/")
     name = parts[-1]
     return ("tests" in parts or "test" in parts
-            or name.startswith("test_") or name.endswith("_test.py")
+            or name.startswith("test_") or name.endswith(TEST_PY_SUFFIX)
             or name == "conftest.py")
 
 
@@ -3750,7 +3751,7 @@ def _license_config():
     packages, problems = {}, []
     sources = []
     if isinstance(ZH_CONFIG.get("licenses"), dict):
-        sources.append(("zh.json", ZH_CONFIG["licenses"]))
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["licenses"]))
     path = pathlib.Path(LICENSES_REL)
     if path.is_file():
         try:
@@ -4300,7 +4301,7 @@ def _api_config():
     config, problems = {}, []
     sources = []
     if isinstance(ZH_CONFIG.get("api_diff"), dict):
-        sources.append(("zh.json", ZH_CONFIG["api_diff"]))
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["api_diff"]))
     path = pathlib.Path(API_DIFF_REL)
     if path.is_file():
         try:
@@ -4344,7 +4345,7 @@ def _api_relevant(path):
         return False
     if path in _VENDORED_TOOL_FILES or name.endswith(".g.cs"):
         return False
-    if name.startswith("test_") or name.endswith("_test.py") \
+    if name.startswith("test_") or name.endswith(TEST_PY_SUFFIX) \
             or name == "conftest.py":
         return False
     return name.endswith(_API_SUFFIXES)
@@ -4466,28 +4467,31 @@ def _py_surface(path, text):
     declared = _py_all_names(tree)
     surface = {}
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                             ast.ClassDef)):
-            if node.name.startswith("_") or (
-                    declared is not None
-                    and node.name not in declared):
-                continue
-            if isinstance(node, ast.ClassDef):
-                _py_class_surface(module, node, surface)
-            else:
-                surface[f"{module}.{node.name}"] = _py_func_sig(node)
-        elif isinstance(node, (ast.AnnAssign, ast.Assign)):
-            for name in _py_assign_names(node):
-                if not name.startswith("_") and (
-                        declared is None or name in declared):
-                    surface[f"{module}.{name}"] = _py_attr_sig(node)
-        elif isinstance(node, ast.ImportFrom) and declared:
-            for alias in node.names:
-                name = alias.asname or alias.name
-                if name in declared:
-                    surface[f"{module}.{name}"] = (
-                        "reexport", f"{node.module or ''}.{alias.name}")
+        _py_surface_node(module, declared, node, surface)
     return surface, ""
+
+
+def _py_surface_node(module, declared, node, surface):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                         ast.ClassDef)):
+        if node.name.startswith("_") or (
+                declared is not None and node.name not in declared):
+            return
+        if isinstance(node, ast.ClassDef):
+            _py_class_surface(module, node, surface)
+        else:
+            surface[f"{module}.{node.name}"] = _py_func_sig(node)
+    elif isinstance(node, (ast.AnnAssign, ast.Assign)):
+        for name in _py_assign_names(node):
+            if not name.startswith("_") and (
+                    declared is None or name in declared):
+                surface[f"{module}.{name}"] = _py_attr_sig(node)
+    elif isinstance(node, ast.ImportFrom) and declared:
+        for alias in node.names:
+            name = alias.asname or alias.name
+            if name in declared:
+                surface[f"{module}.{name}"] = (
+                    "reexport", f"{node.module or ''}.{alias.name}")
 
 
 _CS_NAMESPACE_RE = re.compile(r"^\s*namespace\s+([\w.]+)", re.M)
@@ -4496,11 +4500,11 @@ _CS_TYPE_RE = re.compile(
     r"ref|unsafe|new)\s+)*"
     r"(class|interface|struct|record|enum)\s+(\w+)"
     r"(?:\s*<[^>{}]*>)?\s*(?:\(([^)]*)\))?\s*"
-    r"(?::\s*([^{;]+?))?\s*(?:[{;]|$)")
+    r"(?::([^{;]*))?")
 _CS_MEMBER_RE = re.compile(
     r"^\s*public\s+(?:(?:static|virtual|override|abstract|sealed|"
     r"async|partial|readonly|ref|unsafe|new|extern|required)\s+)*"
-    r"([\w<>\[\],.?]+(?:\s*<[^>{}]*>)?)\s+(\w+)\s*(.*)$")
+    r"([\w<>\[\],.?]+)\s+(\w+)\s*(.*)$")
 _CS_IFACE_MEMBER_RE = re.compile(
     r"^\s*([\w<>\[\],.?]+(?:\s*<[^>{}]*>)?)\s+(\w+)\s*(.*)$")
 _CS_CTOR_RE = re.compile(r"^\s*public\s+(\w+)\s*\(([^)]*)\)")
@@ -4558,7 +4562,37 @@ def _cs_member(namespace, type_name, match, surface):
                                         rest.rstrip(";").strip())
 
 
-def _cs_surface(path, text):
+def _cs_type_line(namespace, match, surface):
+    type_kind, type_name = match.group(1), match.group(2)
+    prefix = f"{namespace}.{type_name}" if namespace else type_name
+    bases = tuple(sorted(
+        b.strip() for b in (match.group(4) or "").split(",")
+        if b.strip()))
+    surface[prefix] = ("type", type_kind, bases,
+                       _cs_param_types(match.group(3) or ""))
+    return type_name, type_kind
+
+
+def _cs_member_line(namespace, type_name, type_kind, line, surface):
+    ctor = _CS_CTOR_RE.match(line)
+    if ctor and ctor.group(1) == type_name:
+        types, full = _cs_param_types(ctor.group(2))
+        prefix = f"{namespace}.{type_name}" if namespace \
+            else type_name
+        surface[f"{prefix}.{type_name}({', '.join(types)})"] = (
+            "method", "", full)
+        return
+    match = _CS_MEMBER_RE.match(line)
+    if match and match.group(2) != type_name:
+        _cs_member(namespace, type_name, match, surface)
+    elif type_kind == "interface":
+        match = _CS_IFACE_MEMBER_RE.match(line)
+        if match and match.group(1) not in (
+                "public", "private", "protected", "internal"):
+            _cs_member(namespace, type_name, match, surface)
+
+
+def _cs_surface(text):
     """({key: signature}, error) for one C# file, regex-light:
     public types/members; the enclosing type is the last public
     type declared above the member (nested types approximate)."""
@@ -4569,42 +4603,19 @@ def _cs_surface(path, text):
     for line in cleaned.splitlines():
         match = _CS_TYPE_RE.match(line)
         if match:
-            type_kind, type_name = match.group(1), match.group(2)
-            prefix = f"{namespace}.{type_name}" if namespace \
-                else type_name
-            bases = tuple(sorted(
-                b.strip() for b in (match.group(4) or "").split(",")
-                if b.strip()))
-            surface[prefix] = ("type", type_kind, bases,
-                               _cs_param_types(match.group(3) or ""))
-            continue
-        if not type_name or type_kind == "enum":
-            continue
-        ctor = _CS_CTOR_RE.match(line)
-        if ctor and ctor.group(1) == type_name:
-            types, full = _cs_param_types(ctor.group(2))
-            prefix = f"{namespace}.{type_name}" if namespace \
-                else type_name
-            surface[f"{prefix}.{type_name}({', '.join(types)})"] = (
-                "method", "", full)
-            continue
-        match = _CS_MEMBER_RE.match(line)
-        if match and match.group(2) != type_name:
-            _cs_member(namespace, type_name, match, surface)
-        elif type_kind == "interface":
-            match = _CS_IFACE_MEMBER_RE.match(line)
-            if match and match.group(1) not in (
-                    "public", "private", "protected", "internal"):
-                _cs_member(namespace, type_name, match, surface)
+            type_name, type_kind = _cs_type_line(
+                namespace, match, surface)
+        elif type_name and type_kind != "enum":
+            _cs_member_line(namespace, type_name, type_kind,
+                            line, surface)
     return surface, ""
-
 
 def _api_surface(path, text):
     if text is None:
         return {}, ""
     if path.endswith(".py"):
         return _py_surface(path, text)
-    return _cs_surface(path, text)
+    return _cs_surface(text)
 
 
 def _py_func_compatible(old, new):
@@ -4735,6 +4746,33 @@ def _doctor_api_diff_row():
                   f"zh api-diff runs it directly ({_API_RULE})")
 
 
+def _api_diff_verdict(args, base, config, breaking, scope):
+    bump = _api_major_bump(args, base)
+    if bump:
+        return result("api-diff", "pass",
+                      f"{len(breaking)} breaking change(s) covered "
+                      f"by major version step {bump} "
+                      f"({_API_RULE}); " + scope)
+    note_rel = config.get("breaking_note", _BREAKING_NOTE_DEFAULT)
+    excused = _api_note_excuses(breaking, args, base, note_rel)
+    remaining = [(k, r) for k, r in breaking if k not in excused]
+    if not remaining:
+        return result("api-diff", "pass",
+                      f"{len(breaking)} breaking change(s) named "
+                      f"in changed {note_rel} ({_API_RULE}); "
+                      + scope)
+    parts = [f"{key} {reason}" for key, reason in remaining[:20]]
+    if len(remaining) > 20:
+        parts.append(f"... and {len(remaining) - 20} more")
+    parts.append(
+        f"({_API_RULE}: restore the member, bump the major "
+        f"version, or name each break in {note_rel} changed in "
+        "this diff)")
+    parts.append(scope)
+    return result("api-diff", "fail", "; ".join(parts))
+
+
+
 def check_api_diff(args):
     """Public API breaking-change diff vs the base ref (ST-API-10):
     removals/renames/incompatible signatures fail unless a major
@@ -4782,29 +4820,9 @@ def check_api_diff(args):
         return result("api-diff", "pass",
                       f"no breaking public changes ({_API_RULE}); "
                       + scope)
-    bump = _api_major_bump(args, base)
-    if bump:
-        return result("api-diff", "pass",
-                      f"{len(breaking)} breaking change(s) covered "
-                      f"by major version step {bump} "
-                      f"({_API_RULE}); " + scope)
-    note_rel = config.get("breaking_note", _BREAKING_NOTE_DEFAULT)
-    excused = _api_note_excuses(breaking, args, base, note_rel)
-    remaining = [(k, r) for k, r in breaking if k not in excused]
-    if not remaining:
-        return result("api-diff", "pass",
-                      f"{len(breaking)} breaking change(s) named "
-                      f"in changed {note_rel} ({_API_RULE}); "
-                      + scope)
-    parts = [f"{key} {reason}" for key, reason in remaining[:20]]
-    if len(remaining) > 20:
-        parts.append(f"... and {len(remaining) - 20} more")
-    parts.append(
-        f"({_API_RULE}: restore the member, bump the major "
-        f"version, or name each break in {note_rel} changed in "
-        "this diff)")
-    parts.append(scope)
-    return result("api-diff", "fail", "; ".join(parts))
+    return _api_diff_verdict(args, base, config, breaking, scope)
+
+
 
 
 GRANULAR = {
@@ -10548,7 +10566,7 @@ def _pack_ref_diff(root, ref, pathspecs, labelled):
 def _pack_is_test(path):
     name = pathlib.Path(path).name.lower()
     segments = {part.lower() for part in pathlib.PurePosixPath(path).parts}
-    return (name.startswith("test_") or name.endswith("_test.py")
+    return (name.startswith("test_") or name.endswith(TEST_PY_SUFFIX)
             or "tests" in name or "test" in segments or "tests" in segments)
 
 
