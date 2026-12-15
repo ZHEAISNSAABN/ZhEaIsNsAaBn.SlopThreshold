@@ -196,6 +196,7 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 - **ST-DEP-10 [DEFAULT]** Releases generate an SBOM (CycloneDX or SPDX) from the locked dependency graph and keep it with the release artifacts.
 - **ST-DEP-11 [DEFAULT]** Security analyzers run at `AnalysisLevelSecurity=latest-all` (or the repo's agreed equivalent) so security rules are enforced by the build, not by review memory.
 - **ST-DEP-12 [REQUIRED]** Under central package management, `VersionOverride` is forbidden: versions live in `Directory.Packages.props` only. A per-project override silently bypasses the pinned, health-gated set.
+- **ST-DEP-13 [REQUIRED]** Declared dependency licences pass an allow-list gate (`zh licenses`, in `check`/`pr`/`release` once agreed): default permissive set MIT, Apache-2.0, BSD, ISC, MPL-2.0; copyleft (GPL/AGPL/SSPL/LGPL) or any unlisted licence fails unless explicitly allowed — an SPDX id added to `licenses.allow`, or one package in `licenses.allow_packages` with a reason — in `zh.json` or `.slopthreshold/licenses.json`. Evidence is local metadata only (installed dist-info, `node_modules`, NuGet global packages); a licence that cannot be determined offline warns, never fails, and never silently passes as allowed.
 
 ## 11. Build and versioning
 
