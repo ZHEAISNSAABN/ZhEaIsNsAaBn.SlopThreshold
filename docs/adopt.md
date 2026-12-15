@@ -293,6 +293,20 @@ allowed per target with a reason in `zh.json` `"packaging"` or
 (minimal/full templates) writes the starter, existing adopters
 get it as a pending decision, default off, and semi-smelly
 commits the config because CI needs the same verdict.
+Complexity faces the same opt-in shape: `zh complexity`
+(ST-GATE-10, in `check`/`pr` once agreed) measures cyclomatic
+complexity, nesting depth and length per function — Python from
+the AST (nested functions judged on their own), C# regex-light
+(brace-matched bodies, keyword-counted branches). Defaults are
+cyclomatic 10, nesting 4, length 80; config (`max_cyclomatic`,
+`max_depth`, `max_length`, `allow`) lives in `zh.json`
+`"complexity"` or `.slopthreshold/complexity.json`. A new or
+changed function over a threshold fails; pre-existing findings
+warn, a baseline count at or above them grandfathers them, and
+growth past the baseline fails. The `complexity` feature group
+(minimal/full templates) writes the starter, existing adopters
+get it as a pending decision, default off, and semi-smelly
+commits the config because CI needs the same verdict.
 Hook and staged checks judge the change itself — findings on
 unchanged lines and repo-level checks untouched by the staged files
 do not block. If the repo already contains Arabic text, adopt
@@ -320,7 +334,8 @@ choices decide what adopt writes and where it lives:
   package-profile (minimal/full: preferred packages + usage rules
   copied whole; see [Package profiles](profiles.md)), licenses
   (minimal/full: licence allow-list config, ST-DEP-13), deadcode
-  (minimal/full: dead-code + duplication config, ST-GATE-09), api-diff
+  (minimal/full: dead-code + duplication config, ST-GATE-09),
+  complexity (minimal/full: complexity config, ST-GATE-10), api-diff
   (minimal/full: API breaking-change config, ST-API-10).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the

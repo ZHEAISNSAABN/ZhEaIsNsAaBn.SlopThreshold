@@ -42,6 +42,10 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh docs-drift  docs claims vs reality (ST-GATE-08): guide rule
                  count, VERSION stamps, zh subcommands and adopt
                  template/smell names in README/docs
+  zh complexity  complexity gate (ST-GATE-10): cyclomatic,
+                 nesting and length per Python/C# function;
+                 new/changed over threshold fails, pre-existing
+                 warns under the baseline ratchet (opt-in)
   zh api-diff    public API breaking-change diff (ST-API-10,
                  opt-in, in pr/release): removed/renamed/
                  signature-changed public Python/C# members vs
@@ -3725,7 +3729,6 @@ def _doctor_suppressions_row():
 # direct `zh licenses` always runs.
 
 _LICENSE_RULE = "ST-DEP-13"
-_CONFIG_PRESENT = "config present"
 LICENSES_REL = ".slopthreshold/licenses.json"
 _APACHE_2 = "Apache-2.0"
 _MPL_2 = "MPL-2.0"
@@ -4149,7 +4152,7 @@ def _doctor_licenses_row():
     allowed, package_allow, problems = _license_config()
     if problems:
         return result("licenses", "warn", "; ".join(problems))
-    state = _CONFIG_PRESENT if pathlib.Path(LICENSES_REL).is_file() \
+    state = CONFIG_PRESENT if pathlib.Path(LICENSES_REL).is_file() \
         or isinstance(ZH_CONFIG.get("licenses"), dict) \
         else "default allow-list"
     return result("licenses", "pass",
@@ -4599,7 +4602,7 @@ def _doctor_deadcode_row():
     min_lines, allow, problems = _deadcode_config()
     if problems:
         return result("deadcode", "warn", "; ".join(problems))
-    state = _CONFIG_PRESENT if pathlib.Path(DEADCODE_REL).is_file() \
+    state = CONFIG_PRESENT if pathlib.Path(DEADCODE_REL).is_file() \
         or isinstance(ZH_CONFIG.get("deadcode"), dict) \
         else "pending decision, default off"
     engine = "vulture" if shutil.which("vulture") \
@@ -4608,6 +4611,368 @@ def _doctor_deadcode_row():
                   f"{state}; {engine}; clone window {min_lines} "
                   f"lines; {len(allow)} allow entr(ies) "
                   f"({_DEADCODE_RULE})")
+
+
+# --- Complexity gate (zh complexity, ST-GATE-10) ---------------------
+#
+# Functions stay small enough to hold in one head: cyclomatic
+# complexity, nesting depth and length per function, Python from
+# the AST (nested functions judged on their own, their branches do
+# not inflate the outer function), C# regex-light (method-like
+# declarations, brace-matched bodies, keyword-counted branches -
+# multi-line signatures and expression-bodied members are
+# approximate). Diff-scoped like deadcode: a new or changed
+# function over a threshold fails; pre-existing findings warn,
+# and a baseline count at/above them grandfathers them while
+# growth past the baseline fails (ratchet, ST-GATE-05/07). Adopt
+# group "complexity" is pending-decision default off for existing
+# adopters: composites skip until agreed or config exists; a
+# direct `zh complexity` always runs. Config in zh.json
+# "complexity" or .slopthreshold/complexity.json (both merge,
+# file wins per key): "max_cyclomatic" (10), "max_depth" (4),
+# "max_length" (80) and "allow" (names or path:name kept
+# deliberately, e.g. a generated parser).
+
+_COMPLEXITY_RULE = "ST-GATE-10"
+COMPLEXITY_REL = ".slopthreshold/complexity.json"
+CONFIG_PRESENT = "config present"
+_COMPLEXITY_DEFAULTS = {"max_cyclomatic": 10, "max_depth": 4,
+                        "max_length": 80}
+_COMPLEXITY_SUFFIXES = (".py", ".cs")
+_PY_BRANCH_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While,
+                    ast.ExceptHandler, ast.With, ast.AsyncWith,
+                    ast.Assert, ast.IfExp)
+_PY_NEST_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While,
+                  ast.With, ast.AsyncWith, ast.Try)
+_PY_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef,
+                   ast.ClassDef, ast.Lambda)
+_CS_METHOD_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|async|"
+    r"virtual|override|sealed|abstract|extern|partial|new|unsafe|"
+    r"readonly|ref)\s+)*"
+    r"[\w<>\[\],?.]+\s+(\w+)\s*\([^;{}]*\)\s*"
+    r"(?:where\b[^{]*)?(\{|=>)?\s*$")
+_CS_NOT_METHODS = {"if", "for", "foreach", "while", "switch",
+                   "catch", "using", "lock", "return", "sizeof",
+                   "typeof", "nameof"}
+_CS_BRANCH_RE = re.compile(
+    r"\b(?:if|for|foreach|while|case|catch)\b|&&|\|\|")
+_CS_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_CS_COMMENT_RE = re.compile(r"//.*$")
+
+
+def _complexity_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("complexity"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["complexity"]))
+    path = pathlib.Path(COMPLEXITY_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{COMPLEXITY_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((COMPLEXITY_REL, data))
+    elif data is not None:
+        problems.append(f"{COMPLEXITY_REL} must be a JSON object")
+    return sources
+
+
+def _complexity_apply_source(where, data, limits, allow, problems):
+    for key in _COMPLEXITY_DEFAULTS:
+        raw = data.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, int) and not isinstance(raw, bool) \
+                and raw >= 1:
+            limits[key] = raw
+        else:
+            problems.append(
+                f"{where} complexity.{key} must be an "
+                "integer >= 1")
+    raw_allow = data.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            allow.update(str(a) for a in raw_allow)
+        else:
+            problems.append(
+                f"{where} complexity.allow must be a list")
+
+
+def _complexity_config():
+    """(limits dict, allow set, problems) from zh.json
+    "complexity" merged with .slopthreshold/complexity.json."""
+    limits = dict(_COMPLEXITY_DEFAULTS)
+    allow, problems = set(), []
+    for where, data in _complexity_config_sources(problems):
+        _complexity_apply_source(
+            where, data, limits, allow, problems)
+    return limits, allow, problems
+
+
+def _complexity_opted_in(args):
+    if getattr(args, "command", None) == "complexity":
+        return True
+    if pathlib.Path(COMPLEXITY_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("complexity"), dict):
+        return True
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("complexity"))
+
+
+def _complexity_files():
+    return [rel for rel in _deadcode_source_files()
+            if rel.lower().endswith(_COMPLEXITY_SUFFIXES)]
+
+
+def _py_branch_weight(node):
+    if isinstance(node, _PY_BRANCH_NODES):
+        return 1
+    if isinstance(node, ast.BoolOp):
+        return len(node.values) - 1
+    if isinstance(node, ast.comprehension):
+        return len(node.ifs)
+    return 0
+
+
+def _py_function_metrics(node):
+    """(cyclomatic, max nesting depth) for one function; nested
+    scopes are judged separately and contribute nothing here."""
+    cyclomatic, depth = 1, 0
+    stack = [(child, 0) for child in node.body]
+    while stack:
+        current, level = stack.pop()
+        if isinstance(current, _PY_SCOPE_NODES):
+            continue
+        cyclomatic += _py_branch_weight(current)
+        if isinstance(current, _PY_NEST_NODES):
+            level += 1
+            depth = max(depth, level)
+        stack.extend((child, level)
+                     for child in ast.iter_child_nodes(current))
+    return cyclomatic, depth
+
+
+def _py_complexity_findings(rel, text, limits, allow):
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    findings = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef,
+                                 ast.AsyncFunctionDef)):
+            continue
+        if _deadcode_allowed(rel, node.name, allow):
+            continue
+        cyclomatic, depth = _py_function_metrics(node)
+        end = getattr(node, "end_lineno", node.lineno)
+        findings += _complexity_over(
+            rel, node.name, node.lineno, end, cyclomatic, depth,
+            limits)
+    return findings
+
+
+def _complexity_over(rel, name, start, end, cyclomatic, depth,
+                     limits):
+    length = end - start + 1
+    over = []
+    if cyclomatic > limits["max_cyclomatic"]:
+        over.append(f"cyclomatic {cyclomatic} > "
+                    f"{limits['max_cyclomatic']}")
+    if depth > limits["max_depth"]:
+        over.append(f"nesting {depth} > {limits['max_depth']}")
+    if length > limits["max_length"]:
+        over.append(f"length {length} > {limits['max_length']}")
+    if not over:
+        return []
+    return [{"rel": rel, "name": name, "start": start,
+             "end": end, "detail": ", ".join(over)}]
+
+
+def _cs_clean_line(line):
+    return _CS_STRING_RE.sub('""', _CS_COMMENT_RE.sub("", line))
+
+
+def _cs_body_span(lines, start):
+    """(open_line, close_line) 0-based for the brace body at or
+    after start, or None for expression-bodied/abstract members."""
+    depth, opened = 0, None
+    for index in range(start, len(lines)):
+        text = _cs_clean_line(lines[index])
+        if opened is None and "{" not in text:
+            if ";" in text or "=>" in text:
+                return None
+            continue
+        opened = index if opened is None else opened
+        depth += text.count("{") - text.count("}")
+        if depth <= 0:
+            return opened, index
+    return None
+
+
+def _cs_method_metrics(lines, opened, closed):
+    cyclomatic, depth, level = 1, 0, 0
+    for index in range(opened, closed + 1):
+        text = _cs_clean_line(lines[index])
+        cyclomatic += len(_CS_BRANCH_RE.findall(text))
+        for char in text:
+            if char == "{":
+                level += 1
+                depth = max(depth, level - 1)
+            elif char == "}":
+                level -= 1
+    return cyclomatic, depth
+
+
+def _cs_complexity_findings(rel, text, limits, allow):
+    lines = text.splitlines()
+    findings = []
+    for index, line in enumerate(lines):
+        match = _CS_METHOD_RE.match(line)
+        if not match or match.group(1) in _CS_NOT_METHODS:
+            continue
+        name = match.group(1)
+        if _deadcode_allowed(rel, name, allow):
+            continue
+        span = _cs_body_span(lines, index)
+        if span is None:
+            continue
+        cyclomatic, depth = _cs_method_metrics(
+            lines, span[0], span[1])
+        findings += _complexity_over(
+            rel, name, index + 1, span[1] + 1, cyclomatic, depth,
+            limits)
+    return findings
+
+
+def _complexity_findings(files, limits, allow):
+    findings = []
+    for rel in files:
+        try:
+            text = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if rel.lower().endswith(".py"):
+            findings += _py_complexity_findings(
+                rel, text, limits, allow)
+        else:
+            findings += _cs_complexity_findings(
+                rel, text, limits, allow)
+    return sorted(findings,
+                  key=lambda f: (f["rel"], f["start"], f["name"]))
+
+
+def _complexity_is_changed(finding, changed):
+    lines = changed.get(finding["rel"]) or set()
+    return any(finding["start"] <= line <= finding["end"]
+               for line in lines)
+
+
+def _complexity_relevant(name):
+    return pathlib.PurePosixPath(name).suffix.lower() \
+        in _COMPLEXITY_SUFFIXES or name == COMPLEXITY_REL
+
+
+def _complexity_label(finding):
+    return (f"{finding['rel']}:{finding['start']} "
+            f"{finding['name']} ({finding['detail']})")
+
+
+def check_complexity(args):
+    """Complexity gate: new/changed functions over the thresholds
+    fail, pre-existing warn under the baseline ratchet
+    (ST-GATE-10). Opt-in group, pending default off."""
+    if not _complexity_opted_in(args):
+        return result("complexity", "skip",
+                      "complexity group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add complexity config to opt in")
+    if not _staged_relevant(args, _complexity_relevant):
+        return result("complexity", "skip",
+                      "no Python/C# source or complexity config "
+                      "staged (whole-repo zh check still grades "
+                      "complexity)")
+    limits, allow, problems = _complexity_config()
+    files = _complexity_files()
+    if not files:
+        return result("complexity", "skip",
+                      "no Python/C# source files to scan")
+    findings = _complexity_findings(files, limits, allow)
+    changed, base, degraded = _governance_changed(args)
+    if run(["git", "rev-parse", "--git-dir"])[0] != 0:
+        # No repository: nothing is pre-existing, grade all fresh.
+        fresh = list(findings)
+    else:
+        fresh = [f for f in findings
+                 if _complexity_is_changed(f, changed)]
+    old = [f for f in findings if f not in fresh]
+    baseline = _load_baseline().get("complexity")
+    grandfathered = isinstance(baseline, int) \
+        and not isinstance(baseline, bool) \
+        and len(old) <= baseline
+    parts = list(problems)
+    parts += [f"new/changed {_complexity_label(f)} "
+              f"({_COMPLEXITY_RULE}: split the function)"
+              for f in fresh[:10]]
+    if old and not grandfathered:
+        parts += [_complexity_label(f) for f in old[:10]]
+        if len(old) > 10:
+            parts.append(f"... and {len(old) - 10} more "
+                         "pre-existing finding(s)")
+    scope = (f"{len(files)} Python/C# file(s), thresholds "
+             f"cyclomatic {limits['max_cyclomatic']}, nesting "
+             f"{limits['max_depth']}, length "
+             f"{limits['max_length']} vs {base}")
+    if old and grandfathered:
+        scope += (f"; {len(old)} pre-existing finding(s) "
+                  f"grandfathered by baseline ({BASELINE_REL})")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "functions can fail")
+    parts.append(scope)
+    return _complexity_verdict(parts, problems, fresh, old,
+                               baseline, grandfathered)
+
+
+def _complexity_verdict(parts, problems, fresh, old, baseline,
+                        grandfathered):
+    grew = isinstance(baseline, int) \
+        and not isinstance(baseline, bool) \
+        and len(old) > baseline
+    if problems or fresh or grew:
+        if grew and not fresh:
+            parts.insert(
+                0, f"complexity baseline grew {baseline} -> "
+                f"{len(old)} ({_COMPLEXITY_RULE}: fix findings "
+                "or record a reason and raise the baseline)")
+        return result("complexity", "fail", "; ".join(parts))
+    if old and not grandfathered:
+        return result("complexity", "warn", "; ".join(parts))
+    parts.insert(0, "no function over the complexity "
+                    f"thresholds ({_COMPLEXITY_RULE})")
+    return result("complexity", "pass", "; ".join(parts))
+
+
+def _doctor_complexity_row():
+    limits, allow, problems = _complexity_config()
+    if problems:
+        return result("complexity", "warn", "; ".join(problems))
+    state = CONFIG_PRESENT if pathlib.Path(
+        COMPLEXITY_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("complexity"), dict) \
+        else "pending decision, default off"
+    return result("complexity", "pass",
+                  f"{state}; cyclomatic "
+                  f"{limits['max_cyclomatic']}, nesting "
+                  f"{limits['max_depth']}, length "
+                  f"{limits['max_length']}; {len(allow)} allow "
+                  f"entr(ies) ({_COMPLEXITY_RULE})")
 
 
 # Docs drift (ST-GATE-08): README/docs claims that are mechanically
@@ -5727,7 +6092,7 @@ def _doctor_packaging_row():
     allow, problems = _packaging_config()
     if problems:
         return result("packaging", "warn", "; ".join(problems))
-    state = _CONFIG_PRESENT if pathlib.Path(PACKAGING_REL).is_file() \
+    state = CONFIG_PRESENT if pathlib.Path(PACKAGING_REL).is_file() \
         or isinstance(ZH_CONFIG.get("packaging"), dict) \
         else "no config"
     return result("packaging", "pass",
@@ -5755,6 +6120,7 @@ GRANULAR = {
     "suppressions": check_suppressions,
     "licenses": check_licenses,
     "deadcode": check_deadcode,
+    "complexity": check_complexity,
     "docs-drift": check_docs_drift,
     "api-diff": check_api_diff,
     "packaging": check_packaging,
@@ -5764,11 +6130,11 @@ GRANULAR = {
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "docs-drift", "packaging", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "docs-drift", "packaging", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "docs-drift", "api-diff", "profile"],
+           "complexity", "docs-drift", "api-diff", "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "profile"],
@@ -6722,6 +7088,13 @@ FEATURE_GROUPS = (
         (PACKAGING_REL,),
         semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "complexity",
+        "Complexity gate: .slopthreshold/complexity.json "
+        "(zh complexity, ST-GATE-10)",
+        (COMPLEXITY_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
 )
 FEATURE_GROUP_IDS = tuple(g["id"] for g in FEATURE_GROUPS)
 
@@ -6752,6 +7125,7 @@ def _legacy_decisions():
     decisions["api-diff"] = False
     decisions["deadcode"] = False
     decisions["packaging"] = False
+    decisions["complexity"] = False
     return decisions
 
 
@@ -7585,6 +7959,8 @@ def _plan_api_diff(entries, target=None):
         entries.append(_adopt_entry(
             None, API_DIFF_REL,
             content=_API_DIFF_STARTER.encode(), group="api-diff"))
+
+
 def _plan_deadcode(entries, target=None):
     """Dead-code config starter; an existing file is respected,
     never merged into or overwritten."""
@@ -7601,6 +7977,15 @@ _PACKAGING_STARTER = """{
 """
 
 
+_COMPLEXITY_STARTER = """{
+  "max_cyclomatic": 10,
+  "max_depth": 4,
+  "max_length": 80,
+  "allow": []
+}
+"""
+
+
 def _plan_packaging(entries, target=None):
     """Packaging/EOL config starter; an existing file is
     respected, never merged into or overwritten."""
@@ -7609,6 +7994,17 @@ def _plan_packaging(entries, target=None):
         entries.append(_adopt_entry(
             None, PACKAGING_REL,
             content=_PACKAGING_STARTER.encode(), group="packaging"))
+
+
+def _plan_complexity(entries, target=None):
+    """Complexity config starter; an existing file is respected,
+    never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / COMPLEXITY_REL).is_file():
+        entries.append(_adopt_entry(
+            None, COMPLEXITY_REL,
+            content=_COMPLEXITY_STARTER.encode(),
+            group="complexity"))
 
 
 def _wiring_template_dir():
@@ -8025,6 +8421,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_deadcode(entries, target=target)
     if on("packaging"):
         _plan_packaging(entries, target=target)
+    if on("complexity"):
+        _plan_complexity(entries, target=target)
     if profiles:
         _plan_profiles(entries, profiles)
     if on("gitignore"):
@@ -9745,6 +10143,7 @@ def doctor(args):
     rows.append(_doctor_api_diff_row())
     rows.append(_doctor_deadcode_row())
     rows.append(_doctor_packaging_row())
+    rows.append(_doctor_complexity_row())
     rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)
 
