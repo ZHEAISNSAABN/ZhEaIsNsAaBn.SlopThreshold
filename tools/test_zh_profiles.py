@@ -115,8 +115,10 @@ class AdoptProfileTests(ProfileTestCase):
             zh._template_decisions("full")["package-profile"])
         self.assertEqual(zh._placement("package-profile", "smelly"),
                          "committed")
+        # Semi-smelly commits the copy: CI needs gate contract
+        # tracked, not local-only beside an "on" zh.json stamp.
         self.assertEqual(zh._placement("package-profile", "semi-smelly"),
-                         "local")
+                         "committed")
         self.assertEqual(zh._placement("package-profile", "non-smelly"),
                          "local")
 
