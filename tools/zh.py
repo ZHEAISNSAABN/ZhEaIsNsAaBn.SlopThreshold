@@ -8420,6 +8420,21 @@ def _print_pin_visibility(root):
               "with your next change")
 
 
+def _print_no_pin_error(root):
+    vendored = (root / "tools" / "zh.py").is_file() or \
+        (root / VENV_TOOLS_DIR).is_dir()
+    detail = ("this repo carries vendored zh tools with no pin "
+              "to move; " if vendored else
+              "this repo has no zh pin to move; ")
+    print(f"zh update --local: no {REQ_TOOLS_NAME} at {root} - "
+          f"{detail}update by re-adopting with the current zh: "
+          "zh adopt --template <stealth|minimal|full> --smell "
+          "<smelly|semi-smelly|non-smelly> (add --plan to "
+          "preview), which rewrites the vendored tools and "
+          f"creates {REQ_TOOLS_NAME} for future "
+          "zh update --local runs", file=sys.stderr)
+
+
 def cmd_update_local(args):
     """Explicit local pin update: never automatic, never from the
     wrapper/adopt/doctor. Target is --to, else the global version."""
@@ -8428,18 +8443,7 @@ def cmd_update_local(args):
         else pathlib.Path.cwd()
     req = root / REQ_TOOLS_NAME
     if not req.is_file():
-        vendored = (root / "tools" / "zh.py").is_file() or \
-            (root / VENV_TOOLS_DIR).is_dir()
-        detail = ("this repo carries vendored zh tools with no pin "
-                  "to move; " if vendored else
-                  "this repo has no zh pin to move; ")
-        print(f"zh update --local: no {REQ_TOOLS_NAME} at {root} - "
-              f"{detail}update by re-adopting with the current zh: "
-              "zh adopt --template <stealth|minimal|full> --smell "
-              "<smelly|semi-smelly|non-smelly> (add --plan to "
-              "preview), which rewrites the vendored tools and "
-              f"creates {REQ_TOOLS_NAME} for future "
-              "zh update --local runs", file=sys.stderr)
+        _print_no_pin_error(root)
         return 2
     target = _update_local_target(args)
     if target is None:
