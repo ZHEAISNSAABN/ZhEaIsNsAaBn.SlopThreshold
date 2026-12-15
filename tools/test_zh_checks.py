@@ -139,6 +139,12 @@ class TagsHealthCharsTests(ZhTestCase):
             self.assertEqual(out["status"], "fail")
             self.assertIn("bad char", out["detail"])
 
+    def test_zh_source_is_ascii(self):
+        # ST-FMT-13 dogfood: zh.py is a code file, so typographic
+        # characters in its own strings fail zh chars on every PR.
+        source = pathlib.Path(zh.__file__).read_bytes()
+        self.assertTrue(all(byte < 128 for byte in source))
+
 
 class FormatLintSecretsTests(ZhTestCase):
     def test_dotnet_format_cmd(self):

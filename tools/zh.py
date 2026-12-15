@@ -2737,7 +2737,7 @@ def _msg_trailer_problems(lines):
                 marker in stripped.lower()
                 for marker in _AGENT_IDENTITY_MARKERS):
             problems.append(
-                "Signed-off-by names an agent/vendor identity — "
+                "Signed-off-by names an agent/vendor identity - "
                 "sign-off is a human attestation; the human signs "
                 "(ST-GIT-10)")
     return problems
@@ -2751,7 +2751,7 @@ def _msg_attribution_warnings(lines):
                       if m and m.group(1).lower() in _SESSION_TRAILERS})
     if not present:
         return []
-    return [", ".join(present) + " trailer(s) present — session/log "
+    return [", ".join(present) + " trailer(s) present - session/log "
             "links can leak internal URLs into public/shared history; "
             "keep them only where the repo audience may see them "
             "(ST-GIT-10)"]
@@ -2793,15 +2793,15 @@ def _msg_disclosure_warnings(lines):
         warnings.append(
             "settings-like token(s) in message body: "
             + ", ".join(tokens[:3])
-            + " — config keys belong in a private channel (ST-GIT-11)")
+            + " - config keys belong in a private channel (ST-GIT-11)")
     if any(_PREREQ_RE.search(ln) for ln in body):
         warnings.append(
-            "prerequisite/deploy section in message body — deploy "
+            "prerequisite/deploy section in message body - deploy "
             "detail belongs in a private channel (ST-GIT-11)")
     chars = sum(len(ln) for ln in body)
     if len(body) > _MSG_BODY_LINE_LIMIT or chars > _MSG_BODY_CHAR_LIMIT:
         warnings.append(
-            f"message body is {len(body)} lines / {chars} chars — "
+            f"message body is {len(body)} lines / {chars} chars - "
             f"keep to feature-level what/why (ST-GIT-11)")
     return warnings
 
