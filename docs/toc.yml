@@ -4,6 +4,8 @@
   href: choose-edition.md
 - name: Install
   href: install.md
+- name: Quickstart (5 minutes)
+  href: quickstart.md
 - name: First review
   href: first-review.md
 - name: Adopt in a repo

@@ -22,8 +22,9 @@ New to SlopThreshold? Take this path:
 1. [Choose your review edition](choose-edition.md) — three editions,
    one question decides.
 2. [Install the review skill](install.md) — one command.
-3. [Run your first review](first-review.md) — five minutes, real report.
-4. [Adopt SlopThreshold in a repo](adopt.md) — the `zh` CLI, packs,
+3. [Quickstart](quickstart.md) — five minutes to a gated repo, with a worked example.
+4. [Run your first review](first-review.md) — five minutes, real report.
+5. [Adopt SlopThreshold in a repo](adopt.md) — the `zh` CLI, packs,
    hooks, and CI gates. Adoption is a recorded decision: template
    (stealth/minimal/full) × smell (smelly/semi-smelly/non-smelly),
    and `zh purge` removes it again.
