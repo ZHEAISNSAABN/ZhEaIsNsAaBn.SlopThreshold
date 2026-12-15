@@ -338,6 +338,14 @@ in CI as well as at release; the `mutation` feature group
 (minimal/full templates) writes the starter, existing adopters
 get it as a pending decision, default off, and semi-smelly
 commits the config because CI needs the same verdict.
+Gate outcome counts are local-only and opt-in: set
+`"stats": {"enabled": true}` in `zh.json` (or run with
+`ZH_STATS=1`) and each granular/composite gate result appends
+one line — timestamp, gate, status, never detail text or paths —
+to `.slopthreshold/stats.jsonl`. Nothing is uploaded, ever;
+`zh stats` prints the per-gate pass/warn/skip/fail counts
+(`--json` for machines) and `zh doctor` shows whether recording
+is on. The log is local state, excluded like the baseline.
 Hook and staged checks judge the change itself — findings on
 unchanged lines and repo-level checks untouched by the staged files
 do not block. If the repo already contains Arabic text, adopt

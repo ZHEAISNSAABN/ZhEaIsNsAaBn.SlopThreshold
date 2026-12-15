@@ -1336,6 +1336,14 @@
      "comment_to_write": "# .slopthreshold/baseline.json - added by zh adopt [slopthreshold-tooling]: Local gate tooling state is personal workflow, not project source; committed contract beside it (profile copies, type exemptions) stays trackable."
     },
     {
+     "pattern": ".slopthreshold/stats.jsonl",
+     "example_paths": [
+      ".slopthreshold/stats.jsonl"
+     ],
+     "provenance": "online gap addition (not present locally)",
+     "comment_to_write": "# .slopthreshold/stats.jsonl - added by zh adopt [slopthreshold-tooling]: Local gate outcome counts are personal workflow, not project source, and are never uploaded; committed contract beside it (profile copies, type exemptions) stays trackable."
+    },
+    {
      "pattern": ".slopthreshold/adopt-staging/",
      "example_paths": [
       ".slopthreshold/adopt-staging/generated-file.txt"
