@@ -50,8 +50,8 @@ front.
 ## The `zh` CLI (for adopting SlopThreshold in a repo)
 
 The review skill judges code. The `zh` CLI enforces the rules
-automatically. Bootstrap it once (2.5.0), then plain `zh` works
-anywhere:
+automatically. It needs Python 3.11 or newer. Bootstrap it once
+(2.5.0), then plain `zh` works anywhere:
 
 ```bash
 pipx run slopthreshold self-install
