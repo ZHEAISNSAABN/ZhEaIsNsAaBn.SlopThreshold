@@ -1,6 +1,6 @@
 {
   "name": "zheaisnsaabn",
-  "version": 1,
+  "version": 2,
   "description": "ZhEaIsNsAaBn Essentials packages",
   "packages": [
     {
@@ -13,20 +13,20 @@
       "status": "stable"
     },
     {
-      "id": "ZhEaIsNsAaBn.APIResponses",
+      "id": "ZhEaIsNsAaBn.AspNetCore.APIResponses",
       "version": "0.9.1",
       "ecosystem": "nuget",
       "purpose": "HTTP response envelope",
-      "namespaces": ["ZhEaIsNsAaBn.APIResponses"],
+      "namespaces": ["ZhEaIsNsAaBn.AspNetCore.APIResponses"],
       "replaces": ["ad-hoc anonymous error objects", "bare DTO returns"],
       "status": "stable"
     },
     {
-      "id": "ZhEaIsNsAaBn.ExceptionHandlers",
+      "id": "ZhEaIsNsAaBn.AspNetCore.ExceptionHandlers",
       "version": "0.9.1",
       "ecosystem": "nuget",
       "purpose": "Exception to envelope mapping",
-      "namespaces": ["ZhEaIsNsAaBn.ExceptionHandlers"],
+      "namespaces": ["ZhEaIsNsAaBn.AspNetCore.ExceptionHandlers"],
       "replaces": ["hand-written exception middleware"],
       "status": "stable"
     },
@@ -37,8 +37,7 @@
       "purpose": "Logging, lean sinks, redaction",
       "namespaces": ["ZhEaIsNsAaBn.Serilog.BasicLog"],
       "replaces": ["hand-redacted log calls"],
-      "notes": "Prerelease; not yet on the public feed.",
-      "status": "prerelease"
+      "status": "stable"
     },
     {
       "id": "ZhEaIsNsAaBn.OpenAPI.Basics",
@@ -47,8 +46,8 @@
       "purpose": "OpenAPI on native Microsoft.AspNetCore.OpenApi",
       "namespaces": ["ZhEaIsNsAaBn.OpenAPI.Basics"],
       "replaces": ["Swashbuckle wiring"],
-      "notes": "net10.0-only. Prerelease; not yet on the public feed.",
-      "status": "prerelease"
+      "notes": "net10.0-only.",
+      "status": "stable"
     },
     {
       "id": "ZhEaIsNsAaBn.Domain",
@@ -56,8 +55,7 @@
       "ecosystem": "nuget",
       "purpose": "Domain contracts and attributes only",
       "namespaces": ["ZhEaIsNsAaBn.Domain"],
-      "notes": "Prerelease; not yet on the public feed.",
-      "status": "prerelease"
+      "status": "stable"
     }
   ]
 }

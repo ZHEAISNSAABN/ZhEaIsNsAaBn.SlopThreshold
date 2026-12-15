@@ -13,14 +13,14 @@ package's section. Guidance for the reviewing agent, not a build gate.
 - OperationCanceledException propagates - never wrap it into a Result.
 - Use CommonErrors codes before inventing new error codes.
 
-## ZhEaIsNsAaBn.APIResponses
+## ZhEaIsNsAaBn.AspNetCore.APIResponses
 - Every HTTP response uses the BaseResponse envelope; no bare DTO returns,
   no ad-hoc anonymous error objects.
 - Status mapping goes through the package; do not hand-map error codes to
   status codes in controllers.
 - Internal surrogate keys never appear in response DTOs.
 
-## ZhEaIsNsAaBn.ExceptionHandlers
+## ZhEaIsNsAaBn.AspNetCore.ExceptionHandlers
 - Register via the fluent builder; handlers emit the same BaseResponse
   envelope - do not add a second error format beside it.
 - Cancellation is not an error response; let it propagate.

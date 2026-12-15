@@ -75,7 +75,9 @@ class LookupTests(ProfileTestCase):
         self.assertEqual(error, "")
         self.assertEqual(resolved["source"], "builtin")
         self.assertEqual(len(resolved["data"]["packages"]), 6)
-        self.assertEqual(resolved["data"]["version"], 1)
+        self.assertEqual(resolved["data"]["version"], 2)
+        self.assertTrue(all(pkg["status"] == "stable"
+                            for pkg in resolved["data"]["packages"]))
 
     def test_project_profile_wins_over_global(self):
         _write_profile(self.home / "profiles", "work", version=1)
