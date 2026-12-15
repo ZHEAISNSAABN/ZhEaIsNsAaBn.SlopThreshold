@@ -233,6 +233,20 @@ grandfathered and whole-repo checks fail only when the count grows
 Baseline entries carry a `"reasons"` record: counts may shrink
 freely, but growth without a recorded reason fails `zh suppressions`
 (ST-GATE-07).
+Declared dependencies also face a licence allow-list gate,
+`zh licenses` (ST-DEP-13, in `check`/`pr`/`release` once agreed):
+Python (`pyproject.toml`/`requirements*.txt`), npm (`package.json`)
+and NuGet (`PackageReference`) declarations are judged against the
+default permissive set (MIT, Apache-2.0, BSD, ISC, MPL-2.0) using
+local metadata only — installed dist-info, `node_modules`, the NuGet
+global-packages cache. A licence that cannot be determined offline
+warns, never fails; copyleft (GPL/AGPL/SSPL/LGPL) and any unlisted
+licence fail unless explicitly allowed in `zh.json` `"licenses"` or
+`.slopthreshold/licenses.json`: `"allow"` adds SPDX ids,
+`"allow_packages"` names one package with a reason. The `licenses`
+feature group (minimal/full templates) writes the config starter;
+existing adopters get it as a pending decision, default off, and
+semi-smelly commits the config because CI needs the same verdict.
 Hook and staged checks judge the change itself — findings on
 unchanged lines and repo-level checks untouched by the staged files
 do not block. If the repo already contains Arabic text, adopt
@@ -258,7 +272,8 @@ choices decide what adopt writes and where it lives:
   style guide, skill install, python-types, legacy-warn
   (stealth only: health/format stop-hook failures warn, not block),
   package-profile (minimal/full: preferred packages + usage rules
-  copied whole; see [Package profiles](profiles.md)).
+  copied whole; see [Package profiles](profiles.md)), licenses
+  (minimal/full: licence allow-list config, ST-DEP-13).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
   contract — `zh.json`, the project style guide and `.editorconfig` —

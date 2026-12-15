@@ -32,6 +32,9 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  suppressions in the diff name their rules and
                  carry a reason; blanket forms fail; baseline
                  growth records why
+  zh licenses    license allow-list (ST-DEP-13): declared deps vs
+                 permissive allow-list, local metadata only,
+                 unknown warns, copyleft fails
   zh docs-drift  docs claims vs reality (ST-GATE-08): guide rule
                  count, VERSION stamps, zh subcommands and adopt
                  template/smell names in README/docs
@@ -2922,7 +2925,7 @@ def check_git(args):
 
 _AGENT_ROOT_FILES = (AGENTS_MD_NAME, CLAUDE_MD_NAME, MCP_JSON_NAME)
 _AGENT_DIRS = (".claude", ".codex", ".cursor")
-_AGENT_SKIP_DIRS = {".git", "node_modules", ".venv", ".venv-tools",
+_AGENT_SKIP_DIRS = {".git", "node_modules", VENV_DIR, VENV_TOOLS_DIR,
                     "__pycache__"}
 _AGENT_BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico",
                           ".pdf", ".zip", ".gz", ".woff", ".woff2",
@@ -3684,6 +3687,456 @@ def _doctor_suppressions_row():
                   f"({_SUPPRESSION_RULE})")
 
 
+
+# --- License allow-list (zh licenses, ST-DEP-13) --------------------
+#
+# Declared dependencies (Python pyproject/requirements, npm
+# package.json, NuGet PackageReference) are judged against an
+# allow-list. License evidence is local and offline only: installed
+# dist-info, node_modules package.json, NuGet global-packages
+# .nuspec. No local evidence means unknown, and unknown warns -
+# never fails - because a clean CI checkout may not have restored
+# packages yet. A known copyleft (GPL/AGPL/SSPL/LGPL/EPL/EUPL/
+# CDDL) or otherwise unlisted license fails unless the adopter
+# allows it explicitly: "allow" adds SPDX ids, "allow_packages"
+# names one package with a reason (config in zh.json "licenses"
+# or .slopthreshold/licenses.json; both merge). Adopt group
+# "licenses" is pending-decision default off for existing
+# adopters: composites skip until agreed or config exists; a
+# direct `zh licenses` always runs.
+
+_LICENSE_RULE = "ST-DEP-13"
+LICENSES_REL = ".slopthreshold/licenses.json"
+_APACHE_2 = "Apache-2.0"
+_MPL_2 = "MPL-2.0"
+_DEFAULT_ALLOWED_LICENSES = frozenset({
+    "MIT", _APACHE_2, "BSD", "BSD-2-Clause", "BSD-3-Clause",
+    "ISC", _MPL_2})
+_COPYLEFT_MARKERS = ("GPL", "AGPL", "SSPL", "LGPL", "EPL", "EUPL",
+                     "CDDL")
+_LICENSE_ALIASES = {
+    "apache 2.0": _APACHE_2, "apache-2": _APACHE_2,
+    "apache license 2.0": _APACHE_2, "apache": _APACHE_2,
+    "mit license": "MIT", "the mit license": "MIT",
+    "bsd license": "BSD", "bsd-2": "BSD-2-Clause",
+    "bsd-3": "BSD-3-Clause", "mplv2": _MPL_2,
+    "mozilla public license 2.0": _MPL_2,
+    "python software foundation": "PSF-2.0",
+    "psf": "PSF-2.0",
+}
+_LICENSE_UNKNOWN = ("", "unknown", "unlicensed", "see license",
+                    "proprietary", "commercial")
+
+
+def _norm_license(raw):
+    """Canonical license id/expression token, '' when unknown."""
+    text = " ".join(str(raw or "").strip().strip("()").split())
+    if text.lower() in _LICENSE_UNKNOWN:
+        return ""
+    return _LICENSE_ALIASES.get(text.lower(), text)
+
+
+def _license_config():
+    """(allowed ids, {package: reason}, problems) from zh.json
+    "licenses" merged with .slopthreshold/licenses.json."""
+    allowed = set(_DEFAULT_ALLOWED_LICENSES)
+    packages, problems = {}, []
+    sources = []
+    if isinstance(ZH_CONFIG.get("licenses"), dict):
+        sources.append(("zh.json", ZH_CONFIG["licenses"]))
+    path = pathlib.Path(LICENSES_REL)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"{LICENSES_REL} does not parse ({exc})")
+            data = None
+        if isinstance(data, dict):
+            sources.append((LICENSES_REL, data))
+        elif data is not None:
+            problems.append(f"{LICENSES_REL} must be a JSON object")
+    for where, cfg in sources:
+        _merge_license_config(where, cfg, allowed, packages,
+                              problems)
+    return allowed, packages, problems
+
+
+def _merge_license_config(where, cfg, allowed, packages, problems):
+    extra = cfg.get("allow") or []
+    if not isinstance(extra, list):
+        problems.append(f"{where} licenses.allow must be a list")
+        extra = []
+    for item in extra:
+        norm = _norm_license(item)
+        if norm:
+            allowed.add(norm)
+    entries = cfg.get("allow_packages") or {}
+    if isinstance(entries, list):
+        entries = {str(e.get("name", "")): e.get("reason", "")
+                   for e in entries if isinstance(e, dict)}
+    if not isinstance(entries, dict):
+        problems.append(
+            f"{where} licenses.allow_packages must be an object "
+            "or list")
+        return
+    for name, reason in entries.items():
+        key = _norm_dist(str(name))
+        if len(str(reason).split()) < 2:
+            problems.append(
+                f"{where}: allow_packages {name} needs a reason "
+                f"(two words minimum) ({_LICENSE_RULE})")
+        else:
+            packages[key] = str(reason)
+
+
+def _licenses_opted_in(args):
+    if getattr(args, "command", None) == "licenses":
+        return True
+    if pathlib.Path(LICENSES_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("licenses"), dict):
+        return True
+    features = (ZH_CONFIG.get("adopt") or {}).get("features") or {}
+    return bool(features.get("licenses"))
+
+
+def _python_declared():
+    root = _python_root()
+    if root is None:
+        return {}
+    declared = _declared_deps(root)
+    names = declared["main"] | declared["dev"] \
+        | declared["optional"]
+    if declared["project_name"]:
+        names.discard(_norm_dist(declared["project_name"]))
+    return {name: ("python", root) for name in names}
+
+
+def _node_declared():
+    found = {}
+    for rel in _discover_files(PACKAGE_JSON):
+        try:
+            data = json.loads(pathlib.Path(rel).read_text(
+                encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        root = str(pathlib.Path(rel).parent)
+        for section in ("dependencies", "devDependencies",
+                        "peerDependencies", "optionalDependencies"):
+            for name in (data.get(section) or {}):
+                found.setdefault(name, ("node", root))
+    return found
+
+
+def _nuget_declared():
+    """{package id: (ecosystem, version-or-'')} from csproj
+    PackageReference; Directory.Packages.props supplies CPM
+    versions for the global-packages lookup."""
+    versions = {}
+    for rel in _discover_files(DIRECTORY_PACKAGES_PROPS):
+        try:
+            versions.update(_props_pins(pathlib.Path(rel).read_text(
+                encoding="utf-8-sig", errors="ignore")))
+        except (OSError, ValueError):
+            continue
+    found = {}
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DISCOVERY_SKIP_DIRS]
+        for filename in filenames:
+            if filename.endswith(CSPROJ_SUFFIX):
+                _csproj_refs(pathlib.Path(dirpath) / filename,
+                             versions, found)
+    return found
+
+
+def _csproj_refs(path, versions, found):
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return
+    for match in re.finditer(
+            r'<PackageReference\s+Include="([^"]+)"([^>]*)>', text):
+        name, attrs = match.group(1), match.group(2)
+        version = re.search(r'Version="([^"]+)"', attrs)
+        found.setdefault(name, ("nuget", version.group(1)
+                                if version
+                                else versions.get(name, "")))
+
+
+def _declared_packages():
+    packages = {}
+    for source in (_python_declared(), _node_declared(),
+                   _nuget_declared()):
+        for name, info in source.items():
+            packages.setdefault(name, info)
+    return packages
+
+
+def _dist_info_license(name, root):
+    """License from a repo-local venv dist-info, or ''."""
+    bases = [pathlib.Path(), pathlib.Path(root)]
+    for base in bases:
+        for venv in (VENV_DIR, VENV_TOOLS_DIR):
+            pattern = f"{venv}/lib/*/site-packages/" \
+                      f"{name.replace('-', '_')}*.dist-info/METADATA"
+            for meta in sorted(base.glob(pattern)):
+                found = _metadata_license(meta)
+                if found:
+                    return found
+    return ""
+
+
+def _metadata_license(path):
+    try:
+        lines = path.read_text(encoding="utf-8",
+                               errors="ignore").splitlines()
+    except OSError:
+        return ""
+    fallback = ""
+    for line in lines:
+        if line.startswith("License-Expression:"):
+            return line.split(":", 1)[1].strip()
+        if line.startswith("License:") and not fallback:
+            fallback = line.split(":", 1)[1].strip()
+        if line.startswith("Classifier: License ::"):
+            fallback = fallback or line.rsplit("::", 1)[1].strip()
+    return fallback
+
+
+def _python_license(name, root):
+    found = _dist_info_license(name, root)
+    if found:
+        return found
+    try:
+        from importlib import metadata
+        meta = metadata.distribution(name).metadata
+    except Exception:  # not installed: license unknown
+        return ""
+    return (meta.get("License-Expression") or meta.get("License")
+            or "")
+
+
+def _node_license(name, root):
+    for base in (pathlib.Path(root), pathlib.Path()):
+        manifest = base / "node_modules" / name / PACKAGE_JSON
+        if not manifest.is_file():
+            continue
+        try:
+            data = json.loads(manifest.read_text(
+                encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return ""
+        lic = data.get("license")
+        if isinstance(lic, dict):
+            return str(lic.get("type", ""))
+        if isinstance(lic, str):
+            return lic
+        listed = data.get("licenses") or []
+        types = [str(e.get("type", "")) for e in listed
+                 if isinstance(e, dict)]
+        return " OR ".join(t for t in types if t)
+    return ""
+
+
+def _nuget_license(name, version):
+    roots = []
+    env_root = os.environ.get("NUGET_PACKAGES")
+    if env_root:
+        roots.append(pathlib.Path(env_root))
+    roots.append(pathlib.Path.home() / ".nuget" / "packages")
+    for root in roots:
+        folder = root / name.lower()
+        if not folder.is_dir():
+            continue
+        candidates = [folder / version] if version else \
+            sorted(p for p in folder.iterdir() if p.is_dir())
+        for candidate in candidates:
+            for nuspec in sorted(candidate.glob("*.nuspec")):
+                found = _nuspec_license(nuspec)
+                if found:
+                    return found
+    return ""
+
+
+def _nuspec_license(path):
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return ""
+    match = re.search(r'<license[^>]*type="expression"[^>]*>'
+                      r"([^<]+)</license>", text)
+    if match:
+        return match.group(1).strip()
+    match = re.search(r"<licenseUrl>([^<]+)</licenseUrl>", text)
+    return match.group(1).strip() if match else ""
+
+
+def _package_license(name, info):
+    ecosystem, detail = info
+    if ecosystem == "python":
+        return _python_license(name, detail)
+    if ecosystem == "node":
+        return _node_license(name, detail)
+    return _nuget_license(name, detail)
+
+
+def _or_verdict(value, rhs):
+    if True in (value, rhs):
+        return True
+    if None in (value, rhs):
+        return None
+    return False
+
+
+def _and_verdict(value, rhs):
+    if False in (value, rhs):
+        return False
+    if None in (value, rhs):
+        return None
+    return True
+
+
+def _peek_token(tokens, pos):
+    return tokens[pos[0]] if pos[0] < len(tokens) else ""
+
+
+def _parse_license_or(tokens, pos, allowed):
+    value = _parse_license_and(tokens, pos, allowed)
+    while _peek_token(tokens, pos).upper() == "OR":
+        pos[0] += 1
+        value = _or_verdict(
+            value, _parse_license_and(tokens, pos, allowed))
+    return value
+
+
+def _parse_license_and(tokens, pos, allowed):
+    value = _parse_license_atom(tokens, pos, allowed)
+    while _peek_token(tokens, pos).upper() in ("AND", "WITH"):
+        op = _peek_token(tokens, pos).upper()
+        pos[0] += 1
+        rhs = _parse_license_atom(tokens, pos, allowed)
+        if op == "AND":
+            value = _and_verdict(value, rhs)
+    return value
+
+
+def _parse_license_atom(tokens, pos, allowed):
+    word = _peek_token(tokens, pos)
+    if word == "(":
+        pos[0] += 1
+        value = _parse_license_or(tokens, pos, allowed)
+        if _peek_token(tokens, pos) == ")":
+            pos[0] += 1
+        return value
+    pos[0] += 1
+    norm = _norm_license(word)
+    if not norm:
+        return None
+    return norm in allowed
+
+
+def _expression_allowed(expression, allowed):
+    """SPDX expression verdict: OR needs one allowed branch, AND
+    needs every branch; WITH exception does not change the base
+    license. Returns True/False, None when unparseable/unknown."""
+    tokens = re.findall(r"\(|\)|[A-Za-z0-9.+:-]+", expression)
+    if not tokens:
+        return None
+    return _parse_license_or(tokens, [0], allowed)
+
+
+def _is_copyleft(expression):
+    upper = expression.upper()
+    return any(marker in upper for marker in _COPYLEFT_MARKERS)
+
+
+def _license_findings(packages, allowed, package_allow):
+    problems, unknowns, notes = [], [], []
+    for name in sorted(packages, key=str.lower):
+        raw = _package_license(name, packages[name])
+        reason = package_allow.get(_norm_dist(name))
+        if reason:
+            notes.append(f"{name} allowed by exception: {reason}")
+            continue
+        verdict = _expression_allowed(raw, allowed) if raw else None
+        if verdict is True:
+            continue
+        if verdict is None:
+            unknowns.append(name)
+        elif _is_copyleft(raw):
+            problems.append(
+                f"{name}: copyleft license {raw} fails "
+                f"({_LICENSE_RULE}); allow it explicitly with a "
+                "reason in licenses.allow_packages or replace it")
+        else:
+            problems.append(
+                f"{name}: license {raw} is not on the allow-list "
+                f"({_LICENSE_RULE}); add it to licenses.allow or "
+                "allow the package with a reason")
+    return problems, unknowns, notes
+
+
+def _licenses_relevant(name):
+    base = pathlib.Path(name).name
+    return base in (PACKAGE_JSON, "pyproject.toml", ZH_JSON_NAME,
+                    DIRECTORY_PACKAGES_PROPS) \
+        or base.startswith("requirements") \
+        or name.endswith(CSPROJ_SUFFIX) or name == LICENSES_REL
+
+
+def check_licenses(args):
+    """License allow-list over declared dependencies (ST-DEP-13):
+    local metadata only, unknown warns, copyleft fails."""
+    if not _licenses_opted_in(args):
+        return result("licenses", "skip",
+                      "licenses group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add licenses config to opt in")
+    if not _staged_relevant(args, _licenses_relevant):
+        return result("licenses", "skip",
+                      "no manifest or licenses config staged "
+                      "(whole-repo zh check still grades licenses)")
+    packages = _declared_packages()
+    if not packages:
+        return result("licenses", "skip",
+                      "no declared dependencies found "
+                      "(pyproject/requirements, package.json, "
+                      "csproj PackageReference)")
+    allowed, package_allow, problems = _license_config()
+    found, unknowns, notes = _license_findings(
+        packages, allowed, package_allow)
+    problems += found
+    scope = (f"{len(packages)} declared package(s), allow-list "
+             + "/".join(sorted(allowed)))
+    parts = problems[:20] + notes[:5]
+    if unknowns:
+        parts.append(
+            f"license unknown offline for {len(unknowns)}: "
+            + ", ".join(unknowns[:10])
+            + ("..." if len(unknowns) > 10 else "")
+            + " (restore/install packages for local metadata)")
+    parts.append(scope)
+    if problems:
+        return result("licenses", "fail", "; ".join(parts))
+    if unknowns:
+        return result("licenses", "warn", "; ".join(parts))
+    parts.insert(0, f"all declared licenses allowed "
+                    f"({_LICENSE_RULE})")
+    return result("licenses", "pass", "; ".join(parts))
+
+
+def _doctor_licenses_row():
+    allowed, package_allow, problems = _license_config()
+    if problems:
+        return result("licenses", "warn", "; ".join(problems))
+    state = "config present" if pathlib.Path(LICENSES_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("licenses"), dict) \
+        else "default allow-list"
+    return result("licenses", "pass",
+                  f"{state}: {'/'.join(sorted(allowed))}; "
+                  f"{len(package_allow)} package exception(s) "
+                  f"({_LICENSE_RULE})")
+
 # Docs drift (ST-GATE-08): README/docs claims that are mechanically
 # checkable must match reality - guide rule count, VERSION stamps,
 # zh subcommands, adopt template/smell names. Count/version/unknown
@@ -3825,6 +4278,7 @@ GRANULAR = {
     "deps": check_deps,
     "agent-config": check_agent_config,
     "suppressions": check_suppressions,
+    "licenses": check_licenses,
     "docs-drift": check_docs_drift,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
@@ -3832,13 +4286,14 @@ GRANULAR = {
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "docs-drift", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "docs-drift", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
-           "agent-config", "suppressions", "docs-drift", "profile"],
+           "agent-config", "suppressions", "licenses", "docs-drift",
+           "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config", "suppressions", "profile"],
+                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "profile"],
 }
 
 
@@ -4761,6 +5216,13 @@ FEATURE_GROUPS = (
         (MYPY_INI, f"*/{MYPY_INI}", TYPE_EXEMPTIONS_REL),
         semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.5.0"),
+    _feature_group(
+        "licenses",
+        "License allow-list gate: .slopthreshold/licenses.json "
+        "(zh licenses, ST-DEP-13)",
+        (LICENSES_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
 )
 FEATURE_GROUP_IDS = tuple(g["id"] for g in FEATURE_GROUPS)
 
@@ -4787,6 +5249,7 @@ def _legacy_decisions():
     decisions["python-types"] = False
     decisions["legacy-warn"] = False
     decisions["package-profile"] = False
+    decisions["licenses"] = False
     return decisions
 
 
@@ -5582,6 +6045,23 @@ def _plan_python_types(entries, target=None, notes=None):
             group="python-types"))
 
 
+_LICENSES_STARTER = """{
+  "allow": [],
+  "allow_packages": {}
+}
+"""
+
+
+def _plan_licenses(entries, target=None):
+    """Allow-list config starter; an existing file is respected,
+    never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / LICENSES_REL).is_file():
+        entries.append(_adopt_entry(
+            None, LICENSES_REL,
+            content=_LICENSES_STARTER.encode(), group="licenses"))
+
+
 def _wiring_template_dir():
     """ai-hooks-pack templates: vendored copy, pip bundle, or repo packs."""
     candidates = [HERE / "ai-hooks-pack"]
@@ -5988,6 +6468,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_ci_workflows(source, entries, kind=kind)
     if on("python-types"):
         _plan_python_types(entries, target=target, notes=notes)
+    if on("licenses"):
+        _plan_licenses(entries, target=target)
     if profiles:
         _plan_profiles(entries, profiles)
     if on("gitignore"):
@@ -7704,6 +8186,7 @@ def doctor(args):
     rows.append(_doctor_deps_row())
     rows.append(_doctor_agent_config_row())
     rows.append(_doctor_suppressions_row())
+    rows.append(_doctor_licenses_row())
     rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)
 
