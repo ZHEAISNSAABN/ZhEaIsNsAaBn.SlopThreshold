@@ -312,6 +312,45 @@ class MsgTests(ZhTestCase):
         self.assertEqual(zh._msg_body_problems(["feat: ok", "short"]), [])
         self.assertTrue(zh._msg_body_problems(["feat: ok", "y" * 120]))
 
+    def test_trailer_problems_recognized_forms_pass(self):
+        lines = ["feat: add the thing", "",
+                 "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+                 "Assisted-by: Claude:claude-opus-5-5",
+                 "Generated-by: Codex gpt-5",
+                 "Made-with: Cursor",
+                 "Agent-Logs-Url: https://example.com/logs/1",
+                 "Claude-Session: https://example.com/s/1"]
+        self.assertEqual(zh._msg_trailer_problems(lines), [])
+
+    def test_trailer_problems_malformed_fail(self):
+        for bad in ["Co-Authored-By: Claude Opus 5.5",
+                    "Co-Authored-By: <noreply@anthropic.com>",
+                    "Assisted-by:",
+                    "Generated-by: <tool>",
+                    "Made-with:",
+                    "Agent-Logs-Url: not-a-url",
+                    "Claude-Session: two words"]:
+            problems = zh._msg_trailer_problems(["feat: x", "", bad])
+            self.assertTrue(problems, bad)
+            self.assertIn("ST-GIT-10", problems[0])
+
+    def test_trailer_absent_and_prose_mentions_pass(self):
+        lines = ["feat: add the thing", "",
+                 "Discussed Co-Authored-By trailers in review."]
+        self.assertEqual(zh._msg_trailer_problems(lines), [])
+        self.write("msg.txt", "feat: add the thing\n\nbody\n\n"
+                              "Assisted-by: Claude:claude-opus-5-5\n")
+        self.assertEqual(zh.check_msg(args(msg_file="msg.txt"))["status"],
+                         "pass")
+        self.write("msg.txt", "feat: add the thing\n\n"
+                              "Co-Authored-By: no email here\n")
+        self.assertEqual(zh.check_msg(args(msg_file="msg.txt"))["status"],
+                         "fail")
+
+    def test_long_trailer_line_exempt_from_body_limit(self):
+        url = "Agent-Logs-Url: https://example.com/" + "a" * 120
+        self.assertEqual(zh._msg_body_problems(["feat: ok", url]), [])
+
     def test_check_msg_paths(self):
         self.assertEqual(zh.check_msg(args())["status"], "skip")
         self.assertEqual(zh.check_msg(args(msg_file="../outside.txt"))["status"], "fail")
