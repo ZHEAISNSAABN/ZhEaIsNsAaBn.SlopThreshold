@@ -1,4 +1,4 @@
-# Generalized Style Guide — .NET and Frontend
+# Generalized Style Guide — .NET, Frontend and Python
 
 **Version:** 2.3.3 (2026-12-11). v2.3.3 adds ST-FMT-16..18 (line endings, trailing whitespace, conflict markers) and ST-GIT-04..09 (repository hygiene), generalized from a verified adoption where a missing trailing newline shipped past the gate and a full audit of git's own text and index rules against the checker. v2.3.2 adds the compose rules ST-COMPOSE-01..05 and scopes ST-CI-02 to GitHub Actions (other pipeline systems apply the same intent through their own controls), generalized from a verified adoption on an Azure Pipelines + Docker Compose codebase where GitHub-shaped checks produced only false findings. v2.3.1 adds ST-EF-09, ST-EF-10 and ST-STRUCT-06, generalized from a verified agent-implementation root-cause analysis (raw-SQL workarounds around unmapped tables, cross-user id pre-loads, public query seams). v2.3 adds the messaging and backpressure rules ST-MSG-06..11 and ST-PERF-05, plus ST-API-07..09, ST-ASYNC-06, ST-OBS-06 and ST-HOST-05, generalized from verified streaming-system findings. v2.2 added the CI supply-chain rules ST-CI-08..12 and ST-DEP-12. Rule IDs are stable across versions; a rule whose meaning changes gets a new ID. v2.0 renamed the ID prefix from `SG-` to `ST-` (SlopThreshold) with numbers unchanged: `SG-CI-01` is now `ST-CI-01`. Project guides written against v1.x keep validating — the tag validator accepts legacy `SG-` tags and warns to rename them — but new tags use `ST-`.
 
@@ -471,6 +471,27 @@ Logging rules live in section 7; this section covers traces, metrics and health.
 - **ST-MAUI-04 [DEFAULT]** Lists use `CollectionView` with flat item templates and virtualization. Layouts prefer flat `Grid` over nested stacks; `Border` replaces `Frame`; `ListView` is not used.
 - **ST-MAUI-05 [DEFAULT]** Platform code lives in `Platforms/` folders or partial classes behind interfaces. Handlers and mappers customize controls; renderers are migration steps only. Each platform follows its own conventions (navigation, back behavior, safe areas, text scaling).
 - **ST-MAUI-06 [DEFAULT]** The compilation strategy is chosen per platform and recorded: ReadyToRun by default, NativeAOT where the app and its libraries are trim/AOT compatible. Trim warnings are fixed or justified, never shipped unexplained. Performance is measured on real devices in Release builds against a baseline.
+
+# Part 4 — Python
+
+## 34. Python
+
+Detail lives in the skill reference `references/python.md`; each rule
+below is that section's ID, cited in findings and named by
+OVERRIDE/BYPASS tags.
+
+- **ST-PY-01 [DEFAULT]** Check the declared Python version first (`requires-python`, `setup.py`, CI matrix); do not push newer syntax onto older targets without flagging the upgrade.
+- **ST-PY-02 [DEFAULT]** Correctness traps: no mutable defaults or shared mutable class state, no late-binding closures, `is` only for `None`/sentinels, no binary floats for money, timezone-aware datetimes across boundaries, no shadowing builtins still needed in scope.
+- **ST-PY-03 [REQUIRED]** Error handling: no bare or swallowing `except`; catch narrowly, never mask failure as a legitimate result, let cancellation propagate, leave no partial state, chain causes, retry only idempotent transient failures with bounds, timeout every external call, log once at the boundary with no secrets/PII.
+- **ST-PY-04 [DEFAULT]** Resources: context managers for files, locks, connections and temp dirs; generator close semantics stated; timeouts on subprocess/HTTP clients.
+- **ST-PY-05 [DEFAULT]** Excessive I/O: no N+1 or per-item calls/commits in loops; bound reads, pagination, caches and upload/response sizes; reuse sessions/pools; no sync I/O on the async path.
+- **ST-PY-06 [REQUIRED]** Security: subprocess argv list form, never interpolated shell; path containment checked at the sink; no unsafe deserialization of untrusted data; secrets out of code, logs, messages and argv; parameterized SQL; TLS verification stays on; `secrets` for tokens.
+- **ST-PY-07 [DEFAULT]** Typing and boundaries: annotations on public functions, parse external data into typed objects once at the edge, no `Any` holes at boundaries, abstractions only where a second implementation or test seam exists.
+- **ST-PY-08 [DEFAULT]** Async: no blocking calls on the event loop; every task awaited, gathered or owned; cancellation propagates after cleanup; shared state across awaits is guarded.
+- **ST-PY-09 [DEFAULT]** Imports and structure: top-level imports, no wildcard imports or import-time side effects, circular imports treated as a design finding, `__init__.py` re-exports are deliberate public API.
+- **ST-PY-10 [DEFAULT]** Logging: `logging` not `print` in library/service code, lazy arguments, failure logged once where handled, no tokens/PII, expected caller-handled failures are not ERROR.
+- **ST-PY-11 [DEFAULT]** Tests: match the repo framework (`unittest` assertions where used), assert behavior not implementation, fake time/randomness/network/filesystem seams, regression test fails before the bug fix.
+- **ST-PY-12 [DEFAULT]** Enforcement: adopted `ruff.toml` in editor and CI on the supported matrix; reviewers do not re-report what ruff or `zh check` already catches.
 
 ## Overrides template
 
