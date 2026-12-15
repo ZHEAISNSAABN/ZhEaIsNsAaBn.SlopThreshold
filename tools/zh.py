@@ -52,6 +52,11 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  the base ref fail unless a major version bump
                  or a changed breaking-changes note names them;
                  additions pass
+  zh packaging   packaging + EOL (ST-DEP-14, opt-in, in
+                 check/release): pyproject/package.json metadata,
+                 requires-python/engines.node/TargetFramework not
+                 end-of-life, Dockerfile bases pinned, workflow
+                 actions pinned by full SHA (ST-CI-01)
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
 
@@ -86,6 +91,7 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 import argparse
 import ast
 import contextlib
+import datetime
 import fnmatch
 import importlib.util
 import json
@@ -5670,6 +5676,435 @@ def check_api_diff(args):
 
 
 
+# --- Packaging / EOL (zh packaging, ST-DEP-14) -----------------------
+#
+# Manifest completeness plus runtime end-of-life: pyproject
+# (name/version/readme/license, requires-python floor not EOL),
+# package.json (name/version/license, engines.node floor not EOL),
+# csproj/props TargetFramework not EOL, Dockerfile base images
+# pinned (never latest/untagged), workflow actions pinned by full
+# SHA (ST-CI-01, same rule zh ci grades). The EOL table is dated
+# in code (_EOL_AS_OF): past EOL fails, EOL within six months
+# warns. A deliberate EOL runtime is allowed per target with a
+# reason in zh.json "packaging" or .slopthreshold/packaging.json
+# ("allow": {"net6.0": "reason"}). Adopt group "packaging" is
+# pending-decision default off for existing adopters: composites
+# (check/release) skip until agreed or config exists; a direct
+# `zh packaging` always runs.
+
+_PACKAGING_RULE = "ST-DEP-14"
+PACKAGING_REL = ".slopthreshold/packaging.json"
+_EOL_AS_OF = "2026-12-15"
+_EOL_WARN_DAYS = 183
+# Runtime -> EOL date (vendor lifecycle pages, as of _EOL_AS_OF).
+_PYTHON_EOL = {
+    "3.7": "2023-06-27", "3.8": "2024-10-07", "3.9": "2025-10-31",
+    "3.10": "2026-10-31", "3.11": "2027-10-31",
+    "3.12": "2028-10-31", "3.13": "2029-10-31",
+    "3.14": "2030-10-31",
+}
+_NODE_EOL = {
+    "14": "2023-04-30", "16": "2023-09-11", "18": "2025-04-30",
+    "20": "2026-04-30", "22": "2027-04-30", "24": "2028-04-30",
+    "25": "2026-06-01",
+}
+_DOTNET_EOL = {
+    "netcoreapp2.1": "2021-08-21", "netcoreapp3.1": "2022-12-13",
+    "net5.0": "2022-05-10", "net6.0": "2024-11-12",
+    "net7.0": "2024-05-14", "net8.0": "2026-11-10",
+    "net9.0": "2026-05-12", "net10.0": "2028-11-14",
+}
+_DOCKERFILE_RE = re.compile(r"(^|/)Dockerfile(\..+)?$|"
+                            r"(^|/).+\.dockerfile$")
+_FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)",
+                      re.IGNORECASE)
+_USES_RE = re.compile(r"uses:\s*([^\s#]+)")
+_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+_TFM_RE = re.compile(
+    r"<TargetFrameworks?>([^<]+)</TargetFrameworks?>")
+_VERSION_FLOOR_RE = re.compile(
+    r"(?:>=|~=|==|\^|>)\s*v?(\d+)(?:\.(\d+))?")
+_BARE_VERSION_RE = re.compile(r"^\s*v?(\d+)(?:\.(\d+))?")
+
+
+def _pkg_today():
+    raw = os.environ.get("ZH_TODAY", "")
+    try:
+        return datetime.date.fromisoformat(raw)
+    except ValueError:
+        return datetime.datetime.now(
+            datetime.timezone.utc).date()
+
+
+def _packaging_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("packaging"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["packaging"]))
+    path = pathlib.Path(PACKAGING_REL)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"{PACKAGING_REL} does not parse ({exc})")
+            data = None
+        if isinstance(data, dict):
+            sources.append((PACKAGING_REL, data))
+        elif data is not None:
+            problems.append(f"{PACKAGING_REL} must be a JSON object")
+    return sources
+
+
+def _packaging_config():
+    """({target: reason}, problems) from zh.json "packaging"
+    merged with .slopthreshold/packaging.json."""
+    allow, problems = {}, []
+    for where, cfg in _packaging_sources(problems):
+        entries = cfg.get("allow") or {}
+        if not isinstance(entries, dict):
+            problems.append(
+                f"{where} packaging.allow must be an object")
+            continue
+        for target, reason in entries.items():
+            if len(str(reason).split()) < 2:
+                problems.append(
+                    f"{where}: packaging.allow {target} needs a "
+                    f"reason (two words minimum) "
+                    f"({_PACKAGING_RULE})")
+            else:
+                allow[str(target).lower()] = str(reason)
+    return allow, problems
+
+
+def _packaging_opted_in(args):
+    if getattr(args, "command", None) == "packaging":
+        return True
+    if pathlib.Path(PACKAGING_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("packaging"), dict):
+        return True
+    features = (ZH_CONFIG.get("adopt") or {}).get("features") or {}
+    return bool(features.get("packaging"))
+
+
+def _eol_check(label, target, eol_iso, ctx):
+    """Grade one runtime target against its EOL date."""
+    allow, fails, warns, notes = ctx
+    if target.lower() in allow:
+        notes.append(f"{label} {target} allowed: "
+                     f"{allow[target.lower()]}")
+        return
+    eol = datetime.date.fromisoformat(eol_iso)
+    today = _pkg_today()
+    if today > eol:
+        fails.append(f"{label} {target} is end-of-life since "
+                     f"{eol_iso} ({_PACKAGING_RULE}; EOL table "
+                     f"as of {_EOL_AS_OF})")
+    elif (eol - today).days <= _EOL_WARN_DAYS:
+        warns.append(f"{label} {target} reaches end-of-life "
+                     f"{eol_iso} (within six months, "
+                     f"{_PACKAGING_RULE})")
+
+
+def _floor_version(spec):
+    """(major, minor) floor of a version range, or None."""
+    if not spec:
+        return None
+    match = _VERSION_FLOOR_RE.search(str(spec)) \
+        or _BARE_VERSION_RE.match(str(spec))
+    if not match:
+        return None
+    return match.group(1), match.group(2) or "0"
+
+
+def _pyproject_project(text):
+    """[project] table as a dict; regex fallback without tomllib."""
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+        project = data.get("project") or {}
+        return project if isinstance(project, dict) else {}
+    except (ImportError, ValueError):
+        return _pyproject_project_fallback(text)
+
+
+def _pyproject_project_fallback(text):
+    project = {}
+    body_lines, in_project = [], False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_project = stripped == "[project]"
+            continue
+        if in_project:
+            body_lines.append(line)
+    body = "\n".join(body_lines)
+    for key in ("name", "version", "readme", "license",
+                "requires-python"):
+        found = re.search(
+            rf"^\s*{re.escape(key)}\s*=\s*(.+)$", body,
+            re.MULTILINE)
+        if found:
+            project[key] = found.group(1).strip().strip("\"'")
+    if "dynamic" in body:
+        project["dynamic"] = body
+    return project
+
+
+def _packaging_pyproject(rel, ctx):
+    fails, warns = ctx[1], ctx[2]
+    try:
+        text = pathlib.Path(rel).read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        fails.append(f"{rel} unreadable ({exc})")
+        return
+    project = _pyproject_project(text)
+    if not project:
+        warns.append(f"{rel}: no [project] table; packaging "
+                     f"metadata unchecked ({_PACKAGING_RULE})")
+        return
+    dynamic = str(project.get("dynamic") or "")
+    for key in ("name", "version", "readme", "license"):
+        if not project.get(key) and key not in dynamic:
+            fails.append(f"{rel}: [project] {key} missing "
+                         f"({_PACKAGING_RULE})")
+    floor = _floor_version(project.get("requires-python"))
+    if floor is None:
+        warns.append(f"{rel}: requires-python floor missing; "
+                     f"declare the oldest supported Python "
+                     f"({_PACKAGING_RULE})")
+        return
+    version = f"{floor[0]}.{floor[1]}"
+    eol = _PYTHON_EOL.get(version)
+    if eol:
+        _eol_check(f"{rel} requires-python floor", f"python{version}",
+                   eol, ctx)
+    elif int(floor[0]) < 3:
+        fails.append(f"{rel} requires-python floor python{version} "
+                     f"is end-of-life ({_PACKAGING_RULE})")
+
+
+def _packaging_package_json(rel, ctx):
+    fails, warns = ctx[1], ctx[2]
+    try:
+        data = json.loads(
+            pathlib.Path(rel).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        fails.append(f"{rel} does not parse ({exc})")
+        return
+    if not isinstance(data, dict):
+        fails.append(f"{rel} must be a JSON object")
+        return
+    for key in ("name", "version"):
+        if not data.get(key):
+            fails.append(f"{rel}: {key} missing ({_PACKAGING_RULE})")
+    if not data.get("license") and not data.get("private"):
+        fails.append(f"{rel}: license missing (or mark private) "
+                     f"({_PACKAGING_RULE})")
+    engines = data.get("engines") or {}
+    floor = _floor_version(engines.get("node"))
+    if floor is None:
+        warns.append(f"{rel}: engines.node floor missing; declare "
+                     f"the oldest supported Node "
+                     f"({_PACKAGING_RULE})")
+        return
+    eol = _NODE_EOL.get(floor[0])
+    if eol:
+        _eol_check(f"{rel} engines.node floor", f"node{floor[0]}",
+                   eol, ctx)
+    elif int(floor[0]) < 14:
+        fails.append(f"{rel} engines.node floor node{floor[0]} is "
+                     f"end-of-life ({_PACKAGING_RULE})")
+
+
+def _tfm_eol(tfm):
+    """EOL date for a target framework moniker, or None."""
+    lowered = tfm.strip().lower()
+    base = lowered.split("-")[0]
+    if base in _DOTNET_EOL:
+        return base, _DOTNET_EOL[base]
+    match = re.match(r"net(\d+)\.(\d+)$", base)
+    if match and int(match.group(1)) < 5:
+        return base, "2022-05-10"
+    return base, None
+
+
+def _packaging_dotnet(ctx):
+    """TargetFramework(s) in csproj and Directory.Build.props."""
+    files = [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
+             if not any(part in CSPROJ_SKIP_DIRS
+                        for part in p.parts)]
+    files += _discover_files(DIRECTORY_BUILD_PROPS)
+    return sum(_packaging_dotnet_file(rel, ctx)
+               for rel in sorted(set(files)))
+
+
+def _packaging_dotnet_file(rel, ctx):
+    try:
+        text = pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return 0
+    graded = 0
+    for group in _TFM_RE.findall(text):
+        for tfm in group.split(";"):
+            if not tfm.strip() or "$(" in tfm:
+                continue
+            graded += 1
+            base, eol = _tfm_eol(tfm)
+            if eol:
+                _eol_check(f"{rel} TargetFramework", base, eol, ctx)
+            elif base.startswith(("net4", "netstandard")):
+                ctx[3].append(
+                    f"{rel} {base}: no EOL date in table, "
+                    "lifecycle follows the host runtime")
+    return graded
+
+
+def _dockerfiles():
+    found = []
+    for dirpath, dirnames, filenames in os.walk("."):
+        depth = len(pathlib.Path(dirpath).parts)
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DISCOVERY_SKIP_DIRS]
+        if depth > _DISCOVERY_MAX_DEPTH:
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            rel = str(pathlib.Path(dirpath) / name)
+            if _DOCKERFILE_RE.search(rel.replace("\\", "/")):
+                found.append(rel)
+    return sorted(found)
+
+
+def _packaging_dockerfile(rel, ctx):
+    fails = ctx[1]
+    stages = set()
+    try:
+        lines = pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return
+    for lineno, line in enumerate(lines, 1):
+        match = _FROM_RE.match(line)
+        if not match:
+            continue
+        image = match.group(1)
+        alias = re.search(r"\sAS\s+(\S+)", line, re.IGNORECASE)
+        if alias:
+            stages.add(alias.group(1).lower())
+        if _docker_base_unpinned(image, stages):
+            fails.append(
+                f"{rel}:{lineno} base image {image} is not "
+                f"pinned to a version tag or digest "
+                f"({_PACKAGING_RULE})")
+
+
+def _docker_base_unpinned(image, stages):
+    if image.lower() in stages or image == "scratch" \
+            or "$" in image or "@sha256:" in image:
+        return False
+    name = image.rsplit("/", 1)[-1]
+    tag = name.rsplit(":", 1)[-1] if ":" in name else ""
+    return not tag or tag == "latest"
+
+
+def _packaging_workflows(ctx):
+    """Workflow actions pinned by full SHA (ST-CI-01 reuse)."""
+    fails = ctx[1]
+    workflows = pathlib.Path(WORKFLOWS_DIR)
+    if not workflows.is_dir():
+        return 0
+    return sum(_packaging_workflow_file(path, fails)
+               for path in sorted(workflows.glob("*.y*ml")))
+
+
+def _packaging_workflow_file(path, fails):
+    graded = 0
+    lines = path.read_text(encoding="utf-8-sig",
+                           errors="replace").splitlines()
+    for lineno, line in enumerate(lines, 1):
+        if line.strip().startswith("#"):
+            continue
+        match = _USES_RE.search(line)
+        if not match:
+            continue
+        ref = match.group(1)
+        if ref.startswith(("./", "$/", "docker://")):
+            continue
+        graded += 1
+        pinned = ref.rsplit("@", 1)[-1] if "@" in ref else ""
+        if not _SHA40_RE.match(pinned):
+            fails.append(
+                f"{path}:{lineno} action {ref} not pinned "
+                "by full SHA (ST-CI-01)")
+    return graded
+
+
+def _packaging_relevant(name):
+    base = pathlib.Path(name).name
+    return base in (PYPROJECT_TOML, PACKAGE_JSON, ZH_JSON_NAME,
+                    DIRECTORY_BUILD_PROPS) \
+        or name.endswith(CSPROJ_SUFFIX) \
+        or _DOCKERFILE_RE.search(name) is not None \
+        or name.startswith(WORKFLOWS_DIR + "/") \
+        or name == PACKAGING_REL
+
+
+def check_packaging(args):
+    """Packaging completeness + runtime EOL (ST-DEP-14)."""
+    if not _packaging_opted_in(args):
+        return result("packaging", "skip",
+                      "packaging group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add packaging config to opt in")
+    if not _staged_relevant(args, _packaging_relevant):
+        return result("packaging", "skip",
+                      "no manifest, Dockerfile or workflow staged "
+                      "(whole-repo zh check still grades "
+                      "packaging)")
+    allow, problems = _packaging_config()
+    ctx = (allow, list(problems), [], [])
+    graded = 0
+    for rel in _discover_files(PYPROJECT_TOML):
+        graded += 1
+        _packaging_pyproject(rel, ctx)
+    for rel in _discover_files(PACKAGE_JSON):
+        graded += 1
+        _packaging_package_json(rel, ctx)
+    graded += _packaging_dotnet(ctx)
+    for rel in _dockerfiles():
+        graded += 1
+        _packaging_dockerfile(rel, ctx)
+    graded += _packaging_workflows(ctx)
+    if not graded:
+        return result("packaging", "skip",
+                      "no pyproject/package.json/csproj/Dockerfile/"
+                      "workflow found to grade")
+    _allow, fails, warns, notes = ctx
+    parts = fails[:20] + warns[:10] + notes[:5]
+    parts.append(f"{graded} packaging target(s) graded, EOL "
+                 f"table as of {_EOL_AS_OF}")
+    if fails:
+        return result("packaging", "fail", "; ".join(parts))
+    if warns:
+        return result("packaging", "warn", "; ".join(parts))
+    parts.insert(0, f"packaging metadata complete, no EOL "
+                    f"runtime ({_PACKAGING_RULE})")
+    return result("packaging", "pass", "; ".join(parts))
+
+
+def _doctor_packaging_row():
+    allow, problems = _packaging_config()
+    if problems:
+        return result("packaging", "warn", "; ".join(problems))
+    state = CONFIG_PRESENT if pathlib.Path(PACKAGING_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("packaging"), dict) \
+        else "no config"
+    return result("packaging", "pass",
+                  f"{state}: {len(allow)} EOL exception(s), EOL "
+                  f"table as of {_EOL_AS_OF} ({_PACKAGING_RULE})")
+
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -5692,20 +6127,21 @@ GRANULAR = {
     "complexity": check_complexity,
     "docs-drift": check_docs_drift,
     "api-diff": check_api_diff,
+    "packaging": check_packaging,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "docs-drift", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "docs-drift", "packaging", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
            "complexity", "docs-drift", "api-diff", "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "profile"],
+                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "profile"],
 }
 
 
@@ -6650,6 +7086,13 @@ FEATURE_GROUPS = (
         semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.6.0"),
     _feature_group(
+        "packaging",
+        "Packaging/EOL gate: .slopthreshold/packaging.json "
+        "(zh packaging, ST-DEP-14)",
+        (PACKAGING_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
+    _feature_group(
         "complexity",
         "Complexity gate: .slopthreshold/complexity.json "
         "(zh complexity, ST-GATE-10)",
@@ -6685,6 +7128,7 @@ def _legacy_decisions():
     decisions["licenses"] = False
     decisions["api-diff"] = False
     decisions["deadcode"] = False
+    decisions["packaging"] = False
     decisions["complexity"] = False
     return decisions
 
@@ -7519,6 +7963,8 @@ def _plan_api_diff(entries, target=None):
         entries.append(_adopt_entry(
             None, API_DIFF_REL,
             content=_API_DIFF_STARTER.encode(), group="api-diff"))
+
+
 def _plan_deadcode(entries, target=None):
     """Dead-code config starter; an existing file is respected,
     never merged into or overwritten."""
@@ -7529,6 +7975,12 @@ def _plan_deadcode(entries, target=None):
             content=_DEADCODE_STARTER.encode(), group="deadcode"))
 
 
+_PACKAGING_STARTER = """{
+  "allow": {}
+}
+"""
+
+
 _COMPLEXITY_STARTER = """{
   "max_cyclomatic": 10,
   "max_depth": 4,
@@ -7536,6 +7988,16 @@ _COMPLEXITY_STARTER = """{
   "allow": []
 }
 """
+
+
+def _plan_packaging(entries, target=None):
+    """Packaging/EOL config starter; an existing file is
+    respected, never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / PACKAGING_REL).is_file():
+        entries.append(_adopt_entry(
+            None, PACKAGING_REL,
+            content=_PACKAGING_STARTER.encode(), group="packaging"))
 
 
 def _plan_complexity(entries, target=None):
@@ -7961,6 +8423,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_api_diff(entries, target=target)
     if on("deadcode"):
         _plan_deadcode(entries, target=target)
+    if on("packaging"):
+        _plan_packaging(entries, target=target)
     if on("complexity"):
         _plan_complexity(entries, target=target)
     if profiles:
@@ -9682,6 +10146,7 @@ def doctor(args):
     rows.append(_doctor_licenses_row())
     rows.append(_doctor_api_diff_row())
     rows.append(_doctor_deadcode_row())
+    rows.append(_doctor_packaging_row())
     rows.append(_doctor_complexity_row())
     rows.extend(_doctor_profile_rows())
     return emit(rows, args.json)

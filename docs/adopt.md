@@ -278,6 +278,21 @@ deliberately) lives in `zh.json` `"deadcode"` or
 (minimal/full templates) writes the starter, existing adopters get
 it as a pending decision, default off, and semi-smelly commits the
 config because CI needs the same verdict.
+Packaging and runtime end-of-life face the same opt-in shape:
+`zh packaging` (ST-DEP-14, in `check`/`release` once agreed)
+validates manifest completeness — `pyproject.toml`
+name/version/readme/licence, `package.json`
+name/version/licence (or `private`) — and grades the declared
+runtime floors against a dated EOL table: `requires-python`,
+`engines.node` and `TargetFramework` past end-of-life fail, EOL
+within six months warns. Dockerfile base images must be pinned
+to a version tag or digest (never `latest`), and workflow
+actions by full SHA (ST-CI-01). A deliberate EOL runtime is
+allowed per target with a reason in `zh.json` `"packaging"` or
+`.slopthreshold/packaging.json`; the `packaging` feature group
+(minimal/full templates) writes the starter, existing adopters
+get it as a pending decision, default off, and semi-smelly
+commits the config because CI needs the same verdict.
 Complexity faces the same opt-in shape: `zh complexity`
 (ST-GATE-10, in `check`/`pr` once agreed) measures cyclomatic
 complexity, nesting depth and length per function — Python from

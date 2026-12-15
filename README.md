@@ -9,7 +9,7 @@
 **The threshold slop doesn't cross.**
 
 SlopThreshold keeps code quality from depending on who reviewed the
-change. It writes the rules down (one style guide, 304 rules), makes
+change. It writes the rules down (one style guide, 305 rules), makes
 most of them automatic (editor packs, hooks, CI gates), and reviews
 the rest with an AI skill that reports only judgment calls.
 
@@ -116,7 +116,14 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    files against the base ref: removed, renamed or
    signature-changed public members fail unless a major version
    step or a changed breaking-changes note names them; additions
-   pass.
+   pass. `zh packaging` (ST-DEP-14, opt-in, in
+   `check`/`release`) validates manifest completeness
+   (pyproject/package.json name, version, licence) and grades
+   declared runtime floors (`requires-python`, `engines.node`,
+   `TargetFramework`) against a dated EOL table: past EOL
+   fails, EOL within six months warns, a deliberate exception
+   needs a recorded reason; Dockerfile bases and workflow
+   actions must be pinned.
    A feature group added in a newer version arrives as a pending
    decision, default off — updates never add anything you did not
    agree to. Package profiles (`zh adopt --profile <name>`,
