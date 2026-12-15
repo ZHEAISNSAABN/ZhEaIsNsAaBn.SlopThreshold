@@ -93,7 +93,7 @@ class RegistryTests(unittest.TestCase):
         # python-types commits too: mypy.ini + the exemptions
         # ratchet are contract CI/base-ref comparison needs tracked.
         self.assertEqual(committed, {"editorconfig", "style-guide",
-                                     "python-types"})
+                                     "python-types", "package-profile"})
 
     def test_github_only_groups_skip_when_not_smelly(self):
         for gid in ("ci-workflows", "codeowners", "dependabot"):
@@ -351,6 +351,10 @@ class AdoptIntegrationTests(unittest.TestCase):
         self.assertNotIn("\n.editorconfig\n", exclude)
         self.assertNotIn("docs/STYLE_GUIDE.md", exclude)
         self.assertNotIn("\nzh.json\n", exclude)
+        self.assertNotIn(".slopthreshold/profiles", exclude)
+        self.assertNotIn("type-exemptions", exclude)
+        self.assertNotIn("\n.slopthreshold/\n", exclude)
+        self.assertIn(".slopthreshold/baseline.json", exclude)
         self.assertTrue((target / ".editorconfig").is_file())
         self.assertTrue((target / "docs" / "STYLE_GUIDE.md").is_file())
 

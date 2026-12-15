@@ -809,9 +809,14 @@ def _repo_markers(target=None):
     return _scan_profile_markers(target or pathlib.Path.cwd())
 
 
-def _is_python_repo(markers=None):
-    """Python repo with no .NET surface: gates/adopt use Python paths."""
-    markers = markers if markers is not None else _repo_markers()
+def _is_python_repo(markers=None, target=None):
+    """Python repo with no .NET surface: gates/adopt use Python paths.
+    Manifest-less src-layout / .py-majority repos count too."""
+    if markers is None:
+        markers = _repo_markers(target)
+        if not markers.get("python") and not markers.get("dotnet"):
+            return _inferred_python_root(
+                target or pathlib.Path.cwd()) is not None
     return bool(markers.get("python")) and not markers.get("dotnet")
 
 
@@ -1668,7 +1673,7 @@ def check_types(args):
     if root is None:
         return result("types", "skip",
                       "no Python project detected (no pyproject.toml, "
-                      "requirements*.txt or setup.py)")
+                      "requirements*.txt, setup.py or src/.py layout)")
     if not _staged_relevant(args, _types_relevant):
         return result("types", "skip",
                       "no Python file staged (whole-repo zh check "
@@ -2533,7 +2538,7 @@ def check_deps(args):
     if root is None:
         return result("deps", "skip",
                       "no Python project detected (no pyproject.toml, "
-                      "requirements*.txt or setup.py)")
+                      "requirements*.txt, setup.py or src/.py layout)")
     if not _staged_relevant(args, _deps_relevant):
         return result("deps", "skip",
                       "no Python/manifest file staged (whole-repo "
@@ -3277,6 +3282,14 @@ WIRING_TARGETS = (
 LEGACY_CURSOR_RULE = ".cursor/rules/slopthreshold.mdc"
 
 
+# Local gate state only: committed contract beside it (profile
+# copies, type exemptions) must stay trackable under semi-smelly,
+# so never blanket-exclude the whole .slopthreshold/ directory.
+_LOCAL_STATE_PATTERNS = (
+    ".venv-tools/", ".slopthreshold/baseline.json",
+    ".slopthreshold/adopt-staging/", ".slopthreshold/backup/",
+    ".slopthreshold/ADOPT-MERGE.md", ".slopthreshold/review-pack.md",
+)
 ADOPT_STAGING = ".slopthreshold/adopt-staging"
 ADOPT_BACKUP = ".slopthreshold/backup"
 ADOPT_BRIEF = ".slopthreshold/ADOPT-MERGE.md"
@@ -3340,6 +3353,59 @@ def _shallowest(dirs):
         if dirs else None
 
 
+def _dir_py_cs(rel, filenames):
+    """(py_count, cs_count, has_src_py) for one directory."""
+    py_count = cs_count = 0
+    has_src_py = False
+    for name in filenames:
+        lower = name.lower()
+        path = (rel / name).as_posix()
+        if lower.endswith(".py") and path not in _VENDORED_TOOL_FILES:
+            py_count += 1
+            has_src_py = has_src_py or "src" in rel.parts
+        elif lower.endswith(".cs"):
+            cs_count += 1
+    return py_count, cs_count, has_src_py
+
+
+def _py_cs_counts(target):
+    """(py_count, cs_count, src_root): vendored zh tools excluded."""
+    py_count = cs_count = 0
+    src_root = None
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _PROFILE_SKIP_DIRS]
+        rel = pathlib.Path(dirpath).relative_to(target)
+        if len(rel.parts) > 6:
+            dirnames[:] = []
+            continue
+        py_here, cs_here, has_src_py = _dir_py_cs(rel, filenames)
+        py_count += py_here
+        cs_count += cs_here
+        if has_src_py and src_root is None:
+            idx = rel.parts.index("src")
+            src_root = (pathlib.Path(*rel.parts[:idx]).as_posix()
+                        if idx else ".")
+    return py_count, cs_count, src_root
+
+
+def _inferred_python_root(target):
+    """Python root without a manifest: src layout, or >=3 .py files
+    outnumbering .cs with no .NET/Node stack. A single stray script
+    is not a project; vendored zh tools never count."""
+    target = pathlib.Path(target or ".")
+    markers = _scan_profile_markers(target)
+    if markers.get("dotnet") or markers.get("node") \
+            or markers.get("angular"):
+        return None
+    py_count, cs_count, src_root = _py_cs_counts(target)
+    if src_root is not None:
+        return src_root
+    if py_count >= 3 and py_count > cs_count:
+        return "."
+    return None
+
+
 def _stack_roots(target):
     """Subproject roots per stack, relative posix dirs ("." = root).
 
@@ -3360,9 +3426,13 @@ def _stack_roots(target):
         here = "." if str(rel) == "." else rel.as_posix()
         for name in filenames:
             _classify_stack_file(name.lower(), here, found)
+    python = _shallowest(found["python"])
+    if python is None and not found["sln"] and not found["angular"] \
+            and not found["node"]:
+        python = _inferred_python_root(target)
     return {"dotnet": _shallowest(found["sln"]),
             "frontend": _fold_frontend_roots(found),
-            "python": _shallowest(found["python"])}
+            "python": python}
 
 
 def _classify_stack_file(lower, here, found):
@@ -3373,7 +3443,8 @@ def _classify_stack_file(lower, here, found):
     elif lower == PACKAGE_JSON:
         found["node"].append(here)
     elif (lower == PYPROJECT_TOML or lower == "setup.py"
-            or lower.startswith("requirements")):
+            or (lower.startswith("requirements")
+                and lower != REQ_TOOLS_NAME)):
         found["python"].append(here)
 
 
@@ -3590,7 +3661,12 @@ def _mark_profile_file(markers, name):
         markers["angular"] = True
     elif lower == PACKAGE_JSON:
         markers["node"] = True
-    elif lower == PYPROJECT_TOML or lower.startswith("requirements"):
+    elif lower == PYPROJECT_TOML or (
+            lower.startswith("requirements")
+            and lower != REQ_TOOLS_NAME):
+        # requirements-tools.txt is zh's own pin, not a Python
+        # project declaration; it must not arm Python gates in
+        # .NET repos.
         markers["python"] = True
     elif lower.endswith(".nuspec"):
         markers["packages"] = True
@@ -3950,16 +4026,28 @@ FEATURE_GROUPS = (
         (EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS,
          DIRECTORY_BUILD_TARGETS, DIRECTORY_PACKAGES_PROPS,
          GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, RUFF_TOML,
-         "sonar-drift-allowlist.json", PACKAGE_JSON, "tsconfig*.json",
-         "eslint.config.*", ".prettierrc*", "stylelint.config.*"),
+         "sonar-drift-allowlist.json", PACKAGE_JSON, "tsconfig.json",
+         "tsconfig.app.json", "tsconfig.base.json",
+         "tsconfig.spec.json", "eslint.config.mjs",
+         "check-lockfile.mjs", "health-gate.json"),
         semi="committed", non_smelly="local",
         templates=(True, True, True)),
     _feature_group(
         "hooks-wiring",
         "Git hooks, zh scripts and vendored checker tools",
-        (".githooks/*", "scripts/zh.sh", "scripts/install-tools.sh",
-         TOOLS_ZH_PY_REL, "tools/*.py", f"tools/{GITIGNORE_CATALOG_NAME}",
-         "tools/ai-hooks-pack/*"),
+        (".githooks/pre-commit", ".githooks/pre-push",
+         ".githooks/commit-msg", ".githooks/post-merge",
+         "scripts/zh.sh", "scripts/install-tools.sh",
+         TOOLS_ZH_PY_REL, f"tools/{VALIDATE_GUIDE_TAGS_PY}",
+         f"tools/{CHECK_PACKAGE_HEALTH_PY}",
+         f"tools/{CHECK_CHARACTERS_PY}",
+         f"tools/{CHECK_CI_CONFIG_PY}",
+         f"tools/{CHECK_GIT_HYGIENE_PY}",
+         f"tools/{GITIGNORE_CATALOG_NAME}",
+         "tools/ai-hooks-pack/claude-code/settings.json",
+         "tools/ai-hooks-pack/codex/hooks.json",
+         "tools/ai-hooks-pack/agents-block.md",
+         "tools/ai-hooks-pack/claude-code/CLAUDE.md"),
         semi="local", non_smelly="local", templates=(True, True, True)),
     _feature_group(
         "ci-workflows",
@@ -4011,7 +4099,10 @@ FEATURE_GROUPS = (
         "Agent wiring (.claude/.codex hooks, AGENTS.md block) for the "
         "review skill",
         (CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL, AGENTS_MD_NAME,
-         CLAUDE_MD_NAME, ".agents/skills/*", "skills-lock.json"),
+         CLAUDE_MD_NAME, ".agents/skills/slopthreshold-review",
+         ".agents/skills/slopthreshold-review-sonar",
+         ".agents/skills/slopthreshold-review-zheaisnsaabn",
+         "skills-lock.json"),
         semi="local", non_smelly="local",
         templates=(True, False, True)),
     # Semi-smelly commits this group: mypy.ini + the exemptions
@@ -4025,15 +4116,16 @@ FEATURE_GROUPS = (
         semi="local", non_smelly="local", smelly="local",
         templates=(True, False, False), since="2.5.0"),
     # Package profiles: preference data copied whole at adopt.
-    # Semi/non-smelly keep the copy local (zh.json stamp is the
-    # onboarding path); stealth defaults off so a profile naming
-    # specific packages never lands unasked.
+    # Semi-smelly commits the copy (gate/CI contract like mypy.ini;
+    # a local-only copy with zh.json declaring it on passes locally
+    # and fails CI); non-smelly keeps it local. Stealth defaults
+    # off so a profile naming specific packages never lands unasked.
     _feature_group(
         "package-profile",
         "Package profile copy (preferred packages + usage rules, "
         "loaded on touch; --profile <name> picks one)",
         (f"{PROFILES_DIR_REL}/*",),
-        semi="local", non_smelly="local",
+        semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.5.0"),
     _feature_group(
         "python-types",
@@ -4615,7 +4707,7 @@ def _local_exclude_patterns(entries, selection, target):
     untracks silently)."""
     if selection["smell"] == "smelly":
         return [], []
-    patterns = [".venv-tools/", ".slopthreshold/"]
+    patterns = list(_LOCAL_STATE_PATTERNS)
     local_dsts = []
     for entry in entries:
         if _entry_placement(entry, selection["smell"]) == "local":
@@ -6361,13 +6453,14 @@ ADOPT_KINDS = ("app", "library", "frontend", "python")
 
 
 def _detect_python_kind(target):
-    """Python markers + .py majority and no .NET project files."""
+    """Python markers + .py majority, or manifest-less inference
+    (src layout / >=3 .py), and no .NET project files."""
     markers = _scan_profile_markers(target)
     if markers.get("dotnet"):
         return False
     has_marker = markers.get("python") or (target / "setup.py").is_file()
     if not has_marker:
-        return False
+        return _inferred_python_root(target) is not None
     py_count = cs_count = seen = 0
     for _dirpath, dirnames, filenames in os.walk(target):
         dirnames[:] = [d for d in dirnames
@@ -6477,7 +6570,7 @@ def adopt(args):
     merge_notes += _write_git_info_attributes(target, git_attributes)
     if _ADOPT_CONTEXT.get("neutral"):
         merge_notes += _write_git_exclude(
-            target, [".venv-tools/", ".slopthreshold/"])
+            target, list(_LOCAL_STATE_PATTERNS))
     record_error = _record_adopt_prefs(
         target, selection, stamps=_applied_profile_stamps(args, plan))
     if record_error:
@@ -6978,6 +7071,8 @@ def doctor(args):
 
 def _doctor_stack_row():
     markers = _repo_markers()
+    if not markers.get("python") and _is_python_repo():
+        markers = {**markers, "python": True}
     stacks = [name for name in ("dotnet", "angular", "node", "python")
               if markers.get(name)]
     if not stacks:
@@ -7723,8 +7818,7 @@ def _purge_items(root):
     tracked_paths = _tracked_paths(root)
     items, seen = _purge_registry_items(root, prefs, tracked_paths)
     _purge_profile_items(root, items, seen, tracked_paths)
-    for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
-                     (SLOPTHRESHOLD_DIR, "baseline")):
+    for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),):
         if (root / rel).exists():
             _purge_item(items, seen, gid, rel, "delete",
                         rel in tracked_paths)

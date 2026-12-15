@@ -123,6 +123,37 @@ class PurgeRepoTests(unittest.TestCase):
             (self.root / "app.txt").read_text(encoding="utf-8"),
             "mine\n")
 
+    def test_purge_never_targets_preexisting_repo_files(self):
+        # Adoption evidence: purge --tracked targeted the repo's own
+        # tools/make_bridge_config.py via the tools/*.py glob.
+        self._prefs("full", "smelly")
+        self._write("tools/make_bridge_config.py", "mine = 1\n")
+        self._write("tools/zh.py", "# vendored\n")
+        self._write(".githooks/my-own-hook", "#!/bin/sh\n")
+        self._write(".githooks/pre-commit", "#!/bin/sh\n")
+        self._write(".agents/skills/my-skill/SKILL.md", "# mine\n")
+        self._write(".slopthreshold/baseline.json", "{}\n")
+        self._write(".slopthreshold/profiles/work/profile.json", "{}\n")
+        self._write(".slopthreshold/type-exemptions.txt", "# none\n")
+        self._write(".slopthreshold/my-notes.txt", "mine\n")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "adopted plus mine")
+        code, out = self._purge(yes=True, tracked=True)
+        self.assertEqual(code, 0)
+        self.assertTrue(
+            (self.root / "tools/make_bridge_config.py").is_file())
+        self.assertTrue((self.root / ".githooks/my-own-hook").is_file())
+        self.assertTrue(
+            (self.root / ".agents/skills/my-skill/SKILL.md").is_file())
+        self.assertFalse((self.root / "tools/zh.py").exists())
+        self.assertFalse(
+            (self.root / ".slopthreshold/baseline.json").exists())
+        # No whole-directory delete: unrelated state beside the
+        # baseline survives purge.
+        self.assertTrue(
+            (self.root / ".slopthreshold/my-notes.txt").is_file())
+        self.assertNotIn("make_bridge_config", out)
+
     def test_semi_tracked_artifacts_held_then_staged(self):
         self._prefs("minimal", "semi-smelly")
         self._write(".editorconfig", "root = true\n")
