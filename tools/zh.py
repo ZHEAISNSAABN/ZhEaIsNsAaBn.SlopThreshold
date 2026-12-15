@@ -4567,8 +4567,10 @@ def _resolve_adopt_selection(args, target):
     """Decide template/smell/feature decisions for this adopt run.
 
     Order: explicit --template/--smell flags (the agent path), then
-    recorded preferences, then the TTY checkbox editor, then legacy
-    behavior for non-interactive first adopts. Returns None when the
+    recorded preferences, then the TTY checkbox editor, then a safe
+    stealth x non-smelly default for non-interactive first adopts
+    (never legacy x smelly: a bare adopt must not dump committed
+    artifacts into a shared repo). Returns None when the
     user cancels the checkbox editor.
     """
     prefs, _error = _read_adopt_prefs(target)
@@ -4595,7 +4597,8 @@ def _resolve_adopt_selection(args, target):
                           prefs.get("smell") or "smelly",
                           _recorded_decisions(prefs), "recorded",
                           decided_in=prefs.get("decided_in"))
-    return _selection("legacy", "smelly", _legacy_decisions(), "legacy")
+    return _selection("stealth", "non-smelly",
+                      _template_decisions("stealth"), "safe-default")
 
 
 def _recorded_decisions(prefs):
@@ -4621,6 +4624,11 @@ def _print_feature_plan(selection, prefs):
               f"{_placement(gid, selection['smell']):9s} "
               f"{group['description']}{tag}")
         print(f"        files: {', '.join(group['files'])}")
+    if selection["source"] == "safe-default":
+        print("No preferences recorded and no template/smell given: "
+              "safe default stealth x non-smelly (nothing committed). "
+              "Choose explicitly with --template/--smell or "
+              "--interactive.")
     if pending:
         print("Pending feature groups stay off until agreed: decide "
               "with zh adopt --interactive or --template.")
@@ -7605,10 +7613,28 @@ def _wrapper_script_unix(global_exe, version_file):
 # Repo pin wins: walk up seeking .venv-tools/bin/zh. Else the global
 # fallback below, announced on stderr so drift is never silent.
 GLOBAL_ZH="{global_exe}"
+BYPASS=""
 if [ -z "$ZH_WRAPPER" ]; then
   dir=$PWD
   while :; do
     if [ -x "$dir/.venv-tools/bin/zh" ]; then
+      # Bootstrap commands (update/self-install/--version, added in
+      # 2.4.0) route to the global zh when the repo pin predates
+      # them - delegating would strand the user on a zh that cannot
+      # update itself. No pin file counts as predating.
+      case "$1" in
+        update|self-install|--version)
+          pin=$(sed -n 's/^slopthreshold==//p' \
+            "$dir/requirements-tools.txt" 2>/dev/null | tail -n 1)
+          major=$(printf %s "$pin" | cut -d. -f1 | tr -cd 0-9)
+          minor=$(printf %s "$pin" | cut -d. -f2 | tr -cd 0-9)
+          if [ -z "$pin" ] || [ "${{major:-0}}" -lt 2 ] || \
+             {{ [ "${{major:-0}}" -eq 2 ] && [ "${{minor:-0}}" -lt 4 ]; }}; then
+            BYPASS="repo pin ${{pin:-unpinned}} predates $1; "
+            break
+          fi
+          ;;
+      esac
       ZH_WRAPPER=1 ZH_ANSWERED_BY="repo pin: $dir/.venv-tools/bin/zh" \
         exec "$dir/.venv-tools/bin/zh" "$@"
     fi
@@ -7619,7 +7645,11 @@ if [ -z "$ZH_WRAPPER" ]; then
 fi
 if [ -x "$GLOBAL_ZH" ]; then
   version=$(cat "{version_file}" 2>/dev/null)
-  echo "zh: no repo pin found; using global zh $version ($GLOBAL_ZH)" >&2
+  if [ -n "$BYPASS" ]; then
+    echo "zh: $BYPASS""using global zh $version ($GLOBAL_ZH)" >&2
+  else
+    echo "zh: no repo pin found; using global zh $version ($GLOBAL_ZH)" >&2
+  fi
   ZH_WRAPPER=1 ZH_ANSWERED_BY="global: $GLOBAL_ZH" exec "$GLOBAL_ZH" "$@"
 fi
 echo "zh: global fallback missing at $GLOBAL_ZH - run: zh self-install (or pipx run slopthreshold self-install)" >&2
@@ -7636,12 +7666,33 @@ setlocal
 set "GLOBAL_ZH={global_exe}"
 if defined ZH_WRAPPER goto global
 set "DIR=%CD%"
+set "BYPASS="
 :loop
-if exist "%DIR%\.venv-tools\Scripts\zh.exe" goto repo
+if exist "%DIR%\.venv-tools\Scripts\zh.exe" goto checkpin
 for %%I in ("%DIR%\..") do set "PARENT=%%~fI"
 if "%PARENT%"=="%DIR%" goto global
 set "DIR=%PARENT%"
 goto loop
+:checkpin
+rem Bootstrap commands (update/self-install/--version, added in
+rem 2.4.0) route to the global zh when the repo pin predates them.
+if "%~1"=="update" goto pinver
+if "%~1"=="self-install" goto pinver
+if "%~1"=="--version" goto pinver
+goto repo
+:pinver
+set "PIN="
+if exist "%DIR%\requirements-tools.txt" for /f "tokens=2 delims==" %%V in ('findstr /b /c:"slopthreshold==" "%DIR%\requirements-tools.txt" 2^>nul') do set "PIN=%%V"
+if not defined PIN goto bypass
+for /f "tokens=1,2 delims=." %%A in ("%PIN%") do (set "MAJOR=%%A" & set "MINOR=%%B")
+if %MAJOR% LSS 2 goto bypass
+if %MAJOR% GTR 2 goto repo
+if %MINOR% LSS 4 goto bypass
+goto repo
+:bypass
+set "BYPASS=repo pin %PIN% predates %~1; "
+if not defined PIN set "BYPASS=repo pin unpinned predates %~1; "
+goto global
 :repo
 set "ZH_WRAPPER=1"
 set "ZH_ANSWERED_BY=repo pin: %DIR%\.venv-tools\Scripts\zh.exe"
@@ -7651,7 +7702,7 @@ exit /b %ERRORLEVEL%
 if not exist "%GLOBAL_ZH%" goto missing
 set "VERSION="
 if exist "{version_file}" set /p VERSION=<"{version_file}"
-echo zh: no repo pin found; using global zh %VERSION% (%GLOBAL_ZH%) 1>&2
+if defined BYPASS (echo zh: %BYPASS%using global zh %VERSION% (%GLOBAL_ZH%) 1>&2) else (echo zh: no repo pin found; using global zh %VERSION% (%GLOBAL_ZH%) 1>&2)
 set "ZH_WRAPPER=1"
 set "ZH_ANSWERED_BY=global: %GLOBAL_ZH%"
 call "%GLOBAL_ZH%" %*
@@ -8377,8 +8428,18 @@ def cmd_update_local(args):
         else pathlib.Path.cwd()
     req = root / REQ_TOOLS_NAME
     if not req.is_file():
-        print(f"zh update --local: no {REQ_TOOLS_NAME} at {root} "
-              "(vendored tools update by re-adopting)", file=sys.stderr)
+        vendored = (root / "tools" / "zh.py").is_file() or \
+            (root / VENV_TOOLS_DIR).is_dir()
+        detail = ("this repo carries vendored zh tools with no pin "
+                  "to move; " if vendored else
+                  "this repo has no zh pin to move; ")
+        print(f"zh update --local: no {REQ_TOOLS_NAME} at {root} - "
+              f"{detail}update by re-adopting with the current zh: "
+              "zh adopt --template <stealth|minimal|full> --smell "
+              "<smelly|semi-smelly|non-smelly> (add --plan to "
+              "preview), which rewrites the vendored tools and "
+              f"creates {REQ_TOOLS_NAME} for future "
+              "zh update --local runs", file=sys.stderr)
         return 2
     target = _update_local_target(args)
     if target is None:

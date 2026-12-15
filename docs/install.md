@@ -66,7 +66,14 @@ Inside a repo that pins zh in `.venv-tools`, the wrapper runs the
 repo's pinned version — no more `\.venv-tools\Scripts\zh.exe`.
 Outside a pinned repo it runs the global fallback and says so, with
 its version, so drift is never silent. `zh --version` shows which
-zh answered. `zh update` refreshes only the global fallback. A repo's
+zh answered. Bootstrap commands (`zh update`, `zh self-install`,
+`zh --version`) route to the global zh when the repo pin predates
+them (pre-2.4.0, or no pin file), announced on stderr — an old
+pinned zh cannot strand you without an update path. Repos carrying
+vendored tools without `requirements-tools.txt` have no pin to
+move: `zh update --local` says so and names the re-adopt path
+(`zh adopt --template ... --smell ...`), which rewrites the
+vendored tools and creates the pin. `zh update` refreshes only the global fallback. A repo's
 local version never updates automatically: run `zh update --local`
 inside the repo to move its `requirements-tools.txt` pin to the
 global version (`--to X.Y.Z` for an explicit one) and reinstall

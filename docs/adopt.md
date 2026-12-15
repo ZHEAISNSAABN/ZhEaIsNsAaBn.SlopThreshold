@@ -34,6 +34,13 @@ zh adopt frontend   # a web frontend
 zh adopt python     # a Python repo
 ```
 
+With no recorded preferences and no `--template`/`--smell`, a bare
+`zh adopt` opens the interactive checkbox editor on a TTY; without
+a TTY (or with `--plan`) it uses the safe default **stealth x
+non-smelly** — nothing committed — and says so in the plan. It
+never defaults to committing artifacts into a shared repo; choose
+explicitly with `--template`/`--smell` for anything visible.
+
 With no kind, adopt detects: a repo with `pyproject.toml` /
 `requirements*.txt` / `setup.py`, mostly `.py` files and no
 `.sln`/`.csproj` adopts as **python**. Python adoption writes a
