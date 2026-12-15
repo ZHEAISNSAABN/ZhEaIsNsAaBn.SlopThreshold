@@ -351,6 +351,34 @@ class MsgTests(ZhTestCase):
         url = "Agent-Logs-Url: https://example.com/" + "a" * 120
         self.assertEqual(zh._msg_body_problems(["feat: ok", url]), [])
 
+    def test_disclosure_warnings_settings_and_prereq(self):
+        lines = ["feat: send queued notifications", "",
+                 "Sends when Notifications:WorkerEnabled is on; "
+                 "AppSettings path documented.",
+                 "Deploy prerequisites: migration columns, allowlist."]
+        warnings = zh._msg_disclosure_warnings(lines)
+        self.assertEqual(len(warnings), 2)
+        self.assertTrue(all("ST-GIT-11" in w for w in warnings))
+        self.assertIn("Notifications:WorkerEnabled", warnings[0])
+
+    def test_disclosure_warnings_long_body_and_clean_pass(self):
+        clean = ["feat: send queued notifications", "",
+                 "Queued notifications now go through the gateway,",
+                 "with one-time fallback.", "",
+                 "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"]
+        self.assertEqual(zh._msg_disclosure_warnings(clean), [])
+        long_body = ["feat: add the thing", ""] + ["detail line"] * 13
+        warnings = zh._msg_disclosure_warnings(long_body)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("ST-GIT-11", warnings[0])
+
+    def test_disclosure_warns_never_fails(self):
+        self.write("msg.txt", "feat: send queued notifications\n\n"
+                              "Gated on Gateway:Enabled in AppSettings.\n")
+        result = zh.check_msg(args(msg_file="msg.txt"))
+        self.assertEqual(result["status"], "warn")
+        self.assertIn("ST-GIT-11", result["detail"])
+
     def test_check_msg_paths(self):
         self.assertEqual(zh.check_msg(args())["status"], "skip")
         self.assertEqual(zh.check_msg(args(msg_file="../outside.txt"))["status"], "fail")
