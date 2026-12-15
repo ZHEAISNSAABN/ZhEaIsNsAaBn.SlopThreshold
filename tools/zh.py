@@ -6637,6 +6637,13 @@ _STRYKER_REPORTS = ("reports/mutation/mutation.json",
                     "reports/mutation-report.json",
                     "mutation-report.json")
 _MUTMUT_COUNTS = ("killed", "survived", "timeout", "suspicious")
+# mutmut 3 summary line: killed / no-tests / timeout / suspicious /
+# survived / skipped counts, each after its emoji (escapes keep this
+# file ASCII, ST-FMT-13).
+_MUTMUT3_SUMMARY_RE = re.compile(
+    "\\U0001F389\\s*(\\d+).*?\\U0001FAE5\\s*(\\d+).*?"
+    "\\u23F0\\s*(\\d+).*?\\U0001F914\\s*(\\d+).*?"
+    "\\U0001F641\\s*(\\d+)")
 
 
 def _mutation_config_sources(problems):
@@ -6749,6 +6756,13 @@ def _mutation_score_from_text(text):
     match = _MUTATION_KILLED_RE.search(text or "")
     if match and int(match.group(2)) > 0:
         return 100.0 * int(match.group(1)) / int(match.group(2))
+    summary = _MUTMUT3_SUMMARY_RE.search(text or "")
+    if summary:
+        killed, no_tests, timeout, suspicious, survived = (
+            int(g) for g in summary.groups())
+        total = killed + no_tests + timeout + suspicious + survived
+        if total > 0:
+            return 100.0 * (killed + timeout) / total
     counts = {}
     for name in _MUTMUT_COUNTS:
         found = re.search(rf"\b{name}[:\s]+(\d+)", text or "", re.I)
@@ -6799,6 +6813,10 @@ def _run_mutmut(paths):
     if py_paths:
         cmd += ["--paths-to-mutate", ",".join(py_paths)]
     code, out = run(cmd)
+    if "No such option" in out:
+        # mutmut 3 dropped --paths-to-mutate; source_paths in the
+        # repo's mutmut config scopes the run instead.
+        code, out = run(["mutmut", "run"])
     _code, results = run(["mutmut", "results"])
     score = _mutation_score_from_text(out + "\n" + results)
     return score, code, (out + "\n" + results).strip()

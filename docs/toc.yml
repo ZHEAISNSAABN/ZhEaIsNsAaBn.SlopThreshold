@@ -12,6 +12,8 @@
   href: profiles.md
 - name: Security and provenance
   href: security.md
+- name: Live proofs
+  href: live-proofs.md
 - name: SonarQube
   href: sonar.md
 - name: Troubleshooting

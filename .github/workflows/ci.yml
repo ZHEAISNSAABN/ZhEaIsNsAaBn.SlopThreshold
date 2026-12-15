@@ -496,3 +496,32 @@ jobs:
       sonar-project-key: ${{ vars.SONAR_PROJECT_KEY }}
     secrets:
       sonar-token: ${{ secrets.SONAR_TOKEN }}
+
+  # Live proofs: real mutmut engine + end-to-end flaky/review-pack
+  # CLI runs (tools/test_zh_live_proofs.py). The mutation proof skips
+  # honestly where mutmut is absent; here it is installed hash-pinned
+  # so the real engine path is exercised on every PR.
+  live-proofs:
+    name: Live proofs (real mutmut)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install mutmut (hash-pinned)
+        run: python -m pip install --require-hashes -r tools/requirements-live-proofs.txt
+
+      - name: Live proof tests
+        shell: bash
+        run: |
+          cd tools
+          python3 -m unittest test_zh_live_proofs -v
