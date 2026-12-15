@@ -3305,6 +3305,21 @@ def _shallowest(dirs):
         if dirs else None
 
 
+def _dir_py_cs(rel, filenames):
+    """(py_count, cs_count, has_src_py) for one directory."""
+    py_count = cs_count = 0
+    has_src_py = False
+    for name in filenames:
+        lower = name.lower()
+        path = (rel / name).as_posix()
+        if lower.endswith(".py") and path not in _VENDORED_TOOL_FILES:
+            py_count += 1
+            has_src_py = has_src_py or "src" in rel.parts
+        elif lower.endswith(".cs"):
+            cs_count += 1
+    return py_count, cs_count, has_src_py
+
+
 def _py_cs_counts(target):
     """(py_count, cs_count, src_root): vendored zh tools excluded."""
     py_count = cs_count = 0
@@ -3316,18 +3331,13 @@ def _py_cs_counts(target):
         if len(rel.parts) > 6:
             dirnames[:] = []
             continue
-        for name in filenames:
-            lower = name.lower()
-            path = (rel / name).as_posix()
-            if lower.endswith(".py") \
-                    and path not in _VENDORED_TOOL_FILES:
-                py_count += 1
-                if "src" in rel.parts and src_root is None:
-                    idx = rel.parts.index("src")
-                    src_root = (pathlib.Path(*rel.parts[:idx]).as_posix()
-                                if idx else ".")
-            elif lower.endswith(".cs"):
-                cs_count += 1
+        py_here, cs_here, has_src_py = _dir_py_cs(rel, filenames)
+        py_count += py_here
+        cs_count += cs_here
+        if has_src_py and src_root is None:
+            idx = rel.parts.index("src")
+            src_root = (pathlib.Path(*rel.parts[:idx]).as_posix()
+                        if idx else ".")
     return py_count, cs_count, src_root
 
 
