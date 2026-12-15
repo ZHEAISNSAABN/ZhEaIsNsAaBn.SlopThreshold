@@ -1,5 +1,6 @@
 """Fresh-session review pack: mechanical evidence, no author prose."""
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,7 @@ ZH = pathlib.Path(__file__).with_name("zh.py")
 
 
 def _git(root, *args):
-    subprocess.run(["git", "-C", str(root), *args], check=True,
+    subprocess.run([shutil.which("git"), "-C", str(root), *args], check=True,
                    capture_output=True)
 
 
