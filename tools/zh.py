@@ -4471,27 +4471,42 @@ def _py_surface(path, text):
     return surface, ""
 
 
+def _py_declared(declared, name):
+    return declared is None or name in declared
+
+
+def _py_surface_def(module, declared, node, surface):
+    if node.name.startswith("_") or not _py_declared(
+            declared, node.name):
+        return
+    if isinstance(node, ast.ClassDef):
+        _py_class_surface(module, node, surface)
+    else:
+        surface[f"{module}.{node.name}"] = _py_func_sig(node)
+
+
+def _py_surface_assign(module, declared, node, surface):
+    for name in _py_assign_names(node):
+        if not name.startswith("_") and _py_declared(declared, name):
+            surface[f"{module}.{name}"] = _py_attr_sig(node)
+
+
+def _py_surface_import(module, declared, node, surface):
+    for alias in node.names:
+        name = alias.asname or alias.name
+        if name in declared:
+            surface[f"{module}.{name}"] = (
+                "reexport", f"{node.module or ''}.{alias.name}")
+
+
 def _py_surface_node(module, declared, node, surface):
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
                          ast.ClassDef)):
-        if node.name.startswith("_") or (
-                declared is not None and node.name not in declared):
-            return
-        if isinstance(node, ast.ClassDef):
-            _py_class_surface(module, node, surface)
-        else:
-            surface[f"{module}.{node.name}"] = _py_func_sig(node)
+        _py_surface_def(module, declared, node, surface)
     elif isinstance(node, (ast.AnnAssign, ast.Assign)):
-        for name in _py_assign_names(node):
-            if not name.startswith("_") and (
-                    declared is None or name in declared):
-                surface[f"{module}.{name}"] = _py_attr_sig(node)
+        _py_surface_assign(module, declared, node, surface)
     elif isinstance(node, ast.ImportFrom) and declared:
-        for alias in node.names:
-            name = alias.asname or alias.name
-            if name in declared:
-                surface[f"{module}.{name}"] = (
-                    "reexport", f"{node.module or ''}.{alias.name}")
+        _py_surface_import(module, declared, node, surface)
 
 
 _CS_NAMESPACE_RE = re.compile(r"^\s*namespace\s+([\w.]+)", re.M)
@@ -4506,7 +4521,7 @@ _CS_MEMBER_RE = re.compile(
     r"async|partial|readonly|ref|unsafe|new|extern|required)\s+)*"
     r"([\w<>\[\],.?]+)\s+(\w+)\s*(.*)$")
 _CS_IFACE_MEMBER_RE = re.compile(
-    r"^\s*([\w<>\[\],.?]+(?:\s*<[^>{}]*>)?)\s+(\w+)\s*(.*)$")
+    r"^\s*+([\w<>\[\],.?]++(?:\s*+<[^>{}]*+>)?)\s++(\w++)\s*+(.*)$")
 _CS_CTOR_RE = re.compile(r"^\s*public\s+(\w+)\s*\(([^)]*)\)")
 _CS_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 _CS_STRING_RE = re.compile(r'\$?@"(?:[^"]|"")*"|\$?"(?:\\.|[^"\\])*"'
@@ -4662,7 +4677,7 @@ def _api_breaking(old, new):
 
 
 def _version_tuple(text):
-    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    match = re.search(r"(\d++)\.(\d++)(?:\.(\d++))?", text or "")
     if not match:
         return None
     return tuple(int(g or 0) for g in match.groups())
