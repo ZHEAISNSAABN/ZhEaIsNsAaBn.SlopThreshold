@@ -266,6 +266,18 @@ each break - a stale note from a previous release excuses
 nothing. The `api-diff` feature group (minimal/full templates)
 writes the config starter; existing adopters get it as a pending
 decision, default off, and semi-smelly commits the config.
+Dead code and copied blocks face the same opt-in shape:
+`zh deadcode` (ST-GATE-09, in `check`/`pr` once agreed) warns on
+Python dead code — vulture when installed, else a built-in AST scan
+for unused private definitions and unused imports — and on
+normalized clone blocks across source files; a clone the diff
+introduces fails, pre-existing clones warn with both locations.
+Config (`min_clone_lines`, default 8; `allow` for names kept
+deliberately) lives in `zh.json` `"deadcode"` or
+`.slopthreshold/deadcode.json`; the `deadcode` feature group
+(minimal/full templates) writes the starter, existing adopters get
+it as a pending decision, default off, and semi-smelly commits the
+config because CI needs the same verdict.
 Hook and staged checks judge the change itself — findings on
 unchanged lines and repo-level checks untouched by the staged files
 do not block. If the repo already contains Arabic text, adopt
@@ -292,7 +304,8 @@ choices decide what adopt writes and where it lives:
   (stealth only: health/format stop-hook failures warn, not block),
   package-profile (minimal/full: preferred packages + usage rules
   copied whole; see [Package profiles](profiles.md)), licenses
-  (minimal/full: licence allow-list config, ST-DEP-13), api-diff
+  (minimal/full: licence allow-list config, ST-DEP-13), deadcode
+  (minimal/full: dead-code + duplication config, ST-GATE-09), api-diff
   (minimal/full: API breaking-change config, ST-API-10).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
