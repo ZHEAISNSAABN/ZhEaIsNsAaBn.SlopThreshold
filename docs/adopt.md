@@ -168,7 +168,13 @@ The debt registers follow the same discipline: tracked
 `baseline.json` counts may shrink freely, growth needs a
 `"reasons"` entry per grown check (adopt writes the adopt-time
 reasons; a purely local untracked baseline is machinery and is not
-graded), and type-exemption entries need a reason and only shrink
+graded). Debt can be refined per file and rule with optional
+`"entries"` (`check`/`file`/`rule`/`count`/`reason` beside
+`"counts"`; old baseline files parse unchanged) so grandfathered
+debt cannot move between files - each new or grown entry needs its
+own reason. `zh baseline` shows counts and entries and validates
+shape; `zh baseline add <check> <file> <rule> <count> --reason
+"..."` records one entry, and type-exemption entries need a reason and only shrink
 (graded by `zh types` in Python repos, by `zh suppressions`
 otherwise - one reporter, same rule). `zh doctor` reports the
 baseline/exemption state.
@@ -495,6 +501,22 @@ one-line `Generated with <tool>` footer; an agent never adds
 `Signed-off-by` (the human signs); session/log URL trailers
 (`Claude-Session`, `Agent-Logs-Url`) warn, because they can leak
 internal links into public/shared history.
+
+### Fresh-session review (optional stage)
+
+Deterministic gates cannot catch defects born from the author's own
+assumptions. The skill's optional fresh-session stage closes that gap:
+after `zh check`/`zh pr` pass, `zh review-pack --base <target>`
+generates a mechanical evidence pack (git facts, diff, guide rules the
+diff mentions plus the full rule index, check output — no author
+summary) for a reviewer session with no memory of writing the code.
+The reviewer works three lenses (correctness, silent failure, guide
+conflict); every finding is verified against the code
+(confirmed/refuted/nuanced) before anything is fixed, at most two
+rounds. Skip it for docs-only or small mechanical diffs; a repo opts
+out entirely with `"fresh_review": false` in `zh.json`. If no fresh
+session is possible, the review is labelled same-context, never
+presented as independent.
 
 ## 5. Keep it honest
 

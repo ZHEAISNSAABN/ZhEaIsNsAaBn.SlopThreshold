@@ -1122,8 +1122,7 @@ def _chars_detail(out):
 BASELINE_REL = ".slopthreshold/baseline.json"
 
 
-def _load_baseline():
-    """Adoption grandfathering counts, or {} when no baseline recorded."""
+def _load_baseline_data():
     path = pathlib.Path(BASELINE_REL)
     if not path.is_file():
         return {}
@@ -1131,15 +1130,55 @@ def _load_baseline():
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    counts = data.get("counts") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def _load_baseline():
+    """Adoption grandfathering counts, or {} when no baseline recorded."""
+    counts = _load_baseline_data().get("counts")
     return counts if isinstance(counts, dict) else {}
 
 
-def _baseline_covers(name, count):
-    """True when a whole-repo violation count is at/under the adopt-time
-    baseline: pre-existing debt is grandfathered, growth still fails."""
+def _baseline_entries(data=None):
+    """Per-file/per-rule entries: [{"check","file","rule","count",
+    "reason"}]. Optional beside "counts"; old files have none."""
+    entries = (data if data is not None
+               else _load_baseline_data()).get("entries")
+    if not isinstance(entries, list):
+        return []
+    return [e for e in entries if isinstance(e, dict)]
+
+
+def _baseline_entry_key(entry):
+    return (str(entry.get("check", "")), str(entry.get("file", "")),
+            str(entry.get("rule", "")))
+
+
+def _baseline_entry_covers(check, file, rule, count):
+    """True when a per-file/per-rule entry grandfathers count."""
+    for entry in _baseline_entries():
+        if _baseline_entry_key(entry) == (check, file, rule):
+            base = entry.get("count")
+            return isinstance(base, int) \
+                and not isinstance(base, bool) and count <= base
+    return False
+
+
+def _baseline_covers(name, count, file=None, rule=None):
+    """True when a violation count is at/under the baseline.
+    With file+rule, a matching entry decides (debt cannot move
+    between files); whole-repo counts use "counts", falling back
+    to the sum of that check's entries when no count recorded."""
+    if file is not None and rule is not None:
+        return _baseline_entry_covers(name, file, rule, count)
     base = _load_baseline().get(name)
-    return isinstance(base, int) and count <= base
+    if isinstance(base, int) and not isinstance(base, bool):
+        return count <= base
+    total = sum(e["count"] for e in _baseline_entries()
+                if e.get("check") == name
+                and isinstance(e.get("count"), int)
+                and not isinstance(e.get("count"), bool))
+    return total > 0 and count <= total
 
 
 def _chars_error_count(out):
@@ -3570,21 +3609,25 @@ def _suppression_file_problems(path, changed):
 
 
 def _parse_baseline_text(text):
-    """(counts, reasons, error) from baseline.json text.
+    """(counts, reasons, entries, error) from baseline.json text.
 
     Format v1 is {"version": 1, "counts": {check: n}}; governance
-    adds an optional "reasons": {check: "why"} beside it, so old
-    files parse unchanged and only growth needs a reason."""
+    adds optional "reasons": {check: "why"} and per-file/per-rule
+    "entries": [{"check","file","rule","count","reason"}] beside
+    it, so old files parse unchanged and only growth needs a
+    reason."""
     try:
         data = json.loads(text)
     except ValueError as exc:
-        return {}, {}, f"does not parse ({exc})"
+        return {}, {}, [], f"does not parse ({exc})"
     if not isinstance(data, dict):
-        return {}, {}, "must be a JSON object"
+        return {}, {}, [], "must be a JSON object"
     counts = data.get("counts")
     reasons = data.get("reasons")
+    entries = data.get("entries")
     return (counts if isinstance(counts, dict) else {},
-            reasons if isinstance(reasons, dict) else {}, "")
+            reasons if isinstance(reasons, dict) else {},
+            entries if isinstance(entries, list) else [], "")
 
 
 def _baseline_growth_problems(base):
@@ -3600,13 +3643,13 @@ def _baseline_growth_problems(base):
         return []
     if not path.is_file():
         return []  # deleted baseline: debt un-grandfathered, shrink
-    counts, reasons, error = _parse_baseline_text(
+    counts, reasons, entries, error = _parse_baseline_text(
         path.read_text(encoding="utf-8", errors="ignore"))
     if error:
         return [f"{BASELINE_REL} {error} ({_SUPPRESSION_RULE}: a "
                 "corrupt baseline grandfathers nothing; fix or "
                 "re-run zh adopt --force)"]
-    old_counts, _old_reasons, _err = _parse_baseline_text(
+    old_counts, _old_reasons, old_entries, _err = _parse_baseline_text(
         base_text or "{}")
     problems = []
     for name, count in sorted(counts.items()):
@@ -3623,6 +3666,61 @@ def _baseline_growth_problems(base):
                 f"{count} without a reason ({_SUPPRESSION_RULE}: "
                 f'add "reasons": {{"{name}": "why this debt is '
                 'grandfathered"}} or fix the violations)')
+    problems += _baseline_entry_problems(entries, old_entries,
+                                         reasons)
+    return problems
+
+
+def _baseline_entry_shape(entry):
+    if not isinstance(entry, dict):
+        return (f"{BASELINE_REL} entry is not an object "
+                f"({_SUPPRESSION_RULE})")
+    check, file, rule = _baseline_entry_key(entry)
+    if not check or not file or not rule:
+        return (f"{BASELINE_REL} entry needs check, file and "
+                f"rule ({_SUPPRESSION_RULE})")
+    count = entry.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) \
+            or count < 0:
+        return (f"{BASELINE_REL} entry {check} {file} {rule} "
+                "count is not a non-negative integer "
+                f"({_SUPPRESSION_RULE})")
+    return ""
+
+
+def _baseline_entry_problems(entries, old_entries, reasons):
+    """Per-entry shape + growth governance: a new or grown
+    file+rule entry needs its own reason (entry "reason", or
+    "reasons" keyed "check:file:rule"); shrink is free."""
+    old = {}
+    for entry in old_entries:
+        if isinstance(entry, dict) \
+                and isinstance(entry.get("count"), int):
+            old[_baseline_entry_key(entry)] = entry["count"]
+    problems = []
+    seen = set()
+    for entry in entries:
+        problem = _baseline_entry_shape(entry)
+        if problem:
+            problems.append(problem)
+            continue
+        check, file, rule = _baseline_entry_key(entry)
+        count = entry.get("count")
+        label = f"{check} {file} {rule}".strip()
+        if (check, file, rule) in seen:
+            problems.append(f"{BASELINE_REL} duplicate entry "
+                            f"{label} ({_SUPPRESSION_RULE})")
+            continue
+        seen.add((check, file, rule))
+        before = old.get((check, file, rule), 0)
+        reason = str(entry.get("reason", "")) or str(
+            reasons.get(f"{check}:{file}:{rule}", ""))
+        if count > before and not _is_reason(reason):
+            problems.append(
+                f"{BASELINE_REL} entry {label} grew {before} "
+                f"-> {count} without a reason "
+                f"({_SUPPRESSION_RULE}: add \"reason\" to the "
+                "entry or fix the violations)")
     return problems
 
 
@@ -3713,6 +3811,79 @@ def _doctor_suppressions_row():
     return result("suppressions", "pass",
                   "; ".join(parts) + "; growth needs a reason "
                   f"({_SUPPRESSION_RULE})")
+
+
+def check_baseline(args):
+    """zh baseline: show counts + per-file/per-rule entries and
+    validate shape; zh baseline add <check> <file> <rule>
+    <count> --reason "..." records one entry."""
+    if getattr(args, "kind", None) == "add":
+        return _baseline_add(args)
+    data = _load_baseline_data()
+    if not data:
+        return result("baseline", "skip",
+                      f"no {BASELINE_REL} recorded (zh adopt "
+                      "records one)")
+    counts = _load_baseline()
+    entries = _baseline_entries(data)
+    reasons = data.get("reasons")
+    problems = _baseline_entry_problems(
+        entries, entries,
+        reasons if isinstance(reasons, dict) else {})
+    parts = []
+    if counts:
+        parts.append("counts " + ", ".join(
+            f"{k} {v}" for k, v in sorted(counts.items())))
+    if entries:
+        parts.append(
+            f"{len(entries)} per-file/per-rule entries: "
+            + ", ".join(
+                f"{c} {f} {r} {e.get('count')}"
+                for e in entries
+                for c, f, r in [_baseline_entry_key(e)]))
+    if problems:
+        return result("baseline", "fail",
+                      "; ".join(problems[:10]))
+    return result("baseline", "pass",
+                  "; ".join(parts) or "empty baseline")
+
+
+def _baseline_add(args):
+    rest = [getattr(args, "msg_file", None),
+            *(getattr(args, "hook_files", []) or [])]
+    if len(rest) < 4 or not _is_reason(
+            str(getattr(args, "reason", "") or "")):
+        return result(
+            "baseline", "fail",
+            "usage: zh baseline add <check> <file> <rule> "
+            "<count> --reason \"why this debt is "
+            "grandfathered\"")
+    check, file, rule = str(rest[0]), str(rest[1]), str(rest[2])
+    try:
+        count = int(rest[3])
+    except (TypeError, ValueError):
+        count = -1
+    if count < 0:
+        return result("baseline", "fail",
+                      "count must be a non-negative integer")
+    data = _load_baseline_data()
+    entries = [e for e in _baseline_entries(data)
+               if _baseline_entry_key(e) != (check, file, rule)]
+    entries.append({"check": check, "file": file, "rule": rule,
+                    "count": count, "reason": args.reason})
+    data.setdefault("version", 1)
+    data["entries"] = sorted(entries, key=_baseline_entry_key)
+    root = pathlib.Path.cwd().resolve()
+    path = (root / BASELINE_REL).resolve()
+    if root not in path.parents:
+        return result("baseline", "fail",
+                      "baseline path escapes the repo root")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n",
+                    encoding="utf-8")
+    return result("baseline", "pass",
+                  f"recorded {check} {file} {rule} {count} "
+                  f"in {BASELINE_REL}")
 
 
 
@@ -6423,6 +6594,7 @@ GRANULAR = {
     "deps": check_deps,
     "agent-config": check_agent_config,
     "suppressions": check_suppressions,
+    "baseline": check_baseline,
     "licenses": check_licenses,
     "deadcode": check_deadcode,
     "complexity": check_complexity,
@@ -10603,14 +10775,19 @@ def _doctor_contract_row():
 
 def _doctor_baseline_row():
     counts = _load_baseline()
-    if not counts:
+    entries = _baseline_entries()
+    if not counts and not entries:
         return result("baseline", "skip",
                       "no adoption baseline (zh adopt records one; "
                       "--force re-baselines)")
-    detail = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+    detail = ", ".join(
+        f"{k} {v}" for k, v in sorted(counts.items()))
+    if entries:
+        detail += (", " if detail else "") + \
+            f"{len(entries)} per-file/per-rule entries"
     return result("baseline", "pass",
-                  f"grandfathered at adopt time: {detail} "
-                  f"({BASELINE_REL})")
+                  f"grandfathered: {detail} ({BASELINE_REL}; "
+                  "zh baseline shows entries)")
 
 
 def _doctor_guide_row():
@@ -12652,6 +12829,7 @@ def _build_parser():
                     help="deps: also verify new packages exist on "
                     "PyPI (default gate is offline; ZH_ONLINE=1 "
                     "does the same)")
+    ap.add_argument("--reason", help="baseline add: why this debt is grandfathered (required)")
     ap.add_argument("--base", help="base ref to diff against - review-pack: branch, tag or commit SHA (default HEAD; use the target branch for PR review); health: base for changed-pin grading (default merge-base origin/Dev, else HEAD)")
     ap.add_argument("--out", help="review-pack: pack output path (default .slopthreshold/review-pack.md)")
     ap.add_argument("--max-bytes", type=int, help="review-pack: diff byte cap (default 60000)")
