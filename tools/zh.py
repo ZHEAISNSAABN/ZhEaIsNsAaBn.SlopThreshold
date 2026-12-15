@@ -2925,7 +2925,7 @@ def check_git(args):
 
 _AGENT_ROOT_FILES = (AGENTS_MD_NAME, CLAUDE_MD_NAME, MCP_JSON_NAME)
 _AGENT_DIRS = (".claude", ".codex", ".cursor")
-_AGENT_SKIP_DIRS = {".git", "node_modules", ".venv", ".venv-tools",
+_AGENT_SKIP_DIRS = {".git", "node_modules", VENV_DIR, VENV_TOOLS_DIR,
                     "__pycache__"}
 _AGENT_BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico",
                           ".pdf", ".zip", ".gz", ".woff", ".woff2",
@@ -3707,18 +3707,20 @@ def _doctor_suppressions_row():
 
 _LICENSE_RULE = "ST-DEP-13"
 LICENSES_REL = ".slopthreshold/licenses.json"
+_APACHE_2 = "Apache-2.0"
+_MPL_2 = "MPL-2.0"
 _DEFAULT_ALLOWED_LICENSES = frozenset({
-    "MIT", "Apache-2.0", "BSD", "BSD-2-Clause", "BSD-3-Clause",
-    "ISC", "MPL-2.0"})
+    "MIT", _APACHE_2, "BSD", "BSD-2-Clause", "BSD-3-Clause",
+    "ISC", _MPL_2})
 _COPYLEFT_MARKERS = ("GPL", "AGPL", "SSPL", "LGPL", "EPL", "EUPL",
                      "CDDL")
 _LICENSE_ALIASES = {
-    "apache 2.0": "Apache-2.0", "apache-2": "Apache-2.0",
-    "apache license 2.0": "Apache-2.0", "apache": "Apache-2.0",
+    "apache 2.0": _APACHE_2, "apache-2": _APACHE_2,
+    "apache license 2.0": _APACHE_2, "apache": _APACHE_2,
     "mit license": "MIT", "the mit license": "MIT",
     "bsd license": "BSD", "bsd-2": "BSD-2-Clause",
-    "bsd-3": "BSD-3-Clause", "mplv2": "MPL-2.0",
-    "mozilla public license 2.0": "MPL-2.0",
+    "bsd-3": "BSD-3-Clause", "mplv2": _MPL_2,
+    "mozilla public license 2.0": _MPL_2,
     "python software foundation": "PSF-2.0",
     "psf": "PSF-2.0",
 }
@@ -3874,7 +3876,7 @@ def _dist_info_license(name, root):
     """License from a repo-local venv dist-info, or ''."""
     bases = [pathlib.Path(), pathlib.Path(root)]
     for base in bases:
-        for venv in (VENV_DIR, VENV_TOOLS_DIR, ".venv"):
+        for venv in (VENV_DIR, VENV_TOOLS_DIR):
             pattern = f"{venv}/lib/*/site-packages/" \
                       f"{name.replace('-', '_')}*.dist-info/METADATA"
             for meta in sorted(base.glob(pattern)):
@@ -3978,6 +3980,61 @@ def _package_license(name, info):
     return _nuget_license(name, detail)
 
 
+def _or_verdict(value, rhs):
+    if True in (value, rhs):
+        return True
+    if None in (value, rhs):
+        return None
+    return False
+
+
+def _and_verdict(value, rhs):
+    if False in (value, rhs):
+        return False
+    if None in (value, rhs):
+        return None
+    return True
+
+
+def _peek_token(tokens, pos):
+    return tokens[pos[0]] if pos[0] < len(tokens) else ""
+
+
+def _parse_license_or(tokens, pos, allowed):
+    value = _parse_license_and(tokens, pos, allowed)
+    while _peek_token(tokens, pos).upper() == "OR":
+        pos[0] += 1
+        value = _or_verdict(
+            value, _parse_license_and(tokens, pos, allowed))
+    return value
+
+
+def _parse_license_and(tokens, pos, allowed):
+    value = _parse_license_atom(tokens, pos, allowed)
+    while _peek_token(tokens, pos).upper() in ("AND", "WITH"):
+        op = _peek_token(tokens, pos).upper()
+        pos[0] += 1
+        rhs = _parse_license_atom(tokens, pos, allowed)
+        if op == "AND":
+            value = _and_verdict(value, rhs)
+    return value
+
+
+def _parse_license_atom(tokens, pos, allowed):
+    word = _peek_token(tokens, pos)
+    if word == "(":
+        pos[0] += 1
+        value = _parse_license_or(tokens, pos, allowed)
+        if _peek_token(tokens, pos) == ")":
+            pos[0] += 1
+        return value
+    pos[0] += 1
+    norm = _norm_license(word)
+    if not norm:
+        return None
+    return norm in allowed
+
+
 def _expression_allowed(expression, allowed):
     """SPDX expression verdict: OR needs one allowed branch, AND
     needs every branch; WITH exception does not change the base
@@ -3985,47 +4042,7 @@ def _expression_allowed(expression, allowed):
     tokens = re.findall(r"\(|\)|[A-Za-z0-9.+:-]+", expression)
     if not tokens:
         return None
-    pos = [0]
-
-    def peek():
-        return tokens[pos[0]] if pos[0] < len(tokens) else ""
-
-    def parse_or():
-        value = parse_and()
-        while peek().upper() == "OR":
-            pos[0] += 1
-            rhs = parse_and()
-            value = True if True in (value, rhs) else \
-                (None if None in (value, rhs) else False)
-        return value
-
-    def parse_and():
-        value = parse_atom()
-        while peek().upper() in ("AND", "WITH"):
-            op = peek().upper()
-            pos[0] += 1
-            rhs = parse_atom()
-            if op == "WITH":
-                continue
-            value = False if False in (value, rhs) else \
-                (None if None in (value, rhs) else True)
-        return value
-
-    def parse_atom():
-        word = peek()
-        if word == "(":
-            pos[0] += 1
-            value = parse_or()
-            if peek() == ")":
-                pos[0] += 1
-            return value
-        pos[0] += 1
-        norm = _norm_license(word)
-        if not norm:
-            return None
-        return norm in allowed
-
-    return parse_or()
+    return _parse_license_or(tokens, [0], allowed)
 
 
 def _is_copyleft(expression):
