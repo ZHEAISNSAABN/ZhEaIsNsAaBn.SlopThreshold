@@ -292,13 +292,17 @@ def _zh_config_shape_error(config):
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
-    stats = config.get("stats")
-    if stats is not None and not (
-            isinstance(stats, dict)
-            and isinstance(stats.get("enabled", False), bool)):
-        return 'zh.json stats must be {"enabled": true|false}'
-    return _profiles_shape_error(config.get("profiles")) or \
+    return _stats_shape_error(config.get("stats")) or \
+        _profiles_shape_error(config.get("profiles")) or \
         _adopt_prefs_shape_error(config.get("adopt"))
+
+
+def _stats_shape_error(stats):
+    if stats is None or (isinstance(stats, dict)
+                         and isinstance(
+                             stats.get("enabled", False), bool)):
+        return ""
+    return 'zh.json stats must be {"enabled": true|false}'
 
 
 def _profiles_shape_error(profiles):
@@ -6995,14 +6999,14 @@ def cmd_stats(args):
                       for gate in sorted(counts)},
         }
         print(json.dumps(payload, indent=1))
-        return 0
+        return 1 if invalid else 0
     if not total:
         state = "enabled, no runs recorded yet" if _stats_enabled() \
             else "recording is off (opt in with zh.json " \
                  '"stats": {"enabled": true} or ZH_STATS=1)'
         print(f"stats: {state}; log is {STATS_REL} "
               "(local only, never uploaded).")
-        return 0
+        return 1 if invalid else 0
     print(f"stats: {total} gate result(s) from {STATS_REL} "
           "(local only, never uploaded)")
     print(f"{'gate':16} {'pass':>6} {'warn':>6} {'skip':>6} "
@@ -7014,7 +7018,7 @@ def cmd_stats(args):
               f"{sum(row.values()):6}")
     if invalid:
         print(f"stats: {invalid} invalid line(s) ignored.")
-    return 0
+    return 1 if invalid else 0
 
 
 def _doctor_stats_row():
