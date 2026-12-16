@@ -9,17 +9,18 @@
 **The threshold slop doesn't cross.**
 
 SlopThreshold keeps code quality from depending on who reviewed the
-change. It writes the rules down (one style guide, 296 rules), makes
+change. It writes the rules down (one style guide, 332 rules), makes
 most of them automatic (editor packs, hooks, CI gates), and reviews
 the rest with an AI skill that reports only judgment calls.
 
 Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
 
-> **Status:** 2.5.0 is in preparation on Dev/UAT; 2.4.0 is still
-> the live release on PyPI until 2.5.0 publishes. Python support,
-> the `zh types` / `zh deps` / `zh agent-config` gates, diff-scoped
-> stop hooks and package profiles ship in 2.5.0 and are not in the
-> 2.4.0 package; where this README describes them, it describes
+> **Status:** 2.6.0 is in preparation on Dev/UAT; 2.5.0 is still
+> the live release on PyPI until 2.6.0 publishes. The new gates
+> (suppressions, docs-drift, licenses, deadcode, api-diff,
+> complexity, packaging, flaky, mutation), Python and Angular rule
+> IDs, and the Python 3.11 floor ship in 2.6.0 and are not in the
+> 2.5.0 package; where this README describes them, it describes
 > the upcoming release.
 
 ## Start here
@@ -42,7 +43,7 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    Swap `-s slopthreshold-review` for your edition.
 3. **Run your first review:** open your AI tool in the repo and ask
    "Review this pull request with SlopThreshold."
-4. **Install the `zh` CLI** (2.5.0). Bootstrap once, then plain
+4. **Install the `zh` CLI** (2.6.0). Bootstrap once, then plain
    `zh` works anywhere:
 
    ```bash
@@ -100,6 +101,30 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    review CODEOWNERS forces — adopt's `codeowners` group covers
    `AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.claude/`, `.codex/`
    and `.cursor/rules/` beside workflows and gate wiring.
+   `zh suppressions` (ST-GATE-07, all stacks, in
+   `check`/`pr`/`release`) governs the escape hatches: a
+   suppression added in the diff names its rules and carries a
+   justification on the line or directly above, blanket forms
+   (uncoded `noqa`, rule-less `eslint-disable`, `@ts-nocheck`)
+   fail outright, and baseline growth records its reason -
+   pre-existing suppressions are judged when touched, not swept.
+   `zh licenses` (ST-DEP-13) judges declared dependencies
+   (Python, npm, NuGet) against a permissive allow-list
+   (MIT/Apache-2.0/BSD/ISC/MPL-2.0) from local metadata only:
+   unknown licences warn, copyleft fails unless explicitly
+   allowed with a reason. `zh api-diff` (ST-API-10, opt-in, in
+   `pr`/`release`) diffs the public Python/C# surface of touched
+   files against the base ref: removed, renamed or
+   signature-changed public members fail unless a major version
+   step or a changed breaking-changes note names them; additions
+   pass. `zh packaging` (ST-DEP-14, opt-in, in
+   `check`/`release`) validates manifest completeness
+   (pyproject/package.json name, version, licence) and grades
+   declared runtime floors (`requires-python`, `engines.node`,
+   `TargetFramework`) against a dated EOL table: past EOL
+   fails, EOL within six months warns, a deliberate exception
+   needs a recorded reason; Dockerfile bases and workflow
+   actions must be pinned.
    A feature group added in a newer version arrives as a pending
    decision, default off — updates never add anything you did not
    agree to. Package profiles (`zh adopt --profile <name>`,

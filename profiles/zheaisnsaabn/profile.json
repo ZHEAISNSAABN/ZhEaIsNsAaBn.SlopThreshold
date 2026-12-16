@@ -1,33 +1,47 @@
 {
   "name": "zheaisnsaabn",
-  "version": 1,
-  "description": "ZhEaIsNsAaBn Essentials packages",
+  "version": 2,
+  "description": "ZhEaIsNsAaBn Essentials and EFCore packages",
   "packages": [
     {
       "id": "ZhEaIsNsAaBn.LayerResponse",
       "version": "0.9.2",
       "ecosystem": "nuget",
       "purpose": "Result/response pattern for service layers",
-      "namespaces": ["ZhEaIsNsAaBn.LayerResponse"],
-      "replaces": ["throwing exceptions for expected failures", "hand-rolled result types"],
+      "namespaces": [
+        "ZhEaIsNsAaBn.LayerResponse"
+      ],
+      "replaces": [
+        "throwing exceptions for expected failures",
+        "hand-rolled result types"
+      ],
       "status": "stable"
     },
     {
-      "id": "ZhEaIsNsAaBn.APIResponses",
+      "id": "ZhEaIsNsAaBn.AspNetCore.APIResponses",
       "version": "0.9.1",
       "ecosystem": "nuget",
       "purpose": "HTTP response envelope",
-      "namespaces": ["ZhEaIsNsAaBn.APIResponses"],
-      "replaces": ["ad-hoc anonymous error objects", "bare DTO returns"],
+      "namespaces": [
+        "ZhEaIsNsAaBn.AspNetCore.APIResponses"
+      ],
+      "replaces": [
+        "ad-hoc anonymous error objects",
+        "bare DTO returns"
+      ],
       "status": "stable"
     },
     {
-      "id": "ZhEaIsNsAaBn.ExceptionHandlers",
+      "id": "ZhEaIsNsAaBn.AspNetCore.ExceptionHandlers",
       "version": "0.9.1",
       "ecosystem": "nuget",
       "purpose": "Exception to envelope mapping",
-      "namespaces": ["ZhEaIsNsAaBn.ExceptionHandlers"],
-      "replaces": ["hand-written exception middleware"],
+      "namespaces": [
+        "ZhEaIsNsAaBn.AspNetCore.ExceptionHandlers"
+      ],
+      "replaces": [
+        "hand-written exception middleware"
+      ],
       "status": "stable"
     },
     {
@@ -35,29 +49,133 @@
       "version": "0.9.0",
       "ecosystem": "nuget",
       "purpose": "Logging, lean sinks, redaction",
-      "namespaces": ["ZhEaIsNsAaBn.Serilog.BasicLog"],
-      "replaces": ["hand-redacted log calls"],
-      "notes": "Prerelease; not yet on the public feed.",
-      "status": "prerelease"
+      "namespaces": [
+        "ZhEaIsNsAaBn.Serilog.BasicLog"
+      ],
+      "replaces": [
+        "hand-redacted log calls"
+      ],
+      "status": "stable"
     },
     {
       "id": "ZhEaIsNsAaBn.OpenAPI.Basics",
       "version": "0.9.0",
       "ecosystem": "nuget",
       "purpose": "OpenAPI on native Microsoft.AspNetCore.OpenApi",
-      "namespaces": ["ZhEaIsNsAaBn.OpenAPI.Basics"],
-      "replaces": ["Swashbuckle wiring"],
-      "notes": "net10.0-only. Prerelease; not yet on the public feed.",
-      "status": "prerelease"
+      "namespaces": [
+        "ZhEaIsNsAaBn.OpenAPI.Basics"
+      ],
+      "replaces": [
+        "Swashbuckle wiring"
+      ],
+      "notes": "net10.0-only.",
+      "status": "stable"
     },
     {
       "id": "ZhEaIsNsAaBn.Domain",
       "version": "0.9.0",
       "ecosystem": "nuget",
       "purpose": "Domain contracts and attributes only",
-      "namespaces": ["ZhEaIsNsAaBn.Domain"],
-      "notes": "Prerelease; not yet on the public feed.",
-      "status": "prerelease"
+      "namespaces": [
+        "ZhEaIsNsAaBn.Domain"
+      ],
+      "status": "stable"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.EFCore",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "Provider-neutral EF Core building blocks: base DbContexts, auditing, soft delete, classified errors",
+      "namespaces": [
+        "ZhEaIsNsAaBn.EFCore"
+      ],
+      "replaces": [
+        "hand-rolled DbContext base classes",
+        "raw DbUpdateException handling"
+      ],
+      "notes": "Not yet on nuget.org (verified 2026-12-15); 0.9.0 is the planned first version.",
+      "status": "planned"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.EFCore.SqlServer",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "SQL Server provider for ZhEaIsNsAaBn.EFCore, registered per DbContext with WithSqlServer()",
+      "namespaces": [
+        "ZhEaIsNsAaBn.EFCore.SqlServer"
+      ],
+      "replaces": [
+        "hand-written SQL error-number switches"
+      ],
+      "notes": "Not yet on nuget.org (verified 2026-12-15); 0.9.0 is the planned first version.",
+      "status": "planned"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.ViewModels",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "Shared models: paged results and sort direction, zero dependencies",
+      "replaces": [
+        "per-project PagedResult copies"
+      ],
+      "notes": "Not yet on nuget.org (verified 2026-12-15); 0.9.0 is the planned first version.",
+      "status": "planned"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.AspNetCore.ExceptionHandlers.EFCore",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "Maps EF Core database exceptions to the BaseResponse envelope",
+      "namespaces": [
+        "ZhEaIsNsAaBn.AspNetCore.ExceptionHandlers.EFCore"
+      ],
+      "replaces": [
+        "hand-written DbUpdateException middleware"
+      ],
+      "notes": "Not yet on nuget.org (verified 2026-12-15); 0.9.0 is the planned first version.",
+      "status": "planned"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.EFCore.PhoneNumbers",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "Opt-in libphonenumber PhoneNumber storage as E.164 text, configurable default region",
+      "namespaces": [
+        "ZhEaIsNsAaBn.EFCore"
+      ],
+      "replaces": [
+        "hand-rolled phone parsing and storage"
+      ],
+      "notes": "Not yet on nuget.org (verified 2026-12-15); 0.9.0 is the planned first version.",
+      "status": "planned"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.EFCore.Identity",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "Opt-in ASP.NET Core Identity base DbContexts with shared model conventions",
+      "namespaces": [
+        "ZhEaIsNsAaBn.EFCore"
+      ],
+      "replaces": [
+        "copy-pasted Identity DbContext setup"
+      ],
+      "notes": "Not yet on nuget.org (verified 2026-12-15); 0.9.0 is the planned first version.",
+      "status": "planned"
+    },
+    {
+      "id": "ZhEaIsNsAaBn.APPSettings",
+      "version": "0.9.0",
+      "ecosystem": "nuget",
+      "purpose": "Per-environment application settings values with UAT fallback, zero dependencies",
+      "namespaces": [
+        "ZhEaIsNsAaBn.APPSettings"
+      ],
+      "replaces": [
+        "scattered environment if/else config reads"
+      ],
+      "notes": "Not yet on nuget.org (verified 2026-12-15); 0.9.0 is the planned first version.",
+      "status": "planned"
     }
   ]
 }

@@ -34,6 +34,13 @@ zh adopt frontend   # a web frontend
 zh adopt python     # a Python repo
 ```
 
+With no recorded preferences and no `--template`/`--smell`, a bare
+`zh adopt` opens the interactive checkbox editor on a TTY; without
+a TTY (or with `--plan`) it uses the safe default **stealth x
+non-smelly** — nothing committed — and says so in the plan. It
+never defaults to committing artifacts into a shared repo; choose
+explicitly with `--template`/`--smell` for anything visible.
+
 With no kind, adopt detects: a repo with `pyproject.toml` /
 `requirements*.txt` / `setup.py`, mostly `.py` files and no
 `.sln`/`.csproj` adopts as **python**. Python adoption writes a
@@ -142,6 +149,43 @@ was already decided; the new paths ride it), and re-running
 reports the agent-config files found and whether CODEOWNERS covers
 the agent paths.
 
+Every repo also gets suppression governance, `zh suppressions`
+(in `check`, `pr` and `release`, all stacks; no adopt group and no
+files written, so existing adopters gain it on update with no
+pending decision - diff-scoping means only their next unjustified
+suppression fails, never legacy debt). A suppression the diff
+introduces must name the rule(s) it silences and carry a
+justification on the same line or in the comment directly above:
+coded `noqa` / `type: ignore` / `pyright: ignore`, `#pragma warning
+disable CSxxxx`, `eslint-disable` / `stylelint-disable` with rule
+names, `@ts-ignore` / `@ts-expect-error` and `NOSONAR` with a
+reason, `SuppressMessage` with its `Justification`. Blanket forms
+fail outright - uncoded `noqa` or `type: ignore`, `#pragma warning
+disable` with codes omitted, rule-less `eslint-disable`, `@ts-nocheck`,
+file-level `mypy: ignore-errors` - because they silence rules
+nobody has seen yet. A one-word reason ("legacy") is not a reason.
+The debt registers follow the same discipline: tracked
+`baseline.json` counts may shrink freely, growth needs a
+`"reasons"` entry per grown check (adopt writes the adopt-time
+reasons; a purely local untracked baseline is machinery and is not
+graded). Debt can be refined per file and rule with optional
+`"entries"` (`check`/`file`/`rule`/`count`/`reason` beside
+`"counts"`; old baseline files parse unchanged) so grandfathered
+debt cannot move between files - each new or grown entry needs its
+own reason. `zh baseline` shows counts and entries and validates
+shape; `zh baseline add <check> <file> <rule> <count> --reason
+"..."` records one entry, and type-exemption entries need a reason and only shrink
+(graded by `zh types` in Python repos, by `zh suppressions`
+otherwise - one reporter, same rule). `zh doctor` reports the
+baseline/exemption state.
+
+Every repo also gets the docs-drift gate, `zh docs-drift` (in
+`check` and `pr`; no adopt group, no files written): mechanically
+checkable README/docs claims - guide rule count, `VERSION` stamps
+and install pins, `zh` subcommand names, adopt `--template`/`--smell`
+values - must match reality (ST-GATE-08). Count/version/unknown
+mismatches fail; an undocumented command only warns.
+
 The adopted `ruff.toml` pins an **explicit rule selection** (E/F
 basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
 RUF, I) — never `ALL` and never Ruff's defaults, which widened
@@ -192,6 +236,116 @@ Adopt also records a violation baseline in
 `.slopthreshold/baseline.json`: pre-existing chars/format/health debt is
 grandfathered and whole-repo checks fail only when the count grows
 (`zh adopt --force` re-baselines; `zh doctor` shows the baseline).
+Baseline entries carry a `"reasons"` record: counts may shrink
+freely, but growth without a recorded reason fails `zh suppressions`
+(ST-GATE-07).
+Declared dependencies also face a licence allow-list gate,
+`zh licenses` (ST-DEP-13, in `check`/`pr`/`release` once agreed):
+Python (`pyproject.toml`/`requirements*.txt`), npm (`package.json`)
+and NuGet (`PackageReference`) declarations are judged against the
+default permissive set (MIT, Apache-2.0, BSD, ISC, MPL-2.0) using
+local metadata only — installed dist-info, `node_modules`, the NuGet
+global-packages cache. A licence that cannot be determined offline
+warns, never fails; copyleft (GPL/AGPL/SSPL/LGPL) and any unlisted
+licence fail unless explicitly allowed in `zh.json` `"licenses"` or
+`.slopthreshold/licenses.json`: `"allow"` adds SPDX ids,
+`"allow_packages"` names one package with a reason. The `licenses`
+feature group (minimal/full templates) writes the config starter;
+existing adopters get it as a pending decision, default off, and
+semi-smelly commits the config because CI needs the same verdict.
+Public API breaks face the same declared-or-fail discipline:
+`zh api-diff` (ST-API-10, opt-in, in `pr`/`release` once agreed)
+snapshots the public surface of the Python/C# files a diff
+touches against the base ref - Python via AST (`__all__` when
+declared, else public top-level names, public class members and
+`__init__`), C# regex-light (public types and members, interface
+members without the modifier; enum members and nested types are
+approximate). Removed or renamed members and incompatible
+signature changes fail; additions and new optional parameters
+pass. A break is covered only by a major version step in
+`VERSION`, `pyproject.toml`, `package.json` or
+`Directory.Build.props` (0.x: a minor step), or by a
+breaking-changes note (`.slopthreshold/breaking-changes.md` by
+default, configurable in `.slopthreshold/api-diff.json` or
+`zh.json` `"api_diff"`) that changed in the same diff and names
+each break - a stale note from a previous release excuses
+nothing. The `api-diff` feature group (minimal/full templates)
+writes the config starter; existing adopters get it as a pending
+decision, default off, and semi-smelly commits the config.
+Dead code and copied blocks face the same opt-in shape:
+`zh deadcode` (ST-GATE-09, in `check`/`pr` once agreed) warns on
+Python dead code — vulture when installed, else a built-in AST scan
+for unused private definitions and unused imports — and on
+normalized clone blocks across source files; a clone the diff
+introduces fails, pre-existing clones warn with both locations.
+Config (`min_clone_lines`, default 8; `allow` for names kept
+deliberately) lives in `zh.json` `"deadcode"` or
+`.slopthreshold/deadcode.json`; the `deadcode` feature group
+(minimal/full templates) writes the starter, existing adopters get
+it as a pending decision, default off, and semi-smelly commits the
+config because CI needs the same verdict.
+Packaging and runtime end-of-life face the same opt-in shape:
+`zh packaging` (ST-DEP-14, in `check`/`release` once agreed)
+validates manifest completeness — `pyproject.toml`
+name/version/readme/licence, `package.json`
+name/version/licence (or `private`) — and grades the declared
+runtime floors against a dated EOL table: `requires-python`,
+`engines.node` and `TargetFramework` past end-of-life fail, EOL
+within six months warns. Dockerfile base images must be pinned
+to a version tag or digest (never `latest`), and workflow
+actions by full SHA (ST-CI-01). A deliberate EOL runtime is
+allowed per target with a reason in `zh.json` `"packaging"` or
+`.slopthreshold/packaging.json`; the `packaging` feature group
+(minimal/full templates) writes the starter, existing adopters
+get it as a pending decision, default off, and semi-smelly
+commits the config because CI needs the same verdict.
+Complexity faces the same opt-in shape: `zh complexity`
+(ST-GATE-10, in `check`/`pr` once agreed) measures cyclomatic
+complexity, nesting depth and length per function — Python from
+the AST (nested functions judged on their own), C# regex-light
+(brace-matched bodies, keyword-counted branches). Defaults are
+cyclomatic 10, nesting 4, length 80; config (`max_cyclomatic`,
+`max_depth`, `max_length`, `allow`) lives in `zh.json`
+`"complexity"` or `.slopthreshold/complexity.json`. A new or
+changed function over a threshold fails; pre-existing findings
+warn, a baseline count at or above them grandfathers them, and
+growth past the baseline fails. The `complexity` feature group
+(minimal/full templates) writes the starter, existing adopters
+get it as a pending decision, default off, and semi-smelly
+commits the config because CI needs the same verdict.
+Flaky tests face the same opt-in shape: `zh flaky`
+(ST-GATE-12, in `check`/`pr` once agreed) warns on static
+heuristics in test sources — sleep, wall clock, unseeded random,
+real network, order-dependence markers, shared mutable state or
+session/module fixtures — and grades the recorded CI history in
+`.slopthreshold/flaky.json`: a test whose recorded runs flip
+between pass and fail is flagged by name, quarantine entries park
+a test only with a reason and an expiry date, and an expired
+quarantine fails. The `flaky` feature group (minimal/full
+templates) writes the starter, existing adopters get it as a
+pending decision, default off, and semi-smelly commits the file
+because CI needs the same verdict.
+Mutation testing faces the same opt-in shape with a slower
+cadence: `zh mutation` (ST-GATE-11, in `release` once agreed,
+never in `pr`) runs the repo's own engine — mutmut when
+installed for Python, Stryker when configured for .NET/JS,
+neither present skips with the reason named. It mutates the
+configured `paths`, else source files changed vs the base ref.
+The default threshold 60 only warns; an explicitly configured
+`min_score` (in `zh.json` `"mutation"` or
+`.slopthreshold/mutation.json`) fails below it. Run it nightly
+in CI as well as at release; the `mutation` feature group
+(minimal/full templates) writes the starter, existing adopters
+get it as a pending decision, default off, and semi-smelly
+commits the config because CI needs the same verdict.
+Gate outcome counts are local-only and opt-in: set
+`"stats": {"enabled": true}` in `zh.json` (or run with
+`ZH_STATS=1`) and each granular/composite gate result appends
+one line — timestamp, gate, status, never detail text or paths —
+to `.slopthreshold/stats.jsonl`. Nothing is uploaded, ever;
+`zh stats` prints the per-gate pass/warn/skip/fail counts
+(`--json` for machines) and `zh doctor` shows whether recording
+is on. The log is local state, excluded like the baseline.
 Hook and staged checks judge the change itself — findings on
 unchanged lines and repo-level checks untouched by the staged files
 do not block. If the repo already contains Arabic text, adopt
@@ -217,7 +371,13 @@ choices decide what adopt writes and where it lives:
   style guide, skill install, python-types, legacy-warn
   (stealth only: health/format stop-hook failures warn, not block),
   package-profile (minimal/full: preferred packages + usage rules
-  copied whole; see [Package profiles](profiles.md)).
+  copied whole; see [Package profiles](profiles.md)), licenses
+  (minimal/full: licence allow-list config, ST-DEP-13), deadcode
+  (minimal/full: dead-code + duplication config, ST-GATE-09),
+  complexity (minimal/full: complexity config, ST-GATE-10),
+  mutation (minimal/full: mutation config, ST-GATE-11), flaky
+  (minimal/full: flaky history + quarantine, ST-GATE-12), api-diff
+  (minimal/full: API breaking-change config, ST-API-10).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
   contract — `zh.json`, the project style guide and `.editorconfig` —
@@ -341,13 +501,42 @@ invent around.
 ## 4. Check and gate
 
 ```bash
-zh check   # tags, characters, CI config, package health, format, lint, secrets, drift, types, deps, agent-config
+zh check   # tags, characters, CI config, package health, format, lint, secrets, drift, types, deps, agent-config, suppressions, docs-drift
 zh pr      # zh check + build + test — what CI runs
 ```
 
 Wire `zh pr` (or the copied quality workflow) into CI so the gate
 runs on every pull request. The hooks `zh adopt` installs run the
 same checks locally at commit and push time; CI stays the hard gate.
+
+Commit and PR messages disclose the minimum (ST-GIT-11): feature-level
+what and why, no settings keys, deploy prerequisites, or security
+mechanics — history is permanent. Keep any PR template to summary,
+risk, and test evidence; sensitive detail goes through a private
+channel. `zh msg` warns on settings-like tokens and over-long bodies.
+
+Attribution completes the same discipline (ST-GIT-10): agent-written
+commits carry a recognized attribution trailer and PR descriptions a
+one-line `Generated with <tool>` footer; an agent never adds
+`Signed-off-by` (the human signs); session/log URL trailers
+(`Claude-Session`, `Agent-Logs-Url`) warn, because they can leak
+internal links into public/shared history.
+
+### Fresh-session review (optional stage)
+
+Deterministic gates cannot catch defects born from the author's own
+assumptions. The skill's optional fresh-session stage closes that gap:
+after `zh check`/`zh pr` pass, `zh review-pack --base <target>`
+generates a mechanical evidence pack (git facts, diff, guide rules the
+diff mentions plus the full rule index, check output — no author
+summary) for a reviewer session with no memory of writing the code.
+The reviewer works three lenses (correctness, silent failure, guide
+conflict); every finding is verified against the code
+(confirmed/refuted/nuanced) before anything is fixed, at most two
+rounds. Skip it for docs-only or small mechanical diffs; a repo opts
+out entirely with `"fresh_review": false` in `zh.json`. If no fresh
+session is possible, the review is labelled same-context, never
+presented as independent.
 
 ## 5. Keep it honest
 

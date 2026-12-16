@@ -4,12 +4,18 @@
   href: choose-edition.md
 - name: Install
   href: install.md
+- name: Quickstart (5 minutes)
+  href: quickstart.md
 - name: First review
   href: first-review.md
 - name: Adopt in a repo
   href: adopt.md
 - name: Package profiles
   href: profiles.md
+- name: Security and provenance
+  href: security.md
+- name: Live proofs
+  href: live-proofs.md
 - name: SonarQube
   href: sonar.md
 - name: Troubleshooting

@@ -61,6 +61,17 @@ class TestHook(unittest.TestCase):
             self.assertEqual(zh.hook(a), 0)
         self.assertIn("ST-CI-01", buf.getvalue())
 
+    def test_context_prints_python_rule_ids(self):
+        f = self._file("a.py", "x = 1\n")
+        a = Args()
+        a.hook_files = [f]
+        a.context = True
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            self.assertEqual(zh.hook(a), 0)
+        self.assertIn("ST-PY-03", buf.getvalue())
+        self.assertIn("ST-PY-06", buf.getvalue())
+
     def test_claude_payload_parsing(self):
         payload = json.dumps({"tool_input": {"file_path": "/tmp/x.cs"}})
         a = Args()

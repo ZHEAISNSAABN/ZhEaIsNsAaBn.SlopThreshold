@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,7 +7,7 @@ name = "zheaisnsaabn"
 dynamic = ["version"]
 description = "ZhEaIsNsAaBn - house tools for .NET and frontend development. Meta-package: installs SlopThreshold, the code-quality enforcement system."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Hassan Mohamed Ragai" }]
 dependencies = ["slopthreshold"]

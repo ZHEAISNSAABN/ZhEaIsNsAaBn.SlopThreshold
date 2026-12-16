@@ -58,6 +58,35 @@ class PythonKindDetectionTests(unittest.TestCase):
         self.assertEqual(zh._resolve_adopt_kind("library", root), "library")
         self.assertEqual(zh._resolve_adopt_kind("python", root), "python")
 
+    def test_src_layout_without_manifest_detected(self):
+        root = _repo({"src/app/main.py": "x = 1\n"})
+        self.assertTrue(zh._detect_python_kind(root))
+        self.assertEqual(zh._stack_roots(root)["python"], ".")
+        self.assertTrue(zh._is_python_repo(target=root))
+
+    def test_py_majority_without_manifest_detected(self):
+        root = _repo({"a.py": "x = 1\n", "b.py": "x = 1\n",
+                      "c.py": "x = 1\n"})
+        self.assertTrue(zh._detect_python_kind(root))
+        self.assertEqual(zh._python_root(root), ".")
+
+    def test_single_stray_script_not_a_project(self):
+        root = _repo({"app.py": "x = 1\n", "README.md": "# hi\n"})
+        self.assertFalse(zh._detect_python_kind(root))
+        self.assertIsNone(zh._python_root(root))
+
+    def test_requirements_tools_alone_not_python(self):
+        root = _repo({"requirements-tools.txt": "slopthreshold\n",
+                      "App.csproj": "<Project />\n"})
+        self.assertFalse(zh._scan_profile_markers(root)["python"])
+        self.assertFalse(zh._detect_python_kind(root))
+
+    def test_vendored_zh_tools_never_count(self):
+        root = _repo({"tools/zh.py": "# zh\n",
+                      "tools/check_characters.py": "# zh\n",
+                      "tools/check_ci_config.py": "# zh\n"})
+        self.assertIsNone(zh._inferred_python_root(root))
+
     def test_no_marker_not_python(self):
         root = _repo({"app.py": "x = 1\n"})
         self.assertFalse(zh._detect_python_kind(root))
@@ -180,14 +209,14 @@ class PythonSkillReferenceTests(unittest.TestCase):
     def test_reference_covers_error_handling_and_io_bounds(self):
         ref = (ROOT / "skill/slopthreshold_review/references/python.md")
         text = ref.read_text(encoding="utf-8")
-        for needle in ("## Error handling", "Never swallow",
+        for needle in ("## ST-PY-03 Error handling", "Never swallow",
                        "Partial failure leaves no partial state",
                        "from exc", "idempotent", "backoff with jitter",
                        "Timeout on every external call",
                        "Transient vs permanent",
                        "Log once, at the boundary",
                        "No secrets/PII in logs or exception messages",
-                       "## Excessive I/O and resource bounds",
+                       "## ST-PY-05 Excessive I/O and resource bounds",
                        "N+1 queries", "fetchall()", "pagination",
                        "Repeated open/parse in a loop",
                        "Connection/session reuse",

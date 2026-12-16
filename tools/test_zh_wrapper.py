@@ -212,6 +212,55 @@ class DelegationSmokeTests(unittest.TestCase):
             self.assertIn("global zh --version global:", proc.stdout)
             self.assertIn("using global zh 9.9.9", proc.stderr)
 
+    def test_wrapper_bootstrap_bypasses_old_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env = {"ZH_HOME": str(root / "zh-home"),
+                   "ZH_WRAPPER_DIR": str(root / "bin")}
+            home = pathlib.Path(env["ZH_HOME"])
+            _fake_exe(home / "venv" / "bin" / "zh",
+                      "echo \"global zh $@\"\n")
+            (home / "version").parent.mkdir(parents=True, exist_ok=True)
+            (home / "version").write_text("9.9.9\n", encoding="utf-8")
+            wrapper, error = zh._write_wrapper(env, windows=False)
+            self.assertEqual(error, "")
+            repo = root / "repo"
+            _fake_exe(repo / ".venv-tools" / "bin" / "zh",
+                      "echo \"repo zh $@\"\n")
+            (repo / "requirements-tools.txt").write_text(
+                "slopthreshold==2.3.2\n", encoding="utf-8")
+            for cmd in ("update", "self-install", "--version"):
+                proc = subprocess.run([str(wrapper), cmd], cwd=repo,
+                                      capture_output=True, text=True)
+                self.assertIn(f"global zh {cmd}", proc.stdout)
+                self.assertIn("predates", proc.stderr)
+            proc = subprocess.run([str(wrapper), "doctor"], cwd=repo,
+                                  capture_output=True, text=True)
+            self.assertIn("repo zh doctor", proc.stdout)
+            (repo / "requirements-tools.txt").write_text(
+                "slopthreshold==2.5.0\n", encoding="utf-8")
+            proc = subprocess.run([str(wrapper), "--version"], cwd=repo,
+                                  capture_output=True, text=True)
+            self.assertIn("repo zh --version", proc.stdout)
+
+    def test_update_local_vendored_names_readopt_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools" / "zh.py").write_text("# vendored\n",
+                                                 encoding="utf-8")
+            err = io.StringIO()
+            old_cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                with contextlib.redirect_stderr(err):
+                    code = zh.cmd_update_local(_Args())
+            finally:
+                os.chdir(old_cwd)
+            self.assertEqual(code, 2)
+            self.assertIn("vendored zh tools", err.getvalue())
+            self.assertIn("zh adopt --template", err.getvalue())
+
     def test_wrapper_missing_global_names_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

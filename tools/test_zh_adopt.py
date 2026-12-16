@@ -93,7 +93,7 @@ class PinFeedFilteringTests(unittest.TestCase):
 
 
 class AdoptTests(unittest.TestCase):
-    def _adopt(self, pip):
+    def _adopt(self, pip, **kw):
         tmp = tempfile.mkdtemp()
         source = _fake_pack_source(pathlib.Path(tmp) / "packs")
         target = pathlib.Path(tmp) / "repo"
@@ -101,7 +101,7 @@ class AdoptTests(unittest.TestCase):
         old_cwd = os.getcwd()
         os.chdir(target)
         self.addCleanup(os.chdir, old_cwd)
-        args = types.SimpleNamespace(kind="library", pip=pip)
+        args = types.SimpleNamespace(kind="library", pip=pip, **kw)
         with mock.patch.object(zh, "pack_source", return_value=source), \
              mock.patch.object(zh, "_zh_version", return_value="2.1.0.dev99"):
             rc = zh.adopt(args)
@@ -109,7 +109,7 @@ class AdoptTests(unittest.TestCase):
         return target
 
     def test_pip_model_pins_instead_of_copying(self):
-        target = self._adopt(pip=True)
+        target = self._adopt(pip=True, template="full", smell="smelly")
         self.assertFalse((target / "tools").exists())
         pin = (target / "requirements-tools.txt").read_text(encoding="utf-8")
         self.assertEqual(pin, "slopthreshold==2.1.0.dev99\n")

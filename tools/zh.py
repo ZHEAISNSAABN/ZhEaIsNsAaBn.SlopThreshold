@@ -27,8 +27,52 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  instruction comments in agent instruction files fail;
                  MCP/hook/permission changes vs the base ref are named
                  as warnings for owner review (CODEOWNERS)
+  zh suppressions
+                 suppression governance (ST-GATE-07): new
+                 suppressions in the diff name their rules and
+                 carry a reason; blanket forms fail; baseline
+                 growth records why
+  zh licenses    license allow-list (ST-DEP-13): declared deps vs
+                 permissive allow-list, local metadata only,
+                 unknown warns, copyleft fails
+  zh deadcode    dead code + duplication (ST-GATE-09): vulture or
+                 built-in AST unused private defs/imports warn;
+                 normalized clone blocks warn, a clone the diff
+                 introduces fails (opt-in group, default off)
+  zh docs-drift  docs claims vs reality (ST-GATE-08): guide rule
+                 count, VERSION stamps, zh subcommands and adopt
+                 template/smell names in README/docs
+  zh complexity  complexity gate (ST-GATE-10): cyclomatic,
+                 nesting and length per Python/C# function;
+                 new/changed over threshold fails, pre-existing
+                 warns under the baseline ratchet (opt-in)
+  zh api-diff    public API breaking-change diff (ST-API-10,
+                 opt-in, in pr/release): removed/renamed/
+                 signature-changed public Python/C# members vs
+                 the base ref fail unless a major version bump
+                 or a changed breaking-changes note names them;
+                 additions pass
+  zh flaky       flaky-test flagging (ST-GATE-12, opt-in, in
+                 check/pr): sleep/wall-clock/random/network/
+                 order/shared-state heuristics in tests warn;
+                 recorded pass/fail flips in
+                 .slopthreshold/flaky.json are named, quarantine
+                 needs reason + expiry, expired quarantine fails
+  zh packaging   packaging + EOL (ST-DEP-14, opt-in, in
+                 check/release): pyproject/package.json metadata,
+                 requires-python/engines.node/TargetFramework not
+                 end-of-life, Dockerfile bases pinned, workflow
+                 actions pinned by full SHA (ST-CI-01)
+  zh mutation    mutation score (ST-GATE-11, opt-in, release/
+                 nightly only, never pr): mutmut when installed,
+                 Stryker when configured, else skip with reason;
+                 default threshold 60 warns, a configured
+                 threshold fails below it
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
+  zh stats       local-only gate outcome counts (opt-in recording
+                 to .slopthreshold/stats.jsonl; nothing leaves
+                 this machine)
 
 Composite commands (one per moment; humans and hooks run these):
   zh check       tags + health + format + lint + secrets (+ drift)
@@ -59,7 +103,9 @@ Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
+import ast
 import contextlib
+import datetime
 import fnmatch
 import importlib.util
 import json
@@ -111,7 +157,9 @@ QUOTED_SPEC_RE = r'"([^"]+)"|\'([^\']+)\''
 RUFF_TOML = "ruff.toml"
 ANGULAR_JSON = "angular.json"
 JSON_SUFFIX = ".json"
+TEST_PY_SUFFIX = "_test.py"
 YAML_SUFFIX = ".yaml"
+HTML_SUFFIX = ".html"
 PROPS_SUFFIX = ".props"
 ZH_JSON_NAME = "zh.json"
 CLAUDE_SETTINGS_REL = ".claude/settings.json"
@@ -123,6 +171,7 @@ MCP_JSON_NAME = ".mcp.json"
 GITHOOKS_NAME = ".githooks"
 AGENTS_IMPORT = "@AGENTS.md"
 SLOPTHRESHOLD_DIR = ".slopthreshold"
+CONFTEST_NAME = "conftest.py"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 MYPY_INI = "mypy.ini"
 PYRIGHTCONFIG_JSON = "pyrightconfig.json"
@@ -243,8 +292,17 @@ def _zh_config_shape_error(config):
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
-    return _profiles_shape_error(config.get("profiles")) or \
+    return _stats_shape_error(config.get("stats")) or \
+        _profiles_shape_error(config.get("profiles")) or \
         _adopt_prefs_shape_error(config.get("adopt"))
+
+
+def _stats_shape_error(stats):
+    if stats is None or (isinstance(stats, dict)
+                         and isinstance(
+                             stats.get("enabled", False), bool)):
+        return ""
+    return 'zh.json stats must be {"enabled": true|false}'
 
 
 def _profiles_shape_error(profiles):
@@ -809,9 +867,14 @@ def _repo_markers(target=None):
     return _scan_profile_markers(target or pathlib.Path.cwd())
 
 
-def _is_python_repo(markers=None):
-    """Python repo with no .NET surface: gates/adopt use Python paths."""
-    markers = markers if markers is not None else _repo_markers()
+def _is_python_repo(markers=None, target=None):
+    """Python repo with no .NET surface: gates/adopt use Python paths.
+    Manifest-less src-layout / .py-majority repos count too."""
+    if markers is None:
+        markers = _repo_markers(target)
+        if not markers.get("python") and not markers.get("dotnet"):
+            return _inferred_python_root(
+                target or pathlib.Path.cwd()) is not None
     return bool(markers.get("python")) and not markers.get("dotnet")
 
 
@@ -1077,8 +1140,7 @@ def _chars_detail(out):
 BASELINE_REL = ".slopthreshold/baseline.json"
 
 
-def _load_baseline():
-    """Adoption grandfathering counts, or {} when no baseline recorded."""
+def _load_baseline_data():
     path = pathlib.Path(BASELINE_REL)
     if not path.is_file():
         return {}
@@ -1086,15 +1148,55 @@ def _load_baseline():
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    counts = data.get("counts") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def _load_baseline():
+    """Adoption grandfathering counts, or {} when no baseline recorded."""
+    counts = _load_baseline_data().get("counts")
     return counts if isinstance(counts, dict) else {}
 
 
-def _baseline_covers(name, count):
-    """True when a whole-repo violation count is at/under the adopt-time
-    baseline: pre-existing debt is grandfathered, growth still fails."""
+def _baseline_entries(data=None):
+    """Per-file/per-rule entries: [{"check","file","rule","count",
+    "reason"}]. Optional beside "counts"; old files have none."""
+    entries = (data if data is not None
+               else _load_baseline_data()).get("entries")
+    if not isinstance(entries, list):
+        return []
+    return [e for e in entries if isinstance(e, dict)]
+
+
+def _baseline_entry_key(entry):
+    return (str(entry.get("check", "")), str(entry.get("file", "")),
+            str(entry.get("rule", "")))
+
+
+def _baseline_entry_covers(check, file, rule, count):
+    """True when a per-file/per-rule entry grandfathers count."""
+    for entry in _baseline_entries():
+        if _baseline_entry_key(entry) == (check, file, rule):
+            base = entry.get("count")
+            return isinstance(base, int) \
+                and not isinstance(base, bool) and count <= base
+    return False
+
+
+def _baseline_covers(name, count, file=None, rule=None):
+    """True when a violation count is at/under the baseline.
+    With file+rule, a matching entry decides (debt cannot move
+    between files); whole-repo counts use "counts", falling back
+    to the sum of that check's entries when no count recorded."""
+    if file is not None and rule is not None:
+        return _baseline_entry_covers(name, file, rule, count)
     base = _load_baseline().get(name)
-    return isinstance(base, int) and count <= base
+    if isinstance(base, int) and not isinstance(base, bool):
+        return count <= base
+    total = sum(e["count"] for e in _baseline_entries()
+                if e.get("check") == name
+                and isinstance(e.get("count"), int)
+                and not isinstance(e.get("count"), bool))
+    return total > 0 and count <= total
 
 
 def _chars_error_count(out):
@@ -1273,7 +1375,7 @@ def _lint_eslint(args, staged):
     for root in _node_app_roots():
         if not _node_linter_ready("eslint.config.*", root):
             continue
-        files = _lint_files(args, staged, (".ts", ".html"), ["."], root)
+        files = _lint_files(args, staged, (".ts", HTML_SUFFIX), ["."], root)
         if not files:
             continue
         code, _ = run(["npx", "eslint", "--max-warnings=0", *files], cwd=root)
@@ -1668,7 +1770,7 @@ def check_types(args):
     if root is None:
         return result("types", "skip",
                       "no Python project detected (no pyproject.toml, "
-                      "requirements*.txt or setup.py)")
+                      "requirements*.txt, setup.py or src/.py layout)")
     if not _staged_relevant(args, _types_relevant):
         return result("types", "skip",
                       "no Python file staged (whole-repo zh check "
@@ -2094,8 +2196,8 @@ def _is_test_py(rel):
     parts = rel.split("/")
     name = parts[-1]
     return ("tests" in parts or "test" in parts
-            or name.startswith("test_") or name.endswith("_test.py")
-            or name == "conftest.py")
+            or name.startswith("test_") or name.endswith(TEST_PY_SUFFIX)
+            or name == CONFTEST_NAME)
 
 
 def _file_modules(path):
@@ -2533,7 +2635,7 @@ def check_deps(args):
     if root is None:
         return result("deps", "skip",
                       "no Python project detected (no pyproject.toml, "
-                      "requirements*.txt or setup.py)")
+                      "requirements*.txt, setup.py or src/.py layout)")
     if not _staged_relevant(args, _deps_relevant):
         return result("deps", "skip",
                       "no Python/manifest file staged (whole-repo "
@@ -2587,15 +2689,138 @@ def _msg_subject_problems(subject):
     return _msg_subject_style_problems(subject, m.group(4))
 
 
+# ST-GIT-10: AI attribution trailers. Agents emit different forms by
+# vendor; zh validates the format of any recognized form present and
+# never strips one or requires one (human-only commits carry none).
+_TRAILER_RE = re.compile(
+    r"^(Co-Authored-By|Assisted-by|Generated-by|Made-with|"
+    r"Agent-Logs-Url|Claude-Session):[ \t]*(.*)$", re.IGNORECASE)
+_COAUTHOR_RE = re.compile(r"^[^<>]+<[^<>@\s]+@[^<>@\s]+>$")
+_TOOL_MODEL_RE = re.compile(r"^[A-Za-z0-9][\w.+-]*(:[\w.+-]+)?"
+                            r"( [\w.+-]+)*$")
+_URL_RE = re.compile(r"^https://\S+$")
+_TOKEN_RE = re.compile(r"^\S+$")
+# Signed-off-by is a human legal attestation (DCO): an agent/vendor
+# identity there fails; a human sign-off passes untouched.
+_SIGNOFF_PREFIX = "signed-off-by:"
+_AGENT_IDENTITY_MARKERS = (
+    "claude", "codex", "copilot", "cursor", "aider", "gemini",
+    "chatgpt", "anthropic", "openai", "[bot]")
+_SESSION_TRAILERS = ("agent-logs-url", "claude-session")
+# PR-description attribution footer some tools append; recognized,
+# never counted as body detail.
+def _is_pr_footer(stripped):
+    text = stripped.lstrip("\U0001F916").strip().lower()
+    return text.startswith("generated with ")
+
+
+def _trailer_value_problem(key, value):
+    """Format problem for one recognized trailer value, or None."""
+    if not value:
+        return f"{key} trailer has no value (ST-GIT-10)"
+    lowered = key.lower()
+    if lowered == "co-authored-by":
+        if not _COAUTHOR_RE.match(value):
+            return (f"{key} must be 'Name <email>' "
+                    f"(AI form: model + vendor noreply) (ST-GIT-10)")
+    elif lowered in ("assisted-by", "generated-by", "made-with"):
+        if not _TOOL_MODEL_RE.match(value):
+            return (f"{key} must name the tool, optionally with model "
+                    f"(tool[:model]) (ST-GIT-10)")
+    elif lowered == "agent-logs-url":
+        if not _URL_RE.match(value):
+            return f"{key} must be an https URL (ST-GIT-10)"
+    elif not (_URL_RE.match(value) or _TOKEN_RE.match(value)):
+        return f"{key} must be an https URL or session id (ST-GIT-10)"
+    return None
+
+
+def _msg_trailer_problems(lines):
+    problems = []
+    for ln in lines[1:]:
+        stripped = ln.strip()
+        match = _TRAILER_RE.match(stripped)
+        if match:
+            problem = _trailer_value_problem(match.group(1),
+                                             match.group(2).strip())
+            if problem:
+                problems.append(problem)
+        if stripped.lower().startswith(_SIGNOFF_PREFIX) and any(
+                marker in stripped.lower()
+                for marker in _AGENT_IDENTITY_MARKERS):
+            problems.append(
+                "Signed-off-by names an agent/vendor identity - "
+                "sign-off is a human attestation; the human signs "
+                "(ST-GIT-10)")
+    return problems
+
+
+def _msg_attribution_warnings(lines):
+    """Session/log URL trailers can leak internal links into
+    permanent, widely cloned history: warn, never fail."""
+    present = sorted({m.group(1) for ln in lines[1:]
+                      for m in [_TRAILER_RE.match(ln.strip())]
+                      if m and m.group(1).lower() in _SESSION_TRAILERS})
+    if not present:
+        return []
+    return [", ".join(present) + " trailer(s) present - session/log "
+            "links can leak internal URLs into public/shared history; "
+            "keep them only where the repo audience may see them "
+            "(ST-GIT-10)"]
+
+
 def _msg_body_problems(lines):
-    long_lines = [ln for ln in lines[1:] if len(ln) > 100]
+    long_lines = [ln for ln in lines[1:]
+                  if len(ln) > 100 and not _TRAILER_RE.match(ln.strip())
+                  and not _is_pr_footer(ln.strip())]
     if not long_lines:
         return []
     return [f"{len(long_lines)} body line(s) over 100 chars"]
 
 
+# ST-GIT-11: minimal disclosure. Heuristics only, so warnings, never
+# failures: settings-like tokens, prerequisite/deploy sections, and
+# over-long detail bodies suggest the message shares more than the
+# feature-level what/why that belongs in permanent history.
+_SETTINGS_TOKEN_RE = re.compile(
+    r"\b[A-Z][A-Za-z0-9]*(?::[A-Z][A-Za-z0-9]*)+\b"
+    r"|\bAppSettings\b|\bappsettings(?:\.\w+)?\.json\b"
+    r"|\bconnection ?strings?\b|\bConnectionStrings\b", re.IGNORECASE)
+_PREREQ_RE = re.compile(
+    r"\b(?:prerequisites?|deploy(?:ment)?\s+(?:steps|prerequisites|notes)"
+    r"|rollout\s+steps|before\s+deploy(?:ing|ment))\b", re.IGNORECASE)
+_MSG_BODY_LINE_LIMIT = 12
+_MSG_BODY_CHAR_LIMIT = 1200
+
+
+def _msg_disclosure_warnings(lines):
+    body = [ln for ln in lines[1:]
+            if ln.strip() and not _TRAILER_RE.match(ln.strip())
+            and not _is_pr_footer(ln.strip())
+            and not ln.strip().lower().startswith(_SIGNOFF_PREFIX)]
+    warnings = []
+    tokens = sorted({m.group(0) for ln in body
+                     for m in _SETTINGS_TOKEN_RE.finditer(ln)})
+    if tokens:
+        warnings.append(
+            "settings-like token(s) in message body: "
+            + ", ".join(tokens[:3])
+            + " - config keys belong in a private channel (ST-GIT-11)")
+    if any(_PREREQ_RE.search(ln) for ln in body):
+        warnings.append(
+            "prerequisite/deploy section in message body - deploy "
+            "detail belongs in a private channel (ST-GIT-11)")
+    chars = sum(len(ln) for ln in body)
+    if len(body) > _MSG_BODY_LINE_LIMIT or chars > _MSG_BODY_CHAR_LIMIT:
+        warnings.append(
+            f"message body is {len(body)} lines / {chars} chars - "
+            f"keep to feature-level what/why (ST-GIT-11)")
+    return warnings
+
+
 def check_msg(args):
-    """ST-GIT-02: Conventional Commits. Malformed = fail; style nits = detail."""
+    """ST-GIT-02/10/11: Conventional Commits, attribution trailers,
+    minimal disclosure (warnings only)."""
     path = args.msg_file
     if not path:
         return result("msg", "skip", "no commit message file")
@@ -2611,9 +2836,14 @@ def check_msg(args):
     subject = lines[0].strip() if lines else ""
     if subject.startswith(_MSG_EXEMPT_PREFIXES):
         return result("msg", "pass", "merge/revert/fixup subject exempt")
-    problems = _msg_subject_problems(subject) + _msg_body_problems(lines)
+    problems = (_msg_subject_problems(subject) + _msg_body_problems(lines)
+                + _msg_trailer_problems(lines))
+    warnings = (_msg_disclosure_warnings(lines)
+                + _msg_attribution_warnings(lines))
     if problems:
-        return result("msg", "fail", "; ".join(problems))
+        return result("msg", "fail", "; ".join(problems + warnings))
+    if warnings:
+        return result("msg", "warn", "; ".join(warnings))
     return result("msg", "pass", "conventional subject")
 
 
@@ -2780,7 +3010,7 @@ def check_git(args):
 
 _AGENT_ROOT_FILES = (AGENTS_MD_NAME, CLAUDE_MD_NAME, MCP_JSON_NAME)
 _AGENT_DIRS = (".claude", ".codex", ".cursor")
-_AGENT_SKIP_DIRS = {".git", "node_modules", ".venv", ".venv-tools",
+_AGENT_SKIP_DIRS = {".git", "node_modules", VENV_DIR, VENV_TOOLS_DIR,
                     "__pycache__"}
 _AGENT_BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".ico",
                           ".pdf", ".zip", ".gz", ".woff", ".woff2",
@@ -3130,6 +3360,3706 @@ def _doctor_agent_config_row():
                   f"{len(files)} file(s): {shown}; {coverage}")
 
 
+# --- Suppression governance (ST-GATE-07) --------------------------------
+# ST-GATE-03 says suppressions live in code with justification; this
+# gate makes the justification machine-checked on the diff. Only
+# suppressions the change introduces are graded (judge the change,
+# not repo history): a new suppression must name the rule(s) it
+# silences - blanket forms fail outright - and carry a reason on the
+# same line or in the comment directly above. Baseline growth and
+# type-exemption entries follow the same reason rule, so debt can
+# only grow in the open. No adopt group: like agent-config the gate
+# writes no files and diff-scoping means existing adopters see no
+# legacy failures, only their next unjustified suppression.
+
+_SUPPRESSION_RULE = "ST-GATE-07"
+_NOSONAR_LABEL = "NOSONAR without a justification"
+_PY_SUFFIXES = (".py",)
+_CS_SUFFIXES = (".cs",)
+_JS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+                ".vue", HTML_SUFFIX)
+_SUPPRESSION_SUFFIXES = _PY_SUFFIXES + _CS_SUFFIXES + _JS_SUFFIXES
+# Generated copies of the guide/skill: the source is graded, copies
+# would only duplicate the finding.
+_SUPPRESSION_SKIP_PREFIXES = ("skill/slopthreshold_review/dist/",
+                              "skills/slopthreshold-review")
+_NOQA_RE = re.compile(
+    r"#\s*noqa\b(?::\s*([A-Za-z0-9_]+(?:\s*,\s*[A-Za-z0-9_]+)*))?"
+    r"(.*)$")
+_TYPE_IGNORE_RE = re.compile(
+    r"#\s*(?:type|pyright):\s*ignore(?:\s*\[([^\]]*)\])?(.*)$")
+_MYPY_IGNORE_ERRORS_RE = re.compile(r"#\s*mypy:\s*ignore-errors\b")
+_NOSONAR_RE = re.compile(r"\bNOSONAR\b(.*)$")
+_PRAGMA_DISABLE_RE = re.compile(
+    r"^\s*#pragma\s+warning\s+disable\b\s*([A-Za-z0-9_,\s]*?)\s*"
+    r"(?://(.*))?$")
+_SUPPRESS_MESSAGE_RE = re.compile(r"\bSuppressMessage\s*\(")
+_JUSTIFICATION_RE = re.compile(
+    r"Justification\s*=\s*\"([^\"]*)\"")
+_ESLINT_DISABLE_RE = re.compile(r"(?:eslint|stylelint)-disable")
+_TS_SUPPRESSION_RE = re.compile(r"@ts-")
+_TS_KINDS = ("expect-error", "nocheck", "ignore")
+_REASON_SEPARATORS = " \t-:;,.()[]"
+_COMMENT_PREFIXES = ("//", "#", "/*", "*", "<!--")
+
+
+def _is_reason(text):
+    """True when text reads as a justification, not punctuation or
+    a bare rule list. Two words minimum: 'legacy' alone explains
+    nothing a reviewer can act on."""
+    prose = (text or "").strip(_REASON_SEPARATORS)
+    prose = re.sub(r"\*/\s*$", "", prose).strip(_REASON_SEPARATORS)
+    return len([w for w in prose.split() if any(c.isalnum()
+                                                for c in w)]) >= 2
+
+
+def _reason_above(lines, lineno):
+    """Justification in the comment directly above (1-based line).
+
+    The house form for coded suppressions is a bare coded comment
+    with the reason above it, so the line above is a first-class
+    reason location, not a fallback."""
+    if lineno < 2 or lineno - 1 > len(lines):
+        return False
+    above = lines[lineno - 2].strip()
+    for prefix in _COMMENT_PREFIXES:
+        if above.startswith(prefix):
+            body = above[len(prefix):].strip()
+            if _NOQA_RE.search(above) or _TYPE_IGNORE_RE.search(above) \
+                    or _ESLINT_DISABLE_RE.search(above) \
+                    or _TS_SUPPRESSION_RE.search(above) \
+                    or _NOSONAR_RE.search(above):
+                return False  # another suppression, not a reason
+            return _is_reason(body)
+    return False
+
+
+def _suppression_problem(path, lineno, what, fix):
+    return (f"{path}:{lineno} {what} ({_SUPPRESSION_RULE}: {fix})")
+
+
+def _py_suppression_problems(path, changed, lines):
+    problems = []
+    comments = _comment_text_by_line(path)
+    for lineno in sorted(changed):
+        comment = comments.get(lineno, "")
+        if not comment:
+            continue
+        problems += _py_comment_problems(path, lineno, comment, lines)
+    return problems
+
+
+def _py_comment_problems(path, lineno, comment, lines):
+    problems = []
+    if _MYPY_IGNORE_ERRORS_RE.search(comment):
+        problems.append(_suppression_problem(
+            path, lineno, "blanket '# mypy: ignore-errors' silences "
+            "the whole file", "fix the types or exempt the module "
+            "in type-exemptions.txt with a reason"))
+    match = _NOQA_RE.search(comment)
+    if match:
+        problems += _coded_suppression_problems(
+            path, lineno, lines, "# noqa", bool(match.group(1)),
+            match.group(2), "name the codes, e.g. '# noqa: S314'")
+    match = _TYPE_IGNORE_RE.search(comment)
+    if match:
+        problems += _coded_suppression_problems(
+            path, lineno, lines, "type ignore", bool(match.group(1)),
+            match.group(2), "name the error code, e.g. "
+            "'# type: ignore[arg-type]'")
+    match = _NOSONAR_RE.search(comment)
+    if match and not _is_reason(match.group(1)) \
+            and not _reason_above(lines, lineno):
+        problems.append(_suppression_problem(
+            path, lineno, _NOSONAR_LABEL,
+            "add the reason after NOSONAR or in the comment above"))
+    return problems
+
+
+def _coded_suppression_problems(path, lineno, lines, label, coded,
+                                trailing, blanket_fix):
+    """Blanket (uncoded) fails outright; coded needs a reason on
+    the line or directly above it."""
+    if not coded:
+        return [_suppression_problem(
+            path, lineno, f"blanket {label} silences every rule",
+            blanket_fix)]
+    if _is_reason(trailing) or _reason_above(lines, lineno):
+        return []
+    return [_suppression_problem(
+        path, lineno, f"{label} without a justification",
+        "add the reason on the line or in the comment above")]
+
+
+def _cs_suppression_problems(path, changed, lines):
+    problems = []
+    for lineno in sorted(changed):
+        if lineno > len(lines):
+            continue
+        line = lines[lineno - 1]
+        match = _PRAGMA_DISABLE_RE.match(line)
+        if match:
+            problems += _coded_suppression_problems(
+                path, lineno, lines, "#pragma warning disable",
+                bool(match.group(1).strip()), match.group(2),
+                "name the warning codes, e.g. "
+                "'#pragma warning disable CS0618'")
+        if _SUPPRESS_MESSAGE_RE.search(line):
+            problems += _suppress_message_problems(
+                path, lineno, lines)
+        match = _NOSONAR_RE.search(line)
+        if match and "//" in line[:match.start()] \
+                and not _is_reason(match.group(1)) \
+                and not _reason_above(lines, lineno):
+            problems.append(_suppression_problem(
+                path, lineno, _NOSONAR_LABEL,
+                "add the reason after NOSONAR or in the comment "
+                "above"))
+    return problems
+
+
+def _suppress_message_problems(path, lineno, lines):
+    """SuppressMessage carries its justification in the attribute;
+    the attribute may span lines, so look a few lines ahead."""
+    window = "\n".join(lines[lineno - 1:lineno + 3])
+    match = _JUSTIFICATION_RE.search(window)
+    if match and _is_reason(match.group(1)):
+        return []
+    return [_suppression_problem(
+        path, lineno, "SuppressMessage without a Justification",
+        'add Justification = "why this rule does not apply"')]
+
+
+def _js_suppression_problems(path, changed, lines):
+    problems = []
+    for lineno in sorted(changed):
+        if lineno > len(lines):
+            continue
+        line = lines[lineno - 1]
+        problems += _js_line_problems(path, lineno, line, lines)
+    return problems
+
+
+def _js_line_problems(path, lineno, line, lines):
+    return (_eslint_line_problems(path, lineno, line, lines)
+            + _ts_line_problems(path, lineno, line, lines)
+            + _nosonar_line_problems(path, lineno, line, lines))
+
+
+def _eslint_line_problems(path, lineno, line, lines):
+    match = _ESLINT_DISABLE_RE.search(line)
+    if not match or not _in_js_comment(line, match.start()):
+        return []
+    # Consume the -next-line/-line suffix by hand: one regex
+    # for token+suffix+rest backtracks (Sonar S8786).
+    rest = line[match.end():]
+    for suffix in ("-next-line", "-line"):
+        if rest.startswith(suffix):
+            rest = rest[len(suffix):]
+            break
+    rules, _sep, trailing = rest.replace("*/", " ").partition("--")
+    return _coded_suppression_problems(
+        path, lineno, lines, "eslint/stylelint disable",
+        bool(rules.strip(" ,")), trailing,
+        "name the rules being disabled; a blanket disable "
+        "silences the whole file or line")
+
+
+def _ts_line_problems(path, lineno, line, lines):
+    match = _TS_SUPPRESSION_RE.search(line)
+    if not match or not _in_js_comment(line, match.start()):
+        return []
+    rest = line[match.end():]
+    kind = next((k for k in _TS_KINDS if rest.startswith(k)), None)
+    if kind is None:
+        return []
+    if kind == "nocheck":
+        return [_suppression_problem(
+            path, lineno, "blanket @ts-nocheck silences type "
+            "checking for the whole file",
+            "fix the types or scope the suppression to the "
+            "line with @ts-expect-error and a reason")]
+    if _is_reason(rest[len(kind):]) or _reason_above(lines, lineno):
+        return []
+    fix = ("add the reason after it or in the comment "
+           "above; prefer @ts-expect-error so a fixed "
+           "error re-raises") if kind == "ignore" else (
+           "add the reason after it or in the comment above")
+    return [_suppression_problem(
+        path, lineno, f"@ts-{kind} without a justification", fix)]
+
+
+def _nosonar_line_problems(path, lineno, line, lines):
+    match = _NOSONAR_RE.search(line)
+    if not match or not _in_js_comment(line, match.start()) \
+            or _is_reason(match.group(1)) \
+            or _reason_above(lines, lineno):
+        return []
+    return [_suppression_problem(
+        path, lineno, _NOSONAR_LABEL,
+        "add the reason after NOSONAR or in the comment above")]
+
+
+def _in_js_comment(line, index):
+    """Suppression tokens count in comments, not string literals:
+    a comment marker must precede the token on the line."""
+    head = line[:index]
+    return "//" in head or "/*" in head or "<!--" in head
+
+
+def _suppression_file_problems(path, changed):
+    if path in _VENDORED_TOOL_FILES or path.startswith(
+            _SUPPRESSION_SKIP_PREFIXES):
+        return []
+    suffix = pathlib.Path(path).suffix.lower()
+    if suffix not in _SUPPRESSION_SUFFIXES:
+        return []
+    try:
+        lines = pathlib.Path(path).read_text(
+            encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+    if suffix in _PY_SUFFIXES:
+        return _py_suppression_problems(path, changed, lines)
+    if suffix in _CS_SUFFIXES:
+        return _cs_suppression_problems(path, changed, lines)
+    return _js_suppression_problems(path, changed, lines)
+
+
+def _parse_baseline_text(text):
+    """(counts, reasons, entries, error) from baseline.json text.
+
+    Format v1 is {"version": 1, "counts": {check: n}}; governance
+    adds optional "reasons": {check: "why"} and per-file/per-rule
+    "entries": [{"check","file","rule","count","reason"}] beside
+    it, so old files parse unchanged and only growth needs a
+    reason."""
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        return {}, {}, [], f"does not parse ({exc})"
+    if not isinstance(data, dict):
+        return {}, {}, [], "must be a JSON object"
+    counts = data.get("counts")
+    reasons = data.get("reasons")
+    entries = data.get("entries")
+    return (counts if isinstance(counts, dict) else {},
+            reasons if isinstance(reasons, dict) else {},
+            entries if isinstance(entries, list) else [], "")
+
+
+def _baseline_growth_problems(base):
+    """Baseline counts may shrink freely; growth vs the base ref
+    needs a recorded reason per grown check. A purely local
+    baseline (untracked, absent at base) is machinery, not a
+    reviewed contract, and is not graded."""
+    path = pathlib.Path(BASELINE_REL)
+    base_text = _base_text(base, BASELINE_REL)
+    tracked, _out = run(["git", "ls-files", "--error-unmatch",
+                         "--", BASELINE_REL])
+    if base_text is None and tracked != 0:
+        return []
+    if not path.is_file():
+        return []  # deleted baseline: debt un-grandfathered, shrink
+    counts, reasons, entries, error = _parse_baseline_text(
+        path.read_text(encoding="utf-8", errors="ignore"))
+    if error:
+        return [f"{BASELINE_REL} {error} ({_SUPPRESSION_RULE}: a "
+                "corrupt baseline grandfathers nothing; fix or "
+                "re-run zh adopt --force)"]
+    old_counts, _old_reasons, old_entries, _err = _parse_baseline_text(
+        base_text or "{}")
+    problems = []
+    for name, count in sorted(counts.items()):
+        if not isinstance(count, int) or isinstance(count, bool):
+            problems.append(
+                f"{BASELINE_REL} count for {name} is not an "
+                f"integer ({_SUPPRESSION_RULE})")
+            continue
+        old = old_counts.get(name)
+        old = old if isinstance(old, int) else 0
+        if count > old and not _is_reason(str(reasons.get(name, ""))):
+            problems.append(
+                f"{BASELINE_REL} {name} baseline grew {old} -> "
+                f"{count} without a reason ({_SUPPRESSION_RULE}: "
+                f'add "reasons": {{"{name}": "why this debt is '
+                'grandfathered"}} or fix the violations)')
+    problems += _baseline_entry_problems(entries, old_entries,
+                                         reasons)
+    return problems
+
+
+def _baseline_entry_shape(entry):
+    if not isinstance(entry, dict):
+        return (f"{BASELINE_REL} entry is not an object "
+                f"({_SUPPRESSION_RULE})")
+    check, file, rule = _baseline_entry_key(entry)
+    if not check or not file or not rule:
+        return (f"{BASELINE_REL} entry needs check, file and "
+                f"rule ({_SUPPRESSION_RULE})")
+    count = entry.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) \
+            or count < 0:
+        return (f"{BASELINE_REL} entry {check} {file} {rule} "
+                "count is not a non-negative integer "
+                f"({_SUPPRESSION_RULE})")
+    return ""
+
+
+def _baseline_entry_problems(entries, old_entries, reasons):
+    """Per-entry shape + growth governance: a new or grown
+    file+rule entry needs its own reason (entry "reason", or
+    "reasons" keyed "check:file:rule"); shrink is free."""
+    old = {}
+    for entry in old_entries:
+        if isinstance(entry, dict) \
+                and isinstance(entry.get("count"), int):
+            old[_baseline_entry_key(entry)] = entry["count"]
+    problems = []
+    seen = set()
+    for entry in entries:
+        problem = _baseline_entry_shape(entry)
+        if problem:
+            problems.append(problem)
+            continue
+        check, file, rule = _baseline_entry_key(entry)
+        count = entry.get("count")
+        label = f"{check} {file} {rule}".strip()
+        if (check, file, rule) in seen:
+            problems.append(f"{BASELINE_REL} duplicate entry "
+                            f"{label} ({_SUPPRESSION_RULE})")
+            continue
+        seen.add((check, file, rule))
+        before = old.get((check, file, rule), 0)
+        reason = str(entry.get("reason", "")) or str(
+            reasons.get(f"{check}:{file}:{rule}", ""))
+        if count > before and not _is_reason(reason):
+            problems.append(
+                f"{BASELINE_REL} entry {label} grew {before} "
+                f"-> {count} without a reason "
+                f"({_SUPPRESSION_RULE}: add \"reason\" to the "
+                "entry or fix the violations)")
+    return problems
+
+
+def _exemption_governance_problems(args):
+    """Type-exemptions reason/ratchet, graded here only when the
+    types gate skips (no Python project): one reporter, same rule
+    and same helpers either way."""
+    if _python_root() is not None:
+        return []
+    if not pathlib.Path(TYPE_EXEMPTIONS_REL).is_file():
+        return []
+    entries, problems = _type_exemptions()
+    base_arg = "HEAD" if getattr(args, "staged", False) else \
+        getattr(args, "base", None)
+    return problems + _exemption_ratchet_problems(entries, base_arg)
+
+
+def _governance_changed(args):
+    """({path: changed lines}, base, degraded) for the diff the
+    change introduces: staged index, else vs the base ref with
+    untracked files counting as fully changed."""
+    if getattr(args, "staged", False):
+        return _changed_lines(True), "HEAD", False
+    base, degraded = _health_base_ref(getattr(args, "base", None))
+    code, out = run(["git", "-c", GIT_QUOTEPATH, "diff", "-U0",
+                     "--no-color", base])
+    changed = _parse_diff_hunks(out) if code == 0 else {}
+    _add_untracked_files(changed)
+    return changed, base, degraded
+
+
+def _suppressions_relevant(name):
+    return (pathlib.Path(name).suffix.lower()
+            in _SUPPRESSION_SUFFIXES
+            or name in (BASELINE_REL, TYPE_EXEMPTIONS_REL))
+
+
+def check_suppressions(args):
+    """Suppression governance: new suppressions name their rules
+    and carry a reason; baseline growth records why (ST-GATE-07)."""
+    if not _staged_relevant(args, _suppressions_relevant):
+        return result("suppressions", "skip",
+                      "no code, baseline or exemptions file staged "
+                      "(whole-repo zh check still grades "
+                      "suppressions)")
+    changed, base, degraded = _governance_changed(args)
+    problems = []
+    scanned = 0
+    for path, lines in sorted(changed.items()):
+        if not lines or not pathlib.Path(path).is_file():
+            continue
+        if pathlib.Path(path).suffix.lower() \
+                in _SUPPRESSION_SUFFIXES:
+            scanned += 1
+        problems += _suppression_file_problems(path, lines)
+    problems += _baseline_growth_problems(base)
+    problems += _exemption_governance_problems(args)
+    scope = (f"{scanned} changed code file(s) scanned vs {base}; "
+             "baseline/exemptions growth graded")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "changes graded")
+    parts = problems[:20]
+    if len(problems) > 20:
+        parts.append(f"... and {len(problems) - 20} more")
+    parts.append(scope)
+    if not problems:
+        parts.insert(0, "no unjustified new suppressions "
+                        f"({_SUPPRESSION_RULE})")
+    return result("suppressions", "fail" if problems else "pass",
+                  "; ".join(parts))
+
+
+def _doctor_suppressions_row():
+    counts = _load_baseline()
+    entries, _problems = _type_exemptions()
+    if not counts and not entries:
+        return result("suppressions", "skip",
+                      "no baseline or type exemptions recorded; "
+                      f"new suppressions still graded "
+                      f"({_SUPPRESSION_RULE})")
+    parts = []
+    if counts:
+        parts.append("baseline " + ", ".join(
+            f"{k} {v}" for k, v in sorted(counts.items())))
+    if entries:
+        parts.append(f"{len(entries)} type exemption(s)")
+    return result("suppressions", "pass",
+                  "; ".join(parts) + "; growth needs a reason "
+                  f"({_SUPPRESSION_RULE})")
+
+
+def check_baseline(args):
+    """zh baseline: show counts + per-file/per-rule entries and
+    validate shape; zh baseline add <check> <file> <rule>
+    <count> --reason "..." records one entry."""
+    if getattr(args, "kind", None) == "add":
+        return _baseline_add(args)
+    data = _load_baseline_data()
+    if not data:
+        return result("baseline", "skip",
+                      f"no {BASELINE_REL} recorded (zh adopt "
+                      "records one)")
+    counts = _load_baseline()
+    entries = _baseline_entries(data)
+    reasons = data.get("reasons")
+    problems = _baseline_entry_problems(
+        entries, entries,
+        reasons if isinstance(reasons, dict) else {})
+    parts = []
+    if counts:
+        parts.append("counts " + ", ".join(
+            f"{k} {v}" for k, v in sorted(counts.items())))
+    if entries:
+        parts.append(
+            f"{len(entries)} per-file/per-rule entries: "
+            + ", ".join(
+                f"{c} {f} {r} {e.get('count')}"
+                for e in entries
+                for c, f, r in [_baseline_entry_key(e)]))
+    if problems:
+        return result("baseline", "fail",
+                      "; ".join(problems[:10]))
+    return result("baseline", "pass",
+                  "; ".join(parts) or "empty baseline")
+
+
+def _baseline_add(args):
+    rest = [getattr(args, "msg_file", None),
+            *(getattr(args, "hook_files", []) or [])]
+    if len(rest) < 4 or not _is_reason(
+            str(getattr(args, "reason", "") or "")):
+        return result(
+            "baseline", "fail",
+            "usage: zh baseline add <check> <file> <rule> "
+            "<count> --reason \"why this debt is "
+            "grandfathered\"")
+    check, file, rule = str(rest[0]), str(rest[1]), str(rest[2])
+    try:
+        count = int(rest[3])
+    except (TypeError, ValueError):
+        count = -1
+    if count < 0:
+        return result("baseline", "fail",
+                      "count must be a non-negative integer")
+    data = _load_baseline_data()
+    entries = [e for e in _baseline_entries(data)
+               if _baseline_entry_key(e) != (check, file, rule)]
+    entries.append({"check": check, "file": file, "rule": rule,
+                    "count": count, "reason": args.reason})
+    data.setdefault("version", 1)
+    data["entries"] = sorted(entries, key=_baseline_entry_key)
+    root = pathlib.Path.cwd().resolve()
+    path = (root / BASELINE_REL).resolve()
+    if root not in path.parents:
+        return result("baseline", "fail",
+                      "baseline path escapes the repo root")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n",
+                    encoding="utf-8")
+    return result("baseline", "pass",
+                  f"recorded {check} {file} {rule} {count} "
+                  f"in {BASELINE_REL}")
+
+
+
+# --- License allow-list (zh licenses, ST-DEP-13) --------------------
+#
+# Declared dependencies (Python pyproject/requirements, npm
+# package.json, NuGet PackageReference) are judged against an
+# allow-list. License evidence is local and offline only: installed
+# dist-info, node_modules package.json, NuGet global-packages
+# .nuspec. No local evidence means unknown, and unknown warns -
+# never fails - because a clean CI checkout may not have restored
+# packages yet. A known copyleft (GPL/AGPL/SSPL/LGPL/EPL/EUPL/
+# CDDL) or otherwise unlisted license fails unless the adopter
+# allows it explicitly: "allow" adds SPDX ids, "allow_packages"
+# names one package with a reason (config in zh.json "licenses"
+# or .slopthreshold/licenses.json; both merge). Adopt group
+# "licenses" is pending-decision default off for existing
+# adopters: composites skip until agreed or config exists; a
+# direct `zh licenses` always runs.
+
+_LICENSE_RULE = "ST-DEP-13"
+LICENSES_REL = ".slopthreshold/licenses.json"
+_APACHE_2 = "Apache-2.0"
+_MPL_2 = "MPL-2.0"
+_DEFAULT_ALLOWED_LICENSES = frozenset({
+    "MIT", _APACHE_2, "BSD", "BSD-2-Clause", "BSD-3-Clause",
+    "ISC", _MPL_2})
+_COPYLEFT_MARKERS = ("GPL", "AGPL", "SSPL", "LGPL", "EPL", "EUPL",
+                     "CDDL")
+_LICENSE_ALIASES = {
+    "apache 2.0": _APACHE_2, "apache-2": _APACHE_2,
+    "apache license 2.0": _APACHE_2, "apache": _APACHE_2,
+    "mit license": "MIT", "the mit license": "MIT",
+    "bsd license": "BSD", "bsd-2": "BSD-2-Clause",
+    "bsd-3": "BSD-3-Clause", "mplv2": _MPL_2,
+    "mozilla public license 2.0": _MPL_2,
+    "python software foundation": "PSF-2.0",
+    "psf": "PSF-2.0",
+}
+_LICENSE_UNKNOWN = ("", "unknown", "unlicensed", "see license",
+                    "proprietary", "commercial")
+
+
+def _norm_license(raw):
+    """Canonical license id/expression token, '' when unknown."""
+    text = " ".join(str(raw or "").strip().strip("()").split())
+    if text.lower() in _LICENSE_UNKNOWN:
+        return ""
+    return _LICENSE_ALIASES.get(text.lower(), text)
+
+
+def _license_config():
+    """(allowed ids, {package: reason}, problems) from zh.json
+    "licenses" merged with .slopthreshold/licenses.json."""
+    allowed = set(_DEFAULT_ALLOWED_LICENSES)
+    packages, problems = {}, []
+    sources = []
+    if isinstance(ZH_CONFIG.get("licenses"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["licenses"]))
+    path = pathlib.Path(LICENSES_REL)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"{LICENSES_REL} does not parse ({exc})")
+            data = None
+        if isinstance(data, dict):
+            sources.append((LICENSES_REL, data))
+        elif data is not None:
+            problems.append(f"{LICENSES_REL} must be a JSON object")
+    for where, cfg in sources:
+        _merge_license_config(where, cfg, allowed, packages,
+                              problems)
+    return allowed, packages, problems
+
+
+def _merge_license_config(where, cfg, allowed, packages, problems):
+    extra = cfg.get("allow") or []
+    if not isinstance(extra, list):
+        problems.append(f"{where} licenses.allow must be a list")
+        extra = []
+    for item in extra:
+        norm = _norm_license(item)
+        if norm:
+            allowed.add(norm)
+    entries = cfg.get("allow_packages") or {}
+    if isinstance(entries, list):
+        entries = {str(e.get("name", "")): e.get("reason", "")
+                   for e in entries if isinstance(e, dict)}
+    if not isinstance(entries, dict):
+        problems.append(
+            f"{where} licenses.allow_packages must be an object "
+            "or list")
+        return
+    for name, reason in entries.items():
+        key = _norm_dist(str(name))
+        if len(str(reason).split()) < 2:
+            problems.append(
+                f"{where}: allow_packages {name} needs a reason "
+                f"(two words minimum) ({_LICENSE_RULE})")
+        else:
+            packages[key] = str(reason)
+
+
+def _licenses_opted_in(args):
+    if getattr(args, "command", None) == "licenses":
+        return True
+    if pathlib.Path(LICENSES_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("licenses"), dict):
+        return True
+    features = (ZH_CONFIG.get("adopt") or {}).get("features") or {}
+    return bool(features.get("licenses"))
+
+
+def _python_declared():
+    root = _python_root()
+    if root is None:
+        return {}
+    declared = _declared_deps(root)
+    names = declared["main"] | declared["dev"] \
+        | declared["optional"]
+    if declared["project_name"]:
+        names.discard(_norm_dist(declared["project_name"]))
+    return {name: ("python", root) for name in names}
+
+
+def _node_declared():
+    found = {}
+    for rel in _discover_files(PACKAGE_JSON):
+        try:
+            data = json.loads(pathlib.Path(rel).read_text(
+                encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        root = str(pathlib.Path(rel).parent)
+        for section in ("dependencies", "devDependencies",
+                        "peerDependencies", "optionalDependencies"):
+            for name in (data.get(section) or {}):
+                found.setdefault(name, ("node", root))
+    return found
+
+
+def _nuget_declared():
+    """{package id: (ecosystem, version-or-'')} from csproj
+    PackageReference; Directory.Packages.props supplies CPM
+    versions for the global-packages lookup."""
+    versions = {}
+    for rel in _discover_files(DIRECTORY_PACKAGES_PROPS):
+        try:
+            versions.update(_props_pins(pathlib.Path(rel).read_text(
+                encoding="utf-8-sig", errors="ignore")))
+        except (OSError, ValueError):
+            continue
+    found = {}
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DISCOVERY_SKIP_DIRS]
+        for filename in filenames:
+            if filename.endswith(CSPROJ_SUFFIX):
+                _csproj_refs(pathlib.Path(dirpath) / filename,
+                             versions, found)
+    return found
+
+
+def _csproj_refs(path, versions, found):
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return
+    for match in re.finditer(
+            r'<PackageReference\s+Include="([^"]+)"([^>]*)>', text):
+        name, attrs = match.group(1), match.group(2)
+        version = re.search(r'Version="([^"]+)"', attrs)
+        found.setdefault(name, ("nuget", version.group(1)
+                                if version
+                                else versions.get(name, "")))
+
+
+def _declared_packages():
+    packages = {}
+    for source in (_python_declared(), _node_declared(),
+                   _nuget_declared()):
+        for name, info in source.items():
+            packages.setdefault(name, info)
+    return packages
+
+
+def _dist_info_license(name, root):
+    """License from a repo-local venv dist-info, or ''."""
+    bases = [pathlib.Path(), pathlib.Path(root)]
+    for base in bases:
+        for venv in (VENV_DIR, VENV_TOOLS_DIR):
+            pattern = f"{venv}/lib/*/site-packages/" \
+                      f"{name.replace('-', '_')}*.dist-info/METADATA"
+            for meta in sorted(base.glob(pattern)):
+                found = _metadata_license(meta)
+                if found:
+                    return found
+    return ""
+
+
+def _metadata_license(path):
+    try:
+        lines = path.read_text(encoding="utf-8",
+                               errors="ignore").splitlines()
+    except OSError:
+        return ""
+    fallback = ""
+    for line in lines:
+        if line.startswith("License-Expression:"):
+            return line.split(":", 1)[1].strip()
+        if line.startswith("License:") and not fallback:
+            fallback = line.split(":", 1)[1].strip()
+        if line.startswith("Classifier: License ::"):
+            fallback = fallback or line.rsplit("::", 1)[1].strip()
+    return fallback
+
+
+def _python_license(name, root):
+    found = _dist_info_license(name, root)
+    if found:
+        return found
+    try:
+        from importlib import metadata
+        meta = metadata.distribution(name).metadata
+    except Exception:  # not installed: license unknown
+        return ""
+    return (meta.get("License-Expression") or meta.get("License")
+            or "")
+
+
+def _node_license(name, root):
+    for base in (pathlib.Path(root), pathlib.Path()):
+        manifest = base / "node_modules" / name / PACKAGE_JSON
+        if not manifest.is_file():
+            continue
+        try:
+            data = json.loads(manifest.read_text(
+                encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return ""
+        lic = data.get("license")
+        if isinstance(lic, dict):
+            return str(lic.get("type", ""))
+        if isinstance(lic, str):
+            return lic
+        listed = data.get("licenses") or []
+        types = [str(e.get("type", "")) for e in listed
+                 if isinstance(e, dict)]
+        return " OR ".join(t for t in types if t)
+    return ""
+
+
+def _nuget_license(name, version):
+    roots = []
+    env_root = os.environ.get("NUGET_PACKAGES")
+    if env_root:
+        roots.append(pathlib.Path(env_root))
+    roots.append(pathlib.Path.home() / ".nuget" / "packages")
+    for root in roots:
+        folder = root / name.lower()
+        if not folder.is_dir():
+            continue
+        candidates = [folder / version] if version else \
+            sorted(p for p in folder.iterdir() if p.is_dir())
+        for candidate in candidates:
+            for nuspec in sorted(candidate.glob("*.nuspec")):
+                found = _nuspec_license(nuspec)
+                if found:
+                    return found
+    return ""
+
+
+def _nuspec_license(path):
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return ""
+    match = re.search(r'<license[^>]*type="expression"[^>]*>'
+                      r"([^<]+)</license>", text)
+    if match:
+        return match.group(1).strip()
+    match = re.search(r"<licenseUrl>([^<]+)</licenseUrl>", text)
+    return match.group(1).strip() if match else ""
+
+
+def _package_license(name, info):
+    ecosystem, detail = info
+    if ecosystem == "python":
+        return _python_license(name, detail)
+    if ecosystem == "node":
+        return _node_license(name, detail)
+    return _nuget_license(name, detail)
+
+
+def _or_verdict(value, rhs):
+    if True in (value, rhs):
+        return True
+    if None in (value, rhs):
+        return None
+    return False
+
+
+def _and_verdict(value, rhs):
+    if False in (value, rhs):
+        return False
+    if None in (value, rhs):
+        return None
+    return True
+
+
+def _peek_token(tokens, pos):
+    return tokens[pos[0]] if pos[0] < len(tokens) else ""
+
+
+def _parse_license_or(tokens, pos, allowed):
+    value = _parse_license_and(tokens, pos, allowed)
+    while _peek_token(tokens, pos).upper() == "OR":
+        pos[0] += 1
+        value = _or_verdict(
+            value, _parse_license_and(tokens, pos, allowed))
+    return value
+
+
+def _parse_license_and(tokens, pos, allowed):
+    value = _parse_license_atom(tokens, pos, allowed)
+    while _peek_token(tokens, pos).upper() in ("AND", "WITH"):
+        op = _peek_token(tokens, pos).upper()
+        pos[0] += 1
+        rhs = _parse_license_atom(tokens, pos, allowed)
+        if op == "AND":
+            value = _and_verdict(value, rhs)
+    return value
+
+
+def _parse_license_atom(tokens, pos, allowed):
+    word = _peek_token(tokens, pos)
+    if word == "(":
+        pos[0] += 1
+        value = _parse_license_or(tokens, pos, allowed)
+        if _peek_token(tokens, pos) == ")":
+            pos[0] += 1
+        return value
+    pos[0] += 1
+    norm = _norm_license(word)
+    if not norm:
+        return None
+    return norm in allowed
+
+
+def _expression_allowed(expression, allowed):
+    """SPDX expression verdict: OR needs one allowed branch, AND
+    needs every branch; WITH exception does not change the base
+    license. Returns True/False, None when unparseable/unknown."""
+    tokens = re.findall(r"\(|\)|[A-Za-z0-9.+:-]+", expression)
+    if not tokens:
+        return None
+    return _parse_license_or(tokens, [0], allowed)
+
+
+def _is_copyleft(expression):
+    upper = expression.upper()
+    return any(marker in upper for marker in _COPYLEFT_MARKERS)
+
+
+def _license_findings(packages, allowed, package_allow):
+    problems, unknowns, notes = [], [], []
+    for name in sorted(packages, key=str.lower):
+        raw = _package_license(name, packages[name])
+        reason = package_allow.get(_norm_dist(name))
+        if reason:
+            notes.append(f"{name} allowed by exception: {reason}")
+            continue
+        verdict = _expression_allowed(raw, allowed) if raw else None
+        if verdict is True:
+            continue
+        if verdict is None:
+            unknowns.append(name)
+        elif _is_copyleft(raw):
+            problems.append(
+                f"{name}: copyleft license {raw} fails "
+                f"({_LICENSE_RULE}); allow it explicitly with a "
+                "reason in licenses.allow_packages or replace it")
+        else:
+            problems.append(
+                f"{name}: license {raw} is not on the allow-list "
+                f"({_LICENSE_RULE}); add it to licenses.allow or "
+                "allow the package with a reason")
+    return problems, unknowns, notes
+
+
+def _licenses_relevant(name):
+    base = pathlib.Path(name).name
+    return base in (PACKAGE_JSON, "pyproject.toml", ZH_JSON_NAME,
+                    DIRECTORY_PACKAGES_PROPS) \
+        or base.startswith("requirements") \
+        or name.endswith(CSPROJ_SUFFIX) or name == LICENSES_REL
+
+
+def check_licenses(args):
+    """License allow-list over declared dependencies (ST-DEP-13):
+    local metadata only, unknown warns, copyleft fails."""
+    if not _licenses_opted_in(args):
+        return result("licenses", "skip",
+                      "licenses group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add licenses config to opt in")
+    if not _staged_relevant(args, _licenses_relevant):
+        return result("licenses", "skip",
+                      "no manifest or licenses config staged "
+                      "(whole-repo zh check still grades licenses)")
+    packages = _declared_packages()
+    if not packages:
+        return result("licenses", "skip",
+                      "no declared dependencies found "
+                      "(pyproject/requirements, package.json, "
+                      "csproj PackageReference)")
+    allowed, package_allow, problems = _license_config()
+    found, unknowns, notes = _license_findings(
+        packages, allowed, package_allow)
+    problems += found
+    scope = (f"{len(packages)} declared package(s), allow-list "
+             + "/".join(sorted(allowed)))
+    parts = problems[:20] + notes[:5]
+    if unknowns:
+        parts.append(
+            f"license unknown offline for {len(unknowns)}: "
+            + ", ".join(unknowns[:10])
+            + ("..." if len(unknowns) > 10 else "")
+            + " (restore/install packages for local metadata)")
+    parts.append(scope)
+    if problems:
+        return result("licenses", "fail", "; ".join(parts))
+    if unknowns:
+        return result("licenses", "warn", "; ".join(parts))
+    parts.insert(0, f"all declared licenses allowed "
+                    f"({_LICENSE_RULE})")
+    return result("licenses", "pass", "; ".join(parts))
+
+
+def _doctor_licenses_row():
+    allowed, package_allow, problems = _license_config()
+    if problems:
+        return result("licenses", "warn", "; ".join(problems))
+    state = CONFIG_PRESENT if pathlib.Path(LICENSES_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("licenses"), dict) \
+        else "default allow-list"
+    return result("licenses", "pass",
+                  f"{state}: {'/'.join(sorted(allowed))}; "
+                  f"{len(package_allow)} package exception(s) "
+                  f"({_LICENSE_RULE})")
+
+# --- Dead code + duplication (zh deadcode, ST-GATE-09) ---------------
+#
+# Two slop signals one gate: code nothing calls, and blocks copied
+# instead of shared. Python dead code uses vulture when installed
+# (its whitelist conventions apply), else a built-in AST scan for
+# unused private definitions and unused imports - warn-only either
+# way, because reflection, entry points and framework wiring make
+# "unused" a review question, not a proof. Duplication is a
+# normalized-line clone scan across source files (blank, comment,
+# brace-only and import lines dropped): pre-existing clones warn
+# with both locations, a clone the diff introduces fails - judge
+# the change, not repo history (ST-GATE-05). Adopt group
+# "deadcode" is pending-decision default off for existing adopters:
+# composites skip until agreed or config exists; a direct
+# `zh deadcode` always runs. Config in zh.json "deadcode" or
+# .slopthreshold/deadcode.json (both merge): "min_clone_lines"
+# (default 8) and "allow" (names or path:name kept deliberately).
+
+_DEADCODE_RULE = "ST-GATE-09"
+DEADCODE_REL = ".slopthreshold/deadcode.json"
+_DEADCODE_DEFAULT_MIN_CLONE = 8
+_DEADCODE_SUFFIXES = _SUPPRESSION_SUFFIXES
+_DEADCODE_SKIP_DIRS = _DISCOVERY_SKIP_DIRS | {
+    SLOPTHRESHOLD_DIR, ".agents", ".claude", ".codex", "skills",
+    "site-packages", "migrations"}
+_DEADCODE_TRIVIAL = {"{", "}", "(", ")", "[", "]", "};", ");", "],",
+                     "else:", "try:", "finally:", "pass", "return",
+                     "break", "continue"}
+
+
+
+def _deadcode_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("deadcode"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["deadcode"]))
+    path = pathlib.Path(DEADCODE_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{DEADCODE_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((DEADCODE_REL, data))
+    elif data is not None:
+        problems.append(f"{DEADCODE_REL} must be a JSON object")
+    return sources
+
+
+def _deadcode_apply_source(where, data, state, problems):
+    raw_min = data.get("min_clone_lines")
+    if raw_min is not None:
+        if isinstance(raw_min, int) and not isinstance(
+                raw_min, bool) and raw_min >= 3:
+            state[0] = raw_min
+        else:
+            problems.append(
+                f"{where} deadcode.min_clone_lines must be an "
+                "integer >= 3")
+    raw_allow = data.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            state[1].update(str(a) for a in raw_allow)
+        else:
+            problems.append(
+                f"{where} deadcode.allow must be a list")
+
+
+def _deadcode_config():
+    """(min_clone_lines, allow set, problems) from zh.json
+    "deadcode" merged with .slopthreshold/deadcode.json."""
+    state = [_DEADCODE_DEFAULT_MIN_CLONE, set()]
+    problems = []
+    for where, data in _deadcode_config_sources(problems):
+        _deadcode_apply_source(where, data, state, problems)
+    return state[0], state[1], problems
+
+def _deadcode_opted_in(args):
+    if getattr(args, "command", None) == "deadcode":
+        return True
+    if pathlib.Path(DEADCODE_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("deadcode"), dict):
+        return True
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("deadcode"))
+
+
+def _is_test_source(rel):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    parts = pathlib.PurePosixPath(rel).parts
+    return name.startswith("test_") or name.endswith(
+        (TEST_PY_SUFFIX, ".test.ts", ".test.js", ".spec.ts",
+         ".spec.js", "tests.cs", "test.cs")) \
+        or name == CONFTEST_NAME \
+        or any(p.lower() in ("tests", "test", "__tests__")
+               for p in parts[:-1])
+
+
+
+def _deadcode_is_source(rel):
+    if pathlib.PurePosixPath(rel).suffix.lower() \
+            not in _DEADCODE_SUFFIXES:
+        return False
+    if rel in _VENDORED_TOOL_FILES or rel.startswith(
+            _SUPPRESSION_SKIP_PREFIXES):
+        return False
+    return not _is_test_source(rel)
+
+
+def _deadcode_source_files():
+    """Source files the gate scans: tracked-shape walk with the
+    discovery skips, vendored zh tools and generated skill copies
+    excluded, test sources excluded (fixtures read as dead)."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DEADCODE_SKIP_DIRS]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if _deadcode_is_source(rel):
+                found.append(rel)
+    return sorted(found)
+
+def _py_deadcode_ast(py_files, allow):
+    """Unused private defs + unused imports, warn strings.
+
+    A private name used anywhere (Name or attribute access, string
+    literal for getattr-style dispatch) counts as used; recursion
+    inside the definition itself does not. Imports are judged in
+    their own file and respect __all__ re-export."""
+    import ast
+    trees = {}
+    for rel in py_files:
+        try:
+            trees[rel] = ast.parse(pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore"))
+        except (OSError, SyntaxError):
+            continue
+    findings = []
+    for rel, tree in sorted(trees.items()):
+        findings += _py_deadcode_file(rel, tree, trees, allow)
+    return findings
+
+
+def _py_used_names(tree, skip_span=None):
+    import ast
+    used = set()
+    for node in ast.walk(tree):
+        if skip_span and isinstance(node, ast.AST) \
+                and getattr(node, "lineno", None) is not None \
+                and skip_span[0] <= node.lineno <= skip_span[1]:
+            continue
+        if isinstance(node, ast.Name):
+            used.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            used.add(node.attr)
+        elif isinstance(node, ast.Constant) \
+                and isinstance(node.value, str):
+            used.add(node.value)
+    return used
+
+
+
+def _py_exported_names(tree):
+    import ast
+    exported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "__all__"
+                for t in node.targets):
+            exported.update(n.value for n in ast.walk(node)
+                            if isinstance(n, ast.Constant)
+                            and isinstance(n.value, str))
+    return exported
+
+
+def _py_unused_imports(rel, tree, allow):
+    import ast
+    exported = _py_exported_names(tree)
+    used_here = _py_used_names(tree)
+    findings = []
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) \
+                and node.module == "__future__":
+            continue  # compiler directive, never a binding
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound == "*" or bound in used_here \
+                        or bound in exported \
+                        or _deadcode_allowed(rel, bound, allow):
+                    continue
+                findings.append(
+                    f"{rel}:{node.lineno} unused import {bound}")
+    return findings
+
+
+def _py_unused_privates(rel, tree, trees, allow):
+    import ast
+    findings = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef,
+                                 ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+            continue
+        name = node.name
+        if not name.startswith("_") or name.startswith("__") \
+                or _deadcode_allowed(rel, name, allow):
+            continue
+        span = (node.lineno, getattr(node, "end_lineno",
+                                     node.lineno))
+        used = set()
+        for other_rel, other in trees.items():
+            used |= _py_used_names(
+                other, span if other_rel == rel else None)
+        if name not in used:
+            findings.append(
+                f"{rel}:{node.lineno} unused private {name}")
+    return findings
+
+
+def _py_deadcode_file(rel, tree, trees, allow):
+    return (_py_unused_imports(rel, tree, allow)
+            + _py_unused_privates(rel, tree, trees, allow))
+
+def _deadcode_allowed(rel, name, allow):
+    return name in allow or f"{rel}:{name}" in allow
+
+
+def _py_deadcode_vulture(py_files, allow):
+    """Vulture findings when installed, else None (AST fallback).
+    Vulture exit 3 means dead code found; anything else unusual
+    falls back rather than failing the gate on tool trouble."""
+    exe = shutil.which("vulture")
+    cmd = [exe] if exe else None
+    if cmd is None and importlib.util.find_spec("vulture"):
+        cmd = [sys.executable, "-m", "vulture"]
+    if cmd is None:
+        return None
+    code, out = run([*cmd, *py_files])
+    if code not in (0, 3):
+        return None
+    findings = []
+    for line in out.splitlines():
+        match = re.match(r"^(.+?):(\d+): unused \w+ '([^']+)'",
+                         line.strip())
+        if not match:
+            continue
+        rel, lineno, name = match.groups()
+        if _deadcode_allowed(rel, name, allow):
+            continue
+        findings.append(f"{rel}:{lineno} unused {name} (vulture)")
+    return findings
+
+
+
+def _normalized_keep(text):
+    return bool(text) and text not in _DEADCODE_TRIVIAL \
+        and not text.startswith(("#", "//", "<!--", "*")) \
+        and not text.startswith(("import ", "from ", "using ",
+                                 "require("))
+
+
+def _normalized_lines(rel):
+    """[(lineno, normalized)] with blank/comment/brace/import
+    lines dropped and whitespace collapsed, so a copy with
+    re-indentation or renamed comments still matches."""
+    try:
+        lines = pathlib.Path(rel).read_text(
+            encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+    kept = []
+    in_block = False
+    for lineno, raw in enumerate(lines, 1):
+        text = " ".join(raw.strip().split())
+        if in_block:
+            if "*/" not in text:
+                continue
+            in_block = False
+            text = text.split("*/", 1)[1].strip()
+        if text.startswith("/*"):
+            if "*/" not in text[2:]:
+                in_block = True
+                continue
+            text = text.split("*/", 1)[1].strip()
+        if _normalized_keep(text):
+            kept.append((lineno, text))
+    return kept
+
+
+def _clone_windows(sequences, min_lines):
+    windows = {}
+    for rel, seq in sequences.items():
+        for index in range(len(seq) - min_lines + 1):
+            key = tuple(text for _ln, text
+                        in seq[index:index + min_lines])
+            windows.setdefault(key, []).append((rel, index))
+    return windows
+
+
+def _clone_candidate_pairs(sequences, windows, min_lines):
+    pairs = set()
+    for locations in windows.values():
+        if len(locations) < 2:
+            continue
+        for i in range(len(locations)):
+            for j in range(i + 1, len(locations)):
+                pair = _extend_clone(sequences, locations[i],
+                                     locations[j], min_lines)
+                if pair:
+                    pairs.add(pair)
+    return pairs
+
+
+def _clone_pairs(files, min_lines):
+    """[(rel_a, line_a, rel_b, line_b, length)] maximal clones.
+
+    Window-hash the normalized lines, then extend each duplicated
+    pair as far as it matches; a pair wholly inside a longer
+    reported pair is dropped so one copy reports once."""
+    sequences = {rel: _normalized_lines(rel) for rel in files}
+    windows = _clone_windows(sequences, min_lines)
+    pairs = _clone_candidate_pairs(sequences, windows, min_lines)
+    maximal = []
+    for pair in sorted(pairs, key=lambda p: -p[4]):
+        if any(_clone_contains(kept, pair) for kept in maximal):
+            continue
+        maximal.append(pair)
+    return sorted(maximal)
+
+def _extend_clone(sequences, loc_a, loc_b, min_lines):
+    rel_a, idx_a = loc_a
+    rel_b, idx_b = loc_b
+    if rel_a == rel_b and abs(idx_a - idx_b) < min_lines:
+        return None  # overlapping windows of one block
+    seq_a, seq_b = sequences[rel_a], sequences[rel_b]
+    start_a, start_b = idx_a, idx_b
+    while start_a > 0 and start_b > 0 \
+            and seq_a[start_a - 1][1] == seq_b[start_b - 1][1] \
+            and not (rel_a == rel_b
+                     and start_a - 1 < idx_b + min_lines
+                     and start_b - 1 < idx_a + min_lines):
+        start_a -= 1
+        start_b -= 1
+    end_a, end_b = idx_a + min_lines, idx_b + min_lines
+    while end_a < len(seq_a) and end_b < len(seq_b) \
+            and seq_a[end_a][1] == seq_b[end_b][1]:
+        end_a += 1
+        end_b += 1
+    length = end_a - start_a
+    first = (rel_a, seq_a[start_a][0])
+    second = (rel_b, seq_b[start_b][0])
+    if second < first:
+        first, second = second, first
+    return (first[0], first[1], second[0], second[1], length)
+
+
+def _clone_contains(big, small):
+    return big[0] == small[0] and big[2] == small[2] \
+        and big[1] <= small[1] and big[3] <= small[3] \
+        and big[4] >= small[4]
+
+
+def _clone_is_new(pair, changed):
+    """A clone is introduced when changed lines touch either copy
+    (line span approximated by the normalized length)."""
+    for rel, start in ((pair[0], pair[1]), (pair[2], pair[3])):
+        lines = changed.get(rel) or set()
+        if any(start <= line < start + pair[4] + 4
+               for line in lines):
+            return True
+    return False
+
+
+def _deadcode_relevant(name):
+    return pathlib.PurePosixPath(name).suffix.lower() \
+        in _DEADCODE_SUFFIXES or name == DEADCODE_REL
+
+
+def check_deadcode(args):
+    """Dead code warns; a clone the diff introduces fails
+    (ST-GATE-09). Opt-in group, pending default off."""
+    if not _deadcode_opted_in(args):
+        return result("deadcode", "skip",
+                      "deadcode group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add deadcode config to opt in")
+    if not _staged_relevant(args, _deadcode_relevant):
+        return result("deadcode", "skip",
+                      "no source or deadcode config staged "
+                      "(whole-repo zh check still grades deadcode)")
+    min_lines, allow, problems = _deadcode_config()
+    files = _deadcode_source_files()
+    if not files:
+        return result("deadcode", "skip",
+                      "no source files to scan")
+    py_files = [f for f in files if f.endswith(".py")]
+    dead = []
+    engine = "built-in AST"
+    if py_files:
+        vulture = _py_deadcode_vulture(py_files, allow)
+        if vulture is None:
+            dead = _py_deadcode_ast(py_files, allow)
+        else:
+            dead, engine = vulture, "vulture"
+    changed, base, degraded = _governance_changed(args)
+    clones = _clone_pairs(files, min_lines)
+    new_clones = [c for c in clones if _clone_is_new(c, changed)]
+    old_clones = [c for c in clones if c not in new_clones]
+    parts = list(problems)
+    parts += [f"new clone {a}:{la} == {b}:{lb} ({n} lines, "
+              f"{_DEADCODE_RULE}: extract the shared block)"
+              for a, la, b, lb, n in new_clones[:10]]
+    parts += [f"clone {a}:{la} == {b}:{lb} ({n} lines)"
+              for a, la, b, lb, n in old_clones[:10]]
+    parts += dead[:15]
+    if len(dead) > 15:
+        parts.append(f"... and {len(dead) - 15} more dead-code "
+                     "finding(s)")
+    scope = (f"{len(files)} source file(s), {engine} dead-code "
+             f"scan, clone window {min_lines} lines vs {base}")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "clones can fail")
+    parts.append(scope)
+    if problems or new_clones:
+        return result("deadcode", "fail", "; ".join(parts))
+    if dead or old_clones:
+        return result("deadcode", "warn", "; ".join(parts))
+    parts.insert(0, f"no dead code or clones ({_DEADCODE_RULE})")
+    return result("deadcode", "pass", "; ".join(parts))
+
+
+def _doctor_deadcode_row():
+    min_lines, allow, problems = _deadcode_config()
+    if problems:
+        return result("deadcode", "warn", "; ".join(problems))
+    state = CONFIG_PRESENT if pathlib.Path(DEADCODE_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("deadcode"), dict) \
+        else PENDING_DEFAULT_OFF
+    engine = "vulture" if shutil.which("vulture") \
+        or importlib.util.find_spec("vulture") else "built-in AST"
+    return result("deadcode", "pass",
+                  f"{state}; {engine}; clone window {min_lines} "
+                  f"lines; {len(allow)} allow entr(ies) "
+                  f"({_DEADCODE_RULE})")
+
+
+# --- Complexity gate (zh complexity, ST-GATE-10) ---------------------
+#
+# Functions stay small enough to hold in one head: cyclomatic
+# complexity, nesting depth and length per function, Python from
+# the AST (nested functions judged on their own, their branches do
+# not inflate the outer function), C# regex-light (method-like
+# declarations, brace-matched bodies, keyword-counted branches -
+# multi-line signatures and expression-bodied members are
+# approximate). Diff-scoped like deadcode: a new or changed
+# function over a threshold fails; pre-existing findings warn,
+# and a baseline count at/above them grandfathers them while
+# growth past the baseline fails (ratchet, ST-GATE-05/07). Adopt
+# group "complexity" is pending-decision default off for existing
+# adopters: composites skip until agreed or config exists; a
+# direct `zh complexity` always runs. Config in zh.json
+# "complexity" or .slopthreshold/complexity.json (both merge,
+# file wins per key): "max_cyclomatic" (10), "max_depth" (4),
+# "max_length" (80) and "allow" (names or path:name kept
+# deliberately, e.g. a generated parser).
+
+_COMPLEXITY_RULE = "ST-GATE-10"
+COMPLEXITY_REL = ".slopthreshold/complexity.json"
+CONFIG_PRESENT = "config present"
+PENDING_DEFAULT_OFF = "pending decision, default off"
+_COMPLEXITY_DEFAULTS = {"max_cyclomatic": 10, "max_depth": 4,
+                        "max_length": 80}
+_COMPLEXITY_SUFFIXES = (".py", ".cs")
+_PY_BRANCH_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While,
+                    ast.ExceptHandler, ast.With, ast.AsyncWith,
+                    ast.Assert, ast.IfExp)
+_PY_NEST_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While,
+                  ast.With, ast.AsyncWith, ast.Try)
+_PY_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef,
+                   ast.ClassDef, ast.Lambda)
+_CS_METHOD_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|async|"
+    r"virtual|override|sealed|abstract|extern|partial|new|unsafe|"
+    r"readonly|ref)\s+)*"
+    r"[\w<>\[\],?.]+\s+(\w+)\s*\([^;{}]*\)\s*"
+    r"(?:where\b[^{]*)?(\{|=>)?\s*$")
+_CS_NOT_METHODS = {"if", "for", "foreach", "while", "switch",
+                   "catch", "using", "lock", "return", "sizeof",
+                   "typeof", "nameof"}
+_CS_BRANCH_RE = re.compile(
+    r"\b(?:if|for|foreach|while|case|catch)\b|&&|\|\|")
+_CS_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_CS_COMMENT_RE = re.compile(r"//.*$")
+
+
+def _complexity_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("complexity"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["complexity"]))
+    path = pathlib.Path(COMPLEXITY_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{COMPLEXITY_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((COMPLEXITY_REL, data))
+    elif data is not None:
+        problems.append(f"{COMPLEXITY_REL} must be a JSON object")
+    return sources
+
+
+def _complexity_apply_source(where, data, limits, allow, problems):
+    for key in _COMPLEXITY_DEFAULTS:
+        raw = data.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, int) and not isinstance(raw, bool) \
+                and raw >= 1:
+            limits[key] = raw
+        else:
+            problems.append(
+                f"{where} complexity.{key} must be an "
+                "integer >= 1")
+    raw_allow = data.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            allow.update(str(a) for a in raw_allow)
+        else:
+            problems.append(
+                f"{where} complexity.allow must be a list")
+
+
+def _complexity_config():
+    """(limits dict, allow set, problems) from zh.json
+    "complexity" merged with .slopthreshold/complexity.json."""
+    limits = dict(_COMPLEXITY_DEFAULTS)
+    allow, problems = set(), []
+    for where, data in _complexity_config_sources(problems):
+        _complexity_apply_source(
+            where, data, limits, allow, problems)
+    return limits, allow, problems
+
+
+def _complexity_opted_in(args):
+    if getattr(args, "command", None) == "complexity":
+        return True
+    if pathlib.Path(COMPLEXITY_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("complexity"), dict):
+        return True
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("complexity"))
+
+
+def _complexity_files():
+    return [rel for rel in _deadcode_source_files()
+            if rel.lower().endswith(_COMPLEXITY_SUFFIXES)]
+
+
+def _py_branch_weight(node):
+    if isinstance(node, _PY_BRANCH_NODES):
+        return 1
+    if isinstance(node, ast.BoolOp):
+        return len(node.values) - 1
+    if isinstance(node, ast.comprehension):
+        return len(node.ifs)
+    return 0
+
+
+def _py_function_metrics(node):
+    """(cyclomatic, max nesting depth) for one function; nested
+    scopes are judged separately and contribute nothing here."""
+    cyclomatic, depth = 1, 0
+    stack = [(child, 0) for child in node.body]
+    while stack:
+        current, level = stack.pop()
+        if isinstance(current, _PY_SCOPE_NODES):
+            continue
+        cyclomatic += _py_branch_weight(current)
+        if isinstance(current, _PY_NEST_NODES):
+            level += 1
+            depth = max(depth, level)
+        stack.extend((child, level)
+                     for child in ast.iter_child_nodes(current))
+    return cyclomatic, depth
+
+
+def _py_complexity_findings(rel, text, limits, allow):
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    findings = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef,
+                                 ast.AsyncFunctionDef)):
+            continue
+        if _deadcode_allowed(rel, node.name, allow):
+            continue
+        cyclomatic, depth = _py_function_metrics(node)
+        end = getattr(node, "end_lineno", node.lineno)
+        findings += _complexity_over(
+            rel, node.name, node.lineno, end, cyclomatic, depth,
+            limits)
+    return findings
+
+
+def _complexity_over(rel, name, start, end, cyclomatic, depth,
+                     limits):
+    length = end - start + 1
+    over = []
+    if cyclomatic > limits["max_cyclomatic"]:
+        over.append(f"cyclomatic {cyclomatic} > "
+                    f"{limits['max_cyclomatic']}")
+    if depth > limits["max_depth"]:
+        over.append(f"nesting {depth} > {limits['max_depth']}")
+    if length > limits["max_length"]:
+        over.append(f"length {length} > {limits['max_length']}")
+    if not over:
+        return []
+    return [{"rel": rel, "name": name, "start": start,
+             "end": end, "detail": ", ".join(over)}]
+
+
+def _cs_clean_line(line):
+    return _CS_STRING_RE.sub('""', _CS_COMMENT_RE.sub("", line))
+
+
+def _cs_body_span(lines, start):
+    """(open_line, close_line) 0-based for the brace body at or
+    after start, or None for expression-bodied/abstract members."""
+    depth, opened = 0, None
+    for index in range(start, len(lines)):
+        text = _cs_clean_line(lines[index])
+        if opened is None and "{" not in text:
+            if ";" in text or "=>" in text:
+                return None
+            continue
+        opened = index if opened is None else opened
+        depth += text.count("{") - text.count("}")
+        if depth <= 0:
+            return opened, index
+    return None
+
+
+def _cs_method_metrics(lines, opened, closed):
+    cyclomatic, depth, level = 1, 0, 0
+    for index in range(opened, closed + 1):
+        text = _cs_clean_line(lines[index])
+        cyclomatic += len(_CS_BRANCH_RE.findall(text))
+        for char in text:
+            if char == "{":
+                level += 1
+                depth = max(depth, level - 1)
+            elif char == "}":
+                level -= 1
+    return cyclomatic, depth
+
+
+def _cs_complexity_findings(rel, text, limits, allow):
+    lines = text.splitlines()
+    findings = []
+    for index, line in enumerate(lines):
+        match = _CS_METHOD_RE.match(line)
+        if not match or match.group(1) in _CS_NOT_METHODS:
+            continue
+        name = match.group(1)
+        if _deadcode_allowed(rel, name, allow):
+            continue
+        span = _cs_body_span(lines, index)
+        if span is None:
+            continue
+        cyclomatic, depth = _cs_method_metrics(
+            lines, span[0], span[1])
+        findings += _complexity_over(
+            rel, name, index + 1, span[1] + 1, cyclomatic, depth,
+            limits)
+    return findings
+
+
+def _complexity_findings(files, limits, allow):
+    findings = []
+    for rel in files:
+        try:
+            text = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if rel.lower().endswith(".py"):
+            findings += _py_complexity_findings(
+                rel, text, limits, allow)
+        else:
+            findings += _cs_complexity_findings(
+                rel, text, limits, allow)
+    return sorted(findings,
+                  key=lambda f: (f["rel"], f["start"], f["name"]))
+
+
+def _complexity_is_changed(finding, changed):
+    lines = changed.get(finding["rel"]) or set()
+    return any(finding["start"] <= line <= finding["end"]
+               for line in lines)
+
+
+def _complexity_relevant(name):
+    return pathlib.PurePosixPath(name).suffix.lower() \
+        in _COMPLEXITY_SUFFIXES or name == COMPLEXITY_REL
+
+
+def _complexity_label(finding):
+    return (f"{finding['rel']}:{finding['start']} "
+            f"{finding['name']} ({finding['detail']})")
+
+
+def check_complexity(args):
+    """Complexity gate: new/changed functions over the thresholds
+    fail, pre-existing warn under the baseline ratchet
+    (ST-GATE-10). Opt-in group, pending default off."""
+    if not _complexity_opted_in(args):
+        return result("complexity", "skip",
+                      "complexity group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add complexity config to opt in")
+    if not _staged_relevant(args, _complexity_relevant):
+        return result("complexity", "skip",
+                      "no Python/C# source or complexity config "
+                      "staged (whole-repo zh check still grades "
+                      "complexity)")
+    limits, allow, problems = _complexity_config()
+    files = _complexity_files()
+    if not files:
+        return result("complexity", "skip",
+                      "no Python/C# source files to scan")
+    findings = _complexity_findings(files, limits, allow)
+    changed, base, degraded = _governance_changed(args)
+    if run(["git", "rev-parse", "--git-dir"])[0] != 0:
+        # No repository: nothing is pre-existing, grade all fresh.
+        fresh = list(findings)
+    else:
+        fresh = [f for f in findings
+                 if _complexity_is_changed(f, changed)]
+    old = [f for f in findings if f not in fresh]
+    baseline = _load_baseline().get("complexity")
+    grandfathered = isinstance(baseline, int) \
+        and not isinstance(baseline, bool) \
+        and len(old) <= baseline
+    parts = list(problems)
+    parts += [f"new/changed {_complexity_label(f)} "
+              f"({_COMPLEXITY_RULE}: split the function)"
+              for f in fresh[:10]]
+    if old and not grandfathered:
+        parts += [_complexity_label(f) for f in old[:10]]
+        if len(old) > 10:
+            parts.append(f"... and {len(old) - 10} more "
+                         "pre-existing finding(s)")
+    scope = (f"{len(files)} Python/C# file(s), thresholds "
+             f"cyclomatic {limits['max_cyclomatic']}, nesting "
+             f"{limits['max_depth']}, length "
+             f"{limits['max_length']} vs {base}")
+    if old and grandfathered:
+        scope += (f"; {len(old)} pre-existing finding(s) "
+                  f"grandfathered by baseline ({BASELINE_REL})")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "functions can fail")
+    parts.append(scope)
+    return _complexity_verdict(parts, problems, fresh, old,
+                               baseline, grandfathered)
+
+
+def _complexity_verdict(parts, problems, fresh, old, baseline,
+                        grandfathered):
+    grew = isinstance(baseline, int) \
+        and not isinstance(baseline, bool) \
+        and len(old) > baseline
+    if problems or fresh or grew:
+        if grew and not fresh:
+            parts.insert(
+                0, f"complexity baseline grew {baseline} -> "
+                f"{len(old)} ({_COMPLEXITY_RULE}: fix findings "
+                "or record a reason and raise the baseline)")
+        return result("complexity", "fail", "; ".join(parts))
+    if old and not grandfathered:
+        return result("complexity", "warn", "; ".join(parts))
+    parts.insert(0, "no function over the complexity "
+                    f"thresholds ({_COMPLEXITY_RULE})")
+    return result("complexity", "pass", "; ".join(parts))
+
+
+def _doctor_complexity_row():
+    limits, allow, problems = _complexity_config()
+    if problems:
+        return result("complexity", "warn", "; ".join(problems))
+    state = CONFIG_PRESENT if pathlib.Path(
+        COMPLEXITY_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("complexity"), dict) \
+        else PENDING_DEFAULT_OFF
+    return result("complexity", "pass",
+                  f"{state}; cyclomatic "
+                  f"{limits['max_cyclomatic']}, nesting "
+                  f"{limits['max_depth']}, length "
+                  f"{limits['max_length']}; {len(allow)} allow "
+                  f"entr(ies) ({_COMPLEXITY_RULE})")
+
+
+# --- Flaky-test flagging (zh flaky, ST-GATE-12) ----------------------
+#
+# A test that passes and fails on the same code trains everyone to
+# ignore red. Two signals, graded differently: static heuristics in
+# test sources (sleep, wall clock, unseeded random, real network,
+# order-dependence markers, shared mutable state/fixtures) warn -
+# each is a smell, not proof - while the recorded CI history in
+# .slopthreshold/flaky.json is evidence: a test whose recorded runs
+# flip between pass and fail is flagged by name, a quarantine entry
+# (test + reason + expiry date) parks it visibly, and an expired
+# quarantine, or one without a reason/expiry, fails so the park
+# cannot become permanent. Adopt group "flaky" is pending-decision
+# default off for existing adopters: composites skip until agreed
+# or config exists; a direct `zh flaky` always runs. Config in
+# zh.json "flaky" or .slopthreshold/flaky.json (both merge):
+# "allow" (path or path:kind kept deliberately), "history"
+# ({test id: [pass/fail, ...]} recorded by CI) and "quarantine"
+# ([{"test", "reason", "expires"}]).
+
+_FLAKY_RULE = "ST-GATE-12"
+FLAKY_REL = ".slopthreshold/flaky.json"
+_FLAKY_SUFFIXES = (".py", ".cs", ".ts", ".js", ".tsx", ".jsx")
+_FLAKY_PATTERNS = (
+    ("sleep", re.compile(
+        r"\b(?:time|asyncio)\.sleep\s*\(|\bThread\.Sleep\s*\("
+        r"|\bTask\.Delay\s*\(|\bsetTimeout\s*\("),
+     "wait on a condition, not a duration"),
+    ("wall-clock", re.compile(
+        r"\bdatetime\.(?:now|today|utcnow)\s*\(|\btime\.time\s*\("
+        r"|\bDateTime\.(?:Now|UtcNow|Today)\b|\bDate\.now\s*\("
+        r"|\bnew Date\(\s*\)"),
+     "inject a clock or freeze time"),
+    ("random", re.compile(
+        r"\brandom\.\w+\s*\(|\bnew Random\s*\(|\bMath\.random\s*\("
+        r"|\buuid\.uuid4\s*\(|\bGuid\.NewGuid\s*\("),
+     "seed it or use fixed data"),
+    ("network", re.compile(
+        r"\brequests\.\w+\s*\(|\bhttpx\.\w+\s*\("
+        r"|\burllib\.request\b|\bsocket\.\w+\s*\("
+        r"|\bnew HttpClient\s*\(|\bfetch\s*\(|\baxios\.\w+\s*\("),
+     "fake the boundary; real network is not a unit test"),
+    ("order-dependence", re.compile(
+        r"pytest\.mark\.(?:dependency|order)\b|\[Order\("
+        r"|TestCaseOrderer|depends_on\s*\("),
+     "each test must pass alone and in any order"),
+    ("shared-fixture", re.compile(
+        r"@pytest\.fixture\(\s*scope\s*=\s*[\"'](?:session|module)"
+        r"[\"']|IClassFixture|CollectionFixture"),
+     "shared fixture state leaks between tests"),
+)
+_FLAKY_PY_MUTABLE = re.compile(
+    r"^([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:[\[{]|set\(|dict\(|list\()")
+_FLAKY_CS_MUTABLE = re.compile(
+    r"\bstatic\s+(?!readonly\b|const\b)[\w<>\[\],?.]+\s+\w+\s*=")
+_FLAKY_JS_MUTABLE = re.compile(r"^(?:let|var)\s+\w+\s*=\s*[\[{]")
+_FLAKY_PASS = {"pass", "passed", "true", "ok"}
+_FLAKY_FAIL = {"fail", "failed", "false", "error"}
+
+
+def _flaky_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("flaky"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["flaky"]))
+    path = pathlib.Path(FLAKY_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{FLAKY_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((FLAKY_REL, data))
+    elif data is not None:
+        problems.append(f"{FLAKY_REL} must be a JSON object")
+    return sources
+
+
+def _flaky_apply_source(where, data, cfg, problems):
+    raw_allow = data.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            cfg["allow"].update(str(a) for a in raw_allow)
+        else:
+            problems.append(f"{where} flaky.allow must be a list")
+    raw_history = data.get("history")
+    if raw_history is not None:
+        if isinstance(raw_history, dict):
+            cfg["history"].update(raw_history)
+        else:
+            problems.append(
+                f"{where} flaky.history must be an object")
+    raw_quarantine = data.get("quarantine")
+    if raw_quarantine is not None:
+        if isinstance(raw_quarantine, list):
+            cfg["quarantine"].extend(raw_quarantine)
+        else:
+            problems.append(
+                f"{where} flaky.quarantine must be a list")
+
+
+def _flaky_config():
+    """({allow, history, quarantine}, problems) from zh.json
+    "flaky" merged with .slopthreshold/flaky.json."""
+    cfg = {"allow": set(), "history": {}, "quarantine": []}
+    problems = []
+    for where, data in _flaky_config_sources(problems):
+        _flaky_apply_source(where, data, cfg, problems)
+    return cfg, problems
+
+
+def _flaky_opted_in(args):
+    if getattr(args, "command", None) == "flaky":
+        return True
+    if pathlib.Path(FLAKY_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("flaky"), dict):
+        return True
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("flaky"))
+
+
+def _flaky_test_files():
+    found = []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DEADCODE_SKIP_DIRS]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if pathlib.PurePosixPath(rel).suffix.lower() \
+                    in _FLAKY_SUFFIXES \
+                    and _is_test_source(rel) \
+                    and rel not in _VENDORED_TOOL_FILES \
+                    and not rel.startswith(
+                        _SUPPRESSION_SKIP_PREFIXES):
+                found.append(rel)
+    return sorted(found)
+
+
+def _flaky_allowed(rel, kind, allow):
+    return rel in allow or f"{rel}:{kind}" in allow
+
+
+def _flaky_line_findings(rel, lines, allow):
+    findings = []
+    for kind, pattern, hint in _FLAKY_PATTERNS:
+        if _flaky_allowed(rel, kind, allow):
+            continue
+        for index, line in enumerate(lines):
+            if pattern.search(line):
+                findings.append(
+                    f"{rel}:{index + 1} {kind} ({hint})")
+    return findings
+
+
+def _flaky_shared_state(rel, lines, allow):
+    if _flaky_allowed(rel, "shared-state", allow):
+        return []
+    suffix = pathlib.PurePosixPath(rel).suffix.lower()
+    pattern = {".py": _FLAKY_PY_MUTABLE,
+               ".cs": _FLAKY_CS_MUTABLE}.get(
+                   suffix, _FLAKY_JS_MUTABLE)
+    return [f"{rel}:{index + 1} shared-state (module/class-level "
+            "mutable state leaks between tests)"
+            for index, line in enumerate(lines)
+            if pattern.search(line)]
+
+
+def _flaky_static_findings(files, allow):
+    findings = []
+    for rel in files:
+        try:
+            lines = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        findings += _flaky_line_findings(rel, lines, allow)
+        findings += _flaky_shared_state(rel, lines, allow)
+    return sorted(findings)
+
+
+def _flaky_flips(runs):
+    """Pass/fail transitions in recorded runs; skips ignored,
+    unknown values count as neither."""
+    outcomes = []
+    if isinstance(runs, dict):
+        runs = runs.get("runs") or []
+    if not isinstance(runs, list):
+        return 0
+    for run_value in runs:
+        value = str(run_value).strip().lower()
+        if value in _FLAKY_PASS:
+            outcomes.append("pass")
+        elif value in _FLAKY_FAIL:
+            outcomes.append("fail")
+    return sum(1 for i in range(len(outcomes) - 1)
+               if outcomes[i] != outcomes[i + 1])
+
+
+def _flaky_quarantine_state(cfg, today):
+    """({test: expiry}, failures) - a quarantine without a reason
+    or expiry, or past its expiry, fails; valid entries park."""
+    parked, failures = {}, []
+    for entry in cfg["quarantine"]:
+        if not isinstance(entry, dict) \
+                or not str(entry.get("test") or "").strip():
+            failures.append(
+                "quarantine entry without a test name "
+                f"({_FLAKY_RULE})")
+            continue
+        test = str(entry["test"]).strip()
+        reason = str(entry.get("reason") or "").strip()
+        expires = str(entry.get("expires") or "").strip()
+        if len(reason.split()) < 2:
+            failures.append(
+                f"quarantined {test} needs a reason (two words "
+                f"minimum) ({_FLAKY_RULE})")
+        try:
+            expiry = datetime.date.fromisoformat(expires)
+        except ValueError:
+            failures.append(
+                f"quarantined {test} needs an expiry date "
+                f"(YYYY-MM-DD) ({_FLAKY_RULE})")
+            continue
+        if expiry < today:
+            failures.append(
+                f"quarantine for {test} expired {expires} - fix "
+                f"it, unquarantine it, or renew with a reason "
+                f"({_FLAKY_RULE})")
+        else:
+            parked[test] = expires
+    return parked, failures
+
+
+def _flaky_history_findings(cfg, parked):
+    findings = []
+    for test in sorted(cfg["history"]):
+        flips = _flaky_flips(cfg["history"][test])
+        if not flips:
+            continue
+        if test in parked:
+            findings.append(
+                f"{test} flipped {flips}x in recorded runs "
+                f"(quarantined until {parked[test]})")
+        else:
+            findings.append(
+                f"{test} flipped {flips}x in recorded runs - "
+                "fix it or quarantine with reason + expiry")
+    return findings
+
+
+def _flaky_relevant(name):
+    return name == FLAKY_REL or (
+        pathlib.PurePosixPath(name).suffix.lower()
+        in _FLAKY_SUFFIXES and _is_test_source(name))
+
+
+def check_flaky(args):
+    """Flaky-test flagging: static heuristics warn, recorded flips
+    are named, expired quarantine fails (ST-GATE-12). Opt-in
+    group, pending default off."""
+    if not _flaky_opted_in(args):
+        return result("flaky", "skip",
+                      "flaky group not agreed (pending decision, "
+                      "default off); enable it in adopt or add "
+                      "flaky config to opt in")
+    if not _staged_relevant(args, _flaky_relevant):
+        return result("flaky", "skip",
+                      "no test source or flaky config staged "
+                      "(whole-repo zh check still grades flaky)")
+    cfg, problems = _flaky_config()
+    files = _flaky_test_files()
+    if not files and not cfg["history"] and not cfg["quarantine"]:
+        return result("flaky", "skip",
+                      "no test sources or recorded history to "
+                      "grade")
+    parked, failures = _flaky_quarantine_state(
+        cfg, datetime.datetime.now(datetime.timezone.utc).date())
+    static = _flaky_static_findings(files, cfg["allow"])
+    history = _flaky_history_findings(cfg, parked)
+    parts = list(problems) + failures
+    parts += history[:10]
+    parts += static[:10]
+    extra = len(history) + len(static) - 20
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    parts.append(
+        f"{len(files)} test file(s), {len(cfg['history'])} "
+        f"recorded test(s), {len(parked)} quarantined "
+        f"({_FLAKY_RULE})")
+    if problems or failures:
+        return result("flaky", "fail", "; ".join(parts))
+    if history or static:
+        return result("flaky", "warn", "; ".join(parts))
+    parts.insert(0, "no flaky-test signals")
+    return result("flaky", "pass", "; ".join(parts))
+
+
+def _doctor_flaky_row():
+    cfg, problems = _flaky_config()
+    if problems:
+        return result("flaky", "warn", "; ".join(problems))
+    parked, failures = _flaky_quarantine_state(
+        cfg, datetime.datetime.now(datetime.timezone.utc).date())
+    if failures:
+        return result("flaky", "warn", "; ".join(failures))
+    state = CONFIG_PRESENT if pathlib.Path(FLAKY_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("flaky"), dict) \
+        else PENDING_DEFAULT_OFF
+    return result("flaky", "pass",
+                  f"{state}; {len(cfg['history'])} recorded "
+                  f"test(s), {len(parked)} quarantined "
+                  f"({_FLAKY_RULE})")
+
+
+
+# Docs drift (ST-GATE-08): README/docs claims that are mechanically
+# checkable must match reality - guide rule count, VERSION stamps,
+# zh subcommands, adopt template/smell names. Count/version/unknown
+# mismatches fail; undocumented commands only warn. No adopt group:
+# the gate writes no files and skips repos without docs claims.
+_DOCS_DRIFT_RULE = "ST-GATE-08"
+README_MD = "README.md"
+_RULE_COUNT_RE = re.compile(r"\b(\d{1,4})\s+rules\b")
+_DOCS_RULE_BULLET_RE = re.compile(r"^- \*\*ST-[A-Z0-9-]+-\d+", re.M)
+_DOC_CMD_RE = re.compile(r"`zh\s+([a-z][a-z-]*)")
+_DOC_PIN_RE = re.compile(r"slopthreshold==(\d+\.\d+\.\d+)")
+_DOC_STAMP_RE = re.compile(r"\((\d+\.\d+\.\d+)\)")
+_DOC_TEMPLATE_RE = re.compile(r"--template[ =]([a-z][a-z-]*)")
+_DOC_SMELL_RE = re.compile(r"--smell[ =]([a-z][a-z-]*)")
+_SPECIAL_COMMANDS = ("adopt", "doctor", "hook", "hooks", "pdf",
+                     "skillspector", "review-pack", "self-install",
+                     "self-uninstall", "update", "version", "purge",
+                     "stats")
+
+
+def _docs_files():
+    files = [pathlib.Path(README_MD)] if pathlib.Path(
+        README_MD).is_file() else []
+    docs = pathlib.Path("docs")
+    if docs.is_dir():
+        files += sorted(docs.glob("*.md"))
+    return files
+
+
+def _guide_rule_count():
+    for candidate in ("docs/style-guide.md", "docs/STYLE_GUIDE.md",
+                      STYLE_GUIDE_MD):
+        path = pathlib.Path(candidate)
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            return len(_DOCS_RULE_BULLET_RE.findall(text))
+    return None
+
+
+def _docs_drift_problems(files, texts):
+    problems, warnings = [], []
+    count = _guide_rule_count()
+    version_file = pathlib.Path("VERSION")
+    version = (version_file.read_text(encoding="utf-8").strip()
+               if version_file.is_file() else None)
+    mentioned = set()
+    for path, text in zip(files, texts, strict=True):
+        for lineno, line in enumerate(text.splitlines(), 1):
+            problems += _docs_line_problems(
+                path, lineno, line, count, version)
+            mentioned.update(_DOC_CMD_RE.findall(line))
+    known = set(GRANULAR) | set(COMPOSITES) | set(_SPECIAL_COMMANDS)
+    for cmd in sorted(mentioned - known):
+        problems.append(f"docs mention unknown command `zh {cmd}`")
+    undocumented = sorted(known - mentioned - {"version", "pdf"})
+    if undocumented:
+        warnings.append("undocumented command(s): "
+                        + ", ".join(f"zh {c}" for c in undocumented))
+    return problems, warnings
+
+
+def _docs_count_problems(where, line, count):
+    if count is None or "guide" not in line.lower():
+        return []
+    return [f"{where} claims {claim} rules, guide has {count}"
+            for claim in _RULE_COUNT_RE.findall(line)
+            if int(claim) != count]
+
+
+def _docs_version_problems(where, line, version):
+    if not version:
+        return []
+    problems = [f"{where} pins slopthreshold=={pin}, "
+                f"VERSION is {version}"
+                for pin in _DOC_PIN_RE.findall(line) if pin != version]
+    if any(w in line for w in ("zh", "Bootstrap", "Install")):
+        problems += [f"{where} stamps version {stamp}, "
+                     f"VERSION is {version}"
+                     for stamp in _DOC_STAMP_RE.findall(line)
+                     if stamp != version]
+    return problems
+
+
+def _docs_enum_problems(where, line):
+    problems = [f"{where} --template {name} is not one of "
+                + "|".join(ADOPT_TEMPLATES)
+                for name in _DOC_TEMPLATE_RE.findall(line)
+                if name not in ADOPT_TEMPLATES]
+    problems += [f"{where} --smell {name} is not one of "
+                 + "|".join(ADOPT_SMELLS)
+                 for name in _DOC_SMELL_RE.findall(line)
+                 if name not in ADOPT_SMELLS]
+    return problems
+
+
+def _docs_line_problems(path, lineno, line, count, version):
+    where = f"{path}:{lineno}"
+    return (_docs_count_problems(where, line, count)
+            + _docs_version_problems(where, line, version)
+            + _docs_enum_problems(where, line))
+
+
+def check_docs_drift(args):
+    """Docs claims vs reality: rule count, version stamps, commands,
+    adopt enums (ST-GATE-08)."""
+    if not _staged_relevant(
+            args, lambda n: n == README_MD or n == "VERSION"
+            or (n.startswith("docs/") and n.endswith(".md"))):
+        return result("docs-drift", "skip",
+                      "no README/docs/VERSION staged (whole-repo "
+                      "zh check still grades docs-drift)")
+    files = _docs_files()
+    if not files:
+        return result("docs-drift", "skip", "no README or docs/*.md")
+    texts = [p.read_text(encoding="utf-8", errors="replace")
+             for p in files]
+    problems, warnings = _docs_drift_problems(files, texts)
+    parts = problems[:20] + warnings
+    if problems:
+        return result("docs-drift", "fail", "; ".join(parts))
+    if warnings:
+        return result("docs-drift", "warn", "; ".join(parts))
+    return result("docs-drift", "pass",
+                  f"docs claims match reality ({_DOCS_DRIFT_RULE})")
+
+
+# --- API breaking-change diff (zh api-diff, ST-API-10) -------------
+#
+# Public surface snapshot vs the base ref, opt-in like licenses:
+# direct `zh api-diff` always runs; pr/release composites grade it
+# only when the api-diff adopt group was agreed or api-diff config
+# exists, so existing adopters are never surprised. Only files the
+# diff touches are parsed - an unchanged file contributes the same
+# surface to both sides. Python surface comes from the AST
+# (__all__ when declared, else public top-level names, public
+# class members, __init__); C# surface is regex-light (public
+# types and members, interface members without the modifier).
+# Removed/renamed members and incompatible signature changes fail
+# unless the version moved a major step (0.x: a minor step) or a
+# breaking-changes note changed in this diff names them. Additions
+# and new optional parameters pass.
+
+_API_RULE = "ST-API-10"
+API_DIFF_REL = ".slopthreshold/api-diff.json"
+_BREAKING_NOTE_DEFAULT = ".slopthreshold/breaking-changes.md"
+_API_SKIP_PARTS = {"tests", "test", "__pycache__", "node_modules",
+                   "bin", "obj", "dist", ".venv", ".venv-tools",
+                   SLOPTHRESHOLD_DIR, "skills"}
+_API_SUFFIXES = (".py", ".cs")
+
+
+def _api_config():
+    """(config, problems): zh.json "api_diff" merged with
+    .slopthreshold/api-diff.json (file wins per key)."""
+    config, problems = {}, []
+    sources = []
+    if isinstance(ZH_CONFIG.get("api_diff"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["api_diff"]))
+    path = pathlib.Path(API_DIFF_REL)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"{API_DIFF_REL} does not parse ({exc})")
+            data = None
+        if isinstance(data, dict):
+            sources.append((API_DIFF_REL, data))
+        elif data is not None:
+            problems.append(f"{API_DIFF_REL} must be a JSON object")
+    for where, data in sources:
+        note = data.get("breaking_note")
+        if note is None:
+            continue
+        if not isinstance(note, str) or not note.strip() \
+                or note.startswith(("/", "\\")) or ".." in \
+                pathlib.PurePosixPath(note.replace("\\", "/")).parts:
+            problems.append(
+                f"{where} api_diff.breaking_note must be a "
+                "repo-relative path")
+        else:
+            config["breaking_note"] = note.replace("\\", "/")
+    return config, problems
+
+
+def _api_opted_in(args):
+    if getattr(args, "command", None) == "api-diff":
+        return True
+    if pathlib.Path(API_DIFF_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("api_diff"), dict):
+        return True
+    features = (ZH_CONFIG.get("adopt") or {}).get("features") or {}
+    return bool(features.get("api-diff"))
+
+
+def _api_relevant(path):
+    parts = pathlib.PurePosixPath(path).parts
+    name = parts[-1] if parts else ""
+    if any(part in _API_SKIP_PARTS for part in parts[:-1]):
+        return False
+    if path in _VENDORED_TOOL_FILES or name.endswith(".g.cs"):
+        return False
+    if name.startswith("test_") or name.endswith(TEST_PY_SUFFIX) \
+            or name == CONFTEST_NAME:
+        return False
+    return name.endswith(_API_SUFFIXES)
+
+
+def _api_changed_files(args, base):
+    """Changed .py/.cs paths: staged index, else vs base plus
+    untracked (a new file is all additions)."""
+    if getattr(args, "staged", False):
+        code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
+                         "--cached", "--name-only"])
+        names = out.splitlines() if code == 0 else []
+    else:
+        code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
+                         "--name-only", base])
+        names = out.splitlines() if code == 0 else []
+        code, out = run(["git", "-c", GIT_QUOTEPATH, "ls-files",
+                         "--others", "--exclude-standard"])
+        if code == 0:
+            names += out.splitlines()
+    return sorted({n.replace("\\", "/") for n in names
+                   if _api_relevant(n.replace("\\", "/"))})
+
+
+def _api_current_text(path, staged):
+    if staged:
+        return _staged_text(path, "")
+    target = pathlib.Path(path)
+    if not target.is_file():
+        return None
+    return target.read_text(encoding="utf-8", errors="ignore")
+
+
+def _py_module_name(path):
+    parts = list(pathlib.PurePosixPath(path).parts)
+    if parts and parts[0] == "src":
+        parts = parts[1:]
+    stem = parts[-1][:-3] if parts else ""
+    parts = parts[:-1] + ([] if stem == "__init__" else [stem])
+    return ".".join(parts) or "__init__"
+
+
+def _py_annotation(node):
+    return ast.unparse(node) if node is not None else ""
+
+
+def _py_params(node):
+    """((name, kind, has_default, annotation), ...) for a def."""
+    args = node.args
+    params = []
+    positional = list(args.posonlyargs) + list(args.args)
+    defaults = [False] * (len(positional) - len(args.defaults)) \
+        + [True] * len(args.defaults)
+    for arg, has_default in zip(positional, defaults, strict=True):
+        params.append((arg.arg, "pos", has_default,
+                       _py_annotation(arg.annotation)))
+    if args.vararg:
+        params.append((args.vararg.arg, "var", True,
+                       _py_annotation(args.vararg.annotation)))
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+        params.append((arg.arg, "kwonly", default is not None,
+                       _py_annotation(arg.annotation)))
+    if args.kwarg:
+        params.append((args.kwarg.arg, "kwarg", True,
+                       _py_annotation(args.kwarg.annotation)))
+    return tuple(params)
+
+
+def _py_func_sig(node):
+    return ("func", _py_params(node), _py_annotation(node.returns))
+
+
+def _py_all_names(tree):
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "__all__"
+                for t in node.targets) and isinstance(
+                node.value, (ast.List, ast.Tuple)):
+            return {elt.value for elt in node.value.elts
+                    if isinstance(elt, ast.Constant)
+                    and isinstance(elt.value, str)}
+    return None
+
+
+def _py_attr_sig(node):
+    annotation = _py_annotation(node.annotation) \
+        if isinstance(node, ast.AnnAssign) else ""
+    return ("attr", annotation)
+
+
+def _py_class_surface(module, node, surface):
+    prefix = f"{module}.{node.name}"
+    surface[prefix] = ("class", tuple(
+        ast.unparse(base) for base in node.bases))
+    for item in node.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not item.name.startswith("_") \
+                    or item.name == "__init__":
+                surface[f"{prefix}.{item.name}"] = _py_func_sig(item)
+        elif isinstance(item, (ast.AnnAssign, ast.Assign)):
+            for name in _py_assign_names(item):
+                if not name.startswith("_"):
+                    surface[f"{prefix}.{name}"] = _py_attr_sig(item)
+
+
+def _py_assign_names(node):
+    targets = [node.target] if isinstance(node, ast.AnnAssign) \
+        else list(node.targets)
+    return [t.id for t in targets if isinstance(t, ast.Name)]
+
+
+def _py_surface(path, text):
+    """({key: signature}, error) for one Python module."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        return {}, f"{path} does not parse ({exc.msg})"
+    module = _py_module_name(path)
+    declared = _py_all_names(tree)
+    surface = {}
+    for node in tree.body:
+        _py_surface_node(module, declared, node, surface)
+    return surface, ""
+
+
+def _py_declared(declared, name):
+    return declared is None or name in declared
+
+
+def _py_surface_def(module, declared, node, surface):
+    if node.name.startswith("_") or not _py_declared(
+            declared, node.name):
+        return
+    if isinstance(node, ast.ClassDef):
+        _py_class_surface(module, node, surface)
+    else:
+        surface[f"{module}.{node.name}"] = _py_func_sig(node)
+
+
+def _py_surface_assign(module, declared, node, surface):
+    for name in _py_assign_names(node):
+        if not name.startswith("_") and _py_declared(declared, name):
+            surface[f"{module}.{name}"] = _py_attr_sig(node)
+
+
+def _py_surface_import(module, declared, node, surface):
+    for alias in node.names:
+        name = alias.asname or alias.name
+        if name in declared:
+            surface[f"{module}.{name}"] = (
+                "reexport", f"{node.module or ''}.{alias.name}")
+
+
+def _py_surface_node(module, declared, node, surface):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                         ast.ClassDef)):
+        _py_surface_def(module, declared, node, surface)
+    elif isinstance(node, (ast.AnnAssign, ast.Assign)):
+        _py_surface_assign(module, declared, node, surface)
+    elif isinstance(node, ast.ImportFrom) and declared:
+        _py_surface_import(module, declared, node, surface)
+
+
+_CS_NAMESPACE_RE = re.compile(r"^\s*namespace\s+([\w.]+)", re.M)
+_CS_TYPE_RE = re.compile(
+    r"^\s*public\s+(?:(?:sealed|abstract|static|partial|readonly|"
+    r"ref|unsafe|new)\s+)*"
+    r"(class|interface|struct|record|enum)\s+(\w+)"
+    r"(?:\s*<[^>{}]*>)?\s*(?:\(([^)]*)\))?\s*"
+    r"(?::([^{;]*))?")
+_CS_MEMBER_RE = re.compile(
+    r"^\s*public\s+(?:(?:static|virtual|override|abstract|sealed|"
+    r"async|partial|readonly|ref|unsafe|new|extern|required)\s+)*"
+    r"([\w<>\[\],.?]+)\s+(\w+)\s*(.*)$")
+_CS_IFACE_MEMBER_RE = re.compile(
+    r"^\s*+([\w<>\[\],.?]++(?:\s*+<[^>{}]*+>)?)\s++(\w++)\s*+(.*)$")
+_CS_CTOR_RE = re.compile(r"^\s*public\s+(\w+)\s*\(([^)]*)\)")
+_CS_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+_CS_STRING_RE = re.compile(r'\$?@"(?:[^"]|"")*"|\$?"(?:\\.|[^"\\])*"'
+                           r"|'(?:\\.|[^'\\])'")
+
+
+def _cs_clean(text):
+    return _CS_STRING_RE.sub('""', _CS_COMMENT_RE.sub("", text))
+
+
+def _cs_param_types(params):
+    """(key types, full normalized params) splitting on top-level
+    commas only (generic arguments contain commas too)."""
+    parts, depth, current = [], 0, ""
+    for char in params:
+        if char in "<([":
+            depth += 1
+        elif char in ">)]":
+            depth -= 1
+        if char == "," and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += char
+    if current.strip():
+        parts.append(current)
+    types, full = [], []
+    for part in parts:
+        cleaned = re.sub(r"\[[^\]]*\]", "", part).strip()
+        cleaned = " ".join(cleaned.split())
+        if not cleaned:
+            continue
+        full.append(cleaned)
+        head = cleaned.split("=")[0].strip()
+        tokens = head.split()
+        types.append(" ".join(tokens[:-1]) if len(tokens) > 1
+                     else head)
+    return tuple(types), tuple(full)
+
+
+def _cs_member(namespace, type_name, match, surface):
+    return_type, name, rest = match.groups()
+    rest = rest.strip()
+    prefix = f"{namespace}.{type_name}" if namespace else type_name
+    if rest.startswith("("):
+        params = rest[1:rest.rfind(")")] if ")" in rest else ""
+        types, full = _cs_param_types(params)
+        surface[f"{prefix}.{name}({', '.join(types)})"] = (
+            "method", return_type, full)
+    elif rest.startswith(("{", "=>", "=", ";")):
+        kind = "event" if return_type == "event" else "member"
+        surface[f"{prefix}.{name}"] = (kind, return_type,
+                                        rest.rstrip(";").strip())
+
+
+def _cs_type_line(namespace, match, surface):
+    type_kind, type_name = match.group(1), match.group(2)
+    prefix = f"{namespace}.{type_name}" if namespace else type_name
+    bases = tuple(sorted(
+        b.strip() for b in (match.group(4) or "").split(",")
+        if b.strip()))
+    surface[prefix] = ("type", type_kind, bases,
+                       _cs_param_types(match.group(3) or ""))
+    return type_name, type_kind
+
+
+def _cs_member_line(namespace, type_name, type_kind, line, surface):
+    ctor = _CS_CTOR_RE.match(line)
+    if ctor and ctor.group(1) == type_name:
+        types, full = _cs_param_types(ctor.group(2))
+        prefix = f"{namespace}.{type_name}" if namespace \
+            else type_name
+        surface[f"{prefix}.{type_name}({', '.join(types)})"] = (
+            "method", "", full)
+        return
+    match = _CS_MEMBER_RE.match(line)
+    if match and match.group(2) != type_name:
+        _cs_member(namespace, type_name, match, surface)
+    elif type_kind == "interface":
+        match = _CS_IFACE_MEMBER_RE.match(line)
+        if match and match.group(1) not in (
+                "public", "private", "protected", "internal"):
+            _cs_member(namespace, type_name, match, surface)
+
+
+def _cs_surface(text):
+    """({key: signature}, error) for one C# file, regex-light:
+    public types/members; the enclosing type is the last public
+    type declared above the member (nested types approximate)."""
+    cleaned = _cs_clean(text)
+    found = _CS_NAMESPACE_RE.search(cleaned)
+    namespace = found.group(1) if found else ""
+    surface, type_name, type_kind = {}, "", ""
+    for line in cleaned.splitlines():
+        match = _CS_TYPE_RE.match(line)
+        if match:
+            type_name, type_kind = _cs_type_line(
+                namespace, match, surface)
+        elif type_name and type_kind != "enum":
+            _cs_member_line(namespace, type_name, type_kind,
+                            line, surface)
+    return surface, ""
+
+def _api_surface(path, text):
+    if text is None:
+        return {}, ""
+    if path.endswith(".py"):
+        return _py_surface(path, text)
+    return _cs_surface(text)
+
+
+def _py_func_compatible(old, new):
+    """Adding optional parameters passes; removing, renaming,
+    reordering, making required, or re-annotating breaks."""
+    if old[2] != new[2]:
+        return False
+    new_by_name = {p[0]: p for p in new[1]}
+    old_names = [p[0] for p in old[1]]
+    if [n for n in (p[0] for p in new[1]) if n in old_names] \
+            != old_names:
+        return False
+    for param in old[1]:
+        current = new_by_name.get(param[0])
+        if current is None or current[1] != param[1] \
+                or current[3] != param[3] \
+                or (param[2] and not current[2]):
+            return False
+    return all(p[2] for p in new[1] if p[0] not in old_names)
+
+
+def _sig_compatible(old, new):
+    if old[0] != new[0]:
+        return False
+    if old[0] == "func":
+        return _py_func_compatible(old, new)
+    if old[0] == "class":
+        return set(old[1]) <= set(new[1])
+    if old[0] == "type":
+        return old[1] == new[1] and set(old[2]) <= set(new[2]) \
+            and old[3] == new[3]
+    return old == new
+
+
+def _api_breaking(old, new):
+    """(breaking keys with reasons, additions count)."""
+    breaking = []
+    for key in sorted(old):
+        if key not in new:
+            breaking.append((key, "removed or renamed"))
+        elif not _sig_compatible(old[key], new[key]):
+            breaking.append((key, "signature changed"))
+    return breaking, len(set(new) - set(old))
+
+
+def _version_tuple(text):
+    token = ""
+    for char in text or "":
+        if char.isdigit() or (char == "." and token):
+            token += char
+        elif token:
+            break
+    parts = [part for part in token.split(".") if part]
+    if len(parts) < 2:
+        return None
+    return tuple(int(part) for part in [*parts, "0", "0"][:3])
+
+
+def _declared_version(path, text):
+    if text is None:
+        return None
+    if path == PACKAGE_JSON:
+        try:
+            return _version_tuple(
+                str(json.loads(text).get("version", "")))
+        except ValueError:
+            return None
+    if path.endswith(PYPROJECT_TOML):
+        match = re.search(r"(?m)^version\s*=\s*[\"']([^\"']+)",
+                          text)
+        return _version_tuple(match.group(1)) if match else None
+    if path.endswith(PROPS_SUFFIX):
+        match = re.search(
+            r"<Version(?:Prefix)?>([^<]+)</Version(?:Prefix)?>", text)
+        return _version_tuple(match.group(1)) if match else None
+    return _version_tuple(text.strip().splitlines()[0]
+                          if text.strip() else "")
+
+
+def _api_major_bump(args, base):
+    """Description of a major (0.x: minor) version step vs base
+    across VERSION/pyproject/package.json/Directory.Build.props,
+    or "" - the semver licence to break."""
+    staged = getattr(args, "staged", False)
+    sources = ["VERSION", PYPROJECT_TOML, PACKAGE_JSON,
+               DIRECTORY_BUILD_PROPS]
+    sources += [p for p in _discover_files(PYPROJECT_TOML)
+                if p not in sources]
+    for path in sources:
+        new = _declared_version(path, _api_current_text(path, staged))
+        old = _declared_version(path, _base_text(base, path))
+        if not new or not old:
+            continue
+        if new[0] > old[0] or (old[0] == 0 and new[0] == 0
+                                and new[1] > old[1]):
+            return (f"{path} {'.'.join(map(str, old))} -> "
+                    f"{'.'.join(map(str, new))}")
+    return ""
+
+
+def _api_note_excuses(breaking, args, base, note_rel):
+    """Breaking keys a changed-in-this-diff note names (full key,
+    leaf, or enclosing type). A stale note excuses nothing."""
+    staged = getattr(args, "staged", False)
+    changed = note_rel in staged_files() if staged \
+        else _changed_vs_base(base, note_rel)
+    if not changed:
+        return set()
+    text = _api_current_text(note_rel, staged) or ""
+    excused = set()
+    for key, _reason in breaking:
+        leaf = key.rsplit(".", 1)[-1].split("(")[0]
+        parent = key.rsplit(".", 2)[-2].split("(")[0] \
+            if key.count(".") >= 2 else ""
+        if key in text or leaf in text \
+                or (parent and parent in text):
+            excused.add(key)
+    return excused
+
+
+def _doctor_api_diff_row():
+    config, problems = _api_config()
+    if problems:
+        return result("api-diff", "warn", "; ".join(problems))
+    features = (ZH_CONFIG.get("adopt") or {}).get("features") or {}
+    if pathlib.Path(API_DIFF_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("api_diff"), dict) \
+            or features.get("api-diff"):
+        note = config.get("breaking_note", _BREAKING_NOTE_DEFAULT)
+        return result("api-diff", "pass",
+                      f"opted in; breaking note {note} ({_API_RULE})")
+    return result("api-diff", "skip",
+                  "not opted in (pending decision, default off); "
+                  f"zh api-diff runs it directly ({_API_RULE})")
+
+
+def _api_diff_verdict(args, base, config, breaking, scope):
+    bump = _api_major_bump(args, base)
+    if bump:
+        return result("api-diff", "pass",
+                      f"{len(breaking)} breaking change(s) covered "
+                      f"by major version step {bump} "
+                      f"({_API_RULE}); " + scope)
+    note_rel = config.get("breaking_note", _BREAKING_NOTE_DEFAULT)
+    excused = _api_note_excuses(breaking, args, base, note_rel)
+    remaining = [(k, r) for k, r in breaking if k not in excused]
+    if not remaining:
+        return result("api-diff", "pass",
+                      f"{len(breaking)} breaking change(s) named "
+                      f"in changed {note_rel} ({_API_RULE}); "
+                      + scope)
+    parts = [f"{key} {reason}" for key, reason in remaining[:20]]
+    if len(remaining) > 20:
+        parts.append(f"... and {len(remaining) - 20} more")
+    parts.append(
+        f"({_API_RULE}: restore the member, bump the major "
+        f"version, or name each break in {note_rel} changed in "
+        "this diff)")
+    parts.append(scope)
+    return result("api-diff", "fail", "; ".join(parts))
+
+
+
+def check_api_diff(args):
+    """Public API breaking-change diff vs the base ref (ST-API-10):
+    removals/renames/incompatible signatures fail unless a major
+    version step or a changed breaking note covers them."""
+    if not _api_opted_in(args):
+        return result("api-diff", "skip",
+                      "api-diff group not agreed (pending decision, "
+                      "default off); run zh api-diff directly or "
+                      "add api-diff config to opt in")
+    config, problems = _api_config()
+    if problems:
+        return result("api-diff", "fail", "; ".join(problems))
+    staged = getattr(args, "staged", False)
+    if staged:
+        base, degraded = "HEAD", False
+    else:
+        base, degraded = _health_base_ref(
+            getattr(args, "base", None))
+    files = _api_changed_files(args, base)
+    if not files:
+        return result("api-diff", "pass",
+                      f"no Python/C# files changed vs {base}; "
+                      f"public surface unchanged ({_API_RULE})")
+    old_surface, new_surface, errors = {}, {}, []
+    for path in files:
+        old, error = _api_surface(path, _base_text(base, path))
+        if error:
+            errors.append(error + " at base")
+        new, error = _api_surface(
+            path, _api_current_text(path, staged))
+        if error:
+            errors.append(error)
+        old_surface.update(old)
+        new_surface.update(new)
+    breaking, additions = _api_breaking(old_surface, new_surface)
+    scope = (f"{len(files)} changed Python/C# file(s) vs {base}; "
+             f"{additions} public addition(s)")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "changes graded")
+    if errors:
+        return result("api-diff", "fail",
+                      "; ".join([*errors[:10], scope]))
+    if not breaking:
+        return result("api-diff", "pass",
+                      f"no breaking public changes ({_API_RULE}); "
+                      + scope)
+    return _api_diff_verdict(args, base, config, breaking, scope)
+
+
+
+
+# --- Packaging / EOL (zh packaging, ST-DEP-14) -----------------------
+#
+# Manifest completeness plus runtime end-of-life: pyproject
+# (name/version/readme/license, requires-python floor not EOL),
+# package.json (name/version/license, engines.node floor not EOL),
+# csproj/props TargetFramework not EOL, Dockerfile base images
+# pinned (never latest/untagged), workflow actions pinned by full
+# SHA (ST-CI-01, same rule zh ci grades). The EOL table is dated
+# in code (_EOL_AS_OF): past EOL fails, EOL within six months
+# warns. A deliberate EOL runtime is allowed per target with a
+# reason in zh.json "packaging" or .slopthreshold/packaging.json
+# ("allow": {"net6.0": "reason"}). Adopt group "packaging" is
+# pending-decision default off for existing adopters: composites
+# (check/release) skip until agreed or config exists; a direct
+# `zh packaging` always runs.
+
+_PACKAGING_RULE = "ST-DEP-14"
+PACKAGING_REL = ".slopthreshold/packaging.json"
+_EOL_AS_OF = "2026-12-15"
+_EOL_WARN_DAYS = 183
+# Runtime -> EOL date (vendor lifecycle pages, as of _EOL_AS_OF).
+_PYTHON_EOL = {
+    "3.7": "2023-06-27", "3.8": "2024-10-07", "3.9": "2025-10-31",
+    "3.10": "2026-10-31", "3.11": "2027-10-31",
+    "3.12": "2028-10-31", "3.13": "2029-10-31",
+    "3.14": "2030-10-31",
+}
+_NODE_EOL = {
+    "14": "2023-04-30", "16": "2023-09-11", "18": "2025-04-30",
+    "20": "2026-04-30", "22": "2027-04-30", "24": "2028-04-30",
+    "25": "2026-06-01",
+}
+_DOTNET_EOL = {
+    "netcoreapp2.1": "2021-08-21", "netcoreapp3.1": "2022-12-13",
+    "net5.0": "2022-05-10", "net6.0": "2024-11-12",
+    "net7.0": "2024-05-14", "net8.0": "2026-11-10",
+    "net9.0": "2026-05-12", "net10.0": "2028-11-14",
+}
+_DOCKERFILE_RE = re.compile(r"(^|/)Dockerfile(\..+)?$|"
+                            r"(^|/).+\.dockerfile$")
+_FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)",
+                      re.IGNORECASE)
+_USES_RE = re.compile(r"uses:\s*([^\s#]+)")
+_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+_TFM_RE = re.compile(
+    r"<TargetFrameworks?>([^<]+)</TargetFrameworks?>")
+_VERSION_FLOOR_RE = re.compile(
+    r"(?:>=|~=|==|\^|>)\s*v?(\d+)(?:\.(\d+))?")
+_BARE_VERSION_RE = re.compile(r"^\s*v?(\d+)(?:\.(\d+))?")
+
+
+def _pkg_today():
+    raw = os.environ.get("ZH_TODAY", "")
+    try:
+        return datetime.date.fromisoformat(raw)
+    except ValueError:
+        return datetime.datetime.now(
+            datetime.timezone.utc).date()
+
+
+def _packaging_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("packaging"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["packaging"]))
+    path = pathlib.Path(PACKAGING_REL)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"{PACKAGING_REL} does not parse ({exc})")
+            data = None
+        if isinstance(data, dict):
+            sources.append((PACKAGING_REL, data))
+        elif data is not None:
+            problems.append(f"{PACKAGING_REL} must be a JSON object")
+    return sources
+
+
+def _packaging_config():
+    """({target: reason}, problems) from zh.json "packaging"
+    merged with .slopthreshold/packaging.json."""
+    allow, problems = {}, []
+    for where, cfg in _packaging_sources(problems):
+        entries = cfg.get("allow") or {}
+        if not isinstance(entries, dict):
+            problems.append(
+                f"{where} packaging.allow must be an object")
+            continue
+        for target, reason in entries.items():
+            if len(str(reason).split()) < 2:
+                problems.append(
+                    f"{where}: packaging.allow {target} needs a "
+                    f"reason (two words minimum) "
+                    f"({_PACKAGING_RULE})")
+            else:
+                allow[str(target).lower()] = str(reason)
+    return allow, problems
+
+
+def _packaging_opted_in(args):
+    if getattr(args, "command", None) == "packaging":
+        return True
+    if pathlib.Path(PACKAGING_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("packaging"), dict):
+        return True
+    features = (ZH_CONFIG.get("adopt") or {}).get("features") or {}
+    return bool(features.get("packaging"))
+
+
+def _eol_check(label, target, eol_iso, ctx):
+    """Grade one runtime target against its EOL date."""
+    allow, fails, warns, notes = ctx
+    if target.lower() in allow:
+        notes.append(f"{label} {target} allowed: "
+                     f"{allow[target.lower()]}")
+        return
+    eol = datetime.date.fromisoformat(eol_iso)
+    today = _pkg_today()
+    if today > eol:
+        fails.append(f"{label} {target} is end-of-life since "
+                     f"{eol_iso} ({_PACKAGING_RULE}; EOL table "
+                     f"as of {_EOL_AS_OF})")
+    elif (eol - today).days <= _EOL_WARN_DAYS:
+        warns.append(f"{label} {target} reaches end-of-life "
+                     f"{eol_iso} (within six months, "
+                     f"{_PACKAGING_RULE})")
+
+
+def _floor_version(spec):
+    """(major, minor) floor of a version range, or None."""
+    if not spec:
+        return None
+    match = _VERSION_FLOOR_RE.search(str(spec)) \
+        or _BARE_VERSION_RE.match(str(spec))
+    if not match:
+        return None
+    return match.group(1), match.group(2) or "0"
+
+
+def _pyproject_project(text):
+    """[project] table as a dict; regex fallback without tomllib."""
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+        project = data.get("project") or {}
+        return project if isinstance(project, dict) else {}
+    except (ImportError, ValueError):
+        return _pyproject_project_fallback(text)
+
+
+def _pyproject_project_fallback(text):
+    project = {}
+    body_lines, in_project = [], False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_project = stripped == "[project]"
+            continue
+        if in_project:
+            body_lines.append(line)
+    body = "\n".join(body_lines)
+    for key in ("name", "version", "readme", "license",
+                "requires-python"):
+        found = re.search(
+            rf"^\s*{re.escape(key)}\s*=\s*(.+)$", body,
+            re.MULTILINE)
+        if found:
+            project[key] = found.group(1).strip().strip("\"'")
+    if "dynamic" in body:
+        project["dynamic"] = body
+    return project
+
+
+def _packaging_pyproject(rel, ctx):
+    fails, warns = ctx[1], ctx[2]
+    try:
+        text = pathlib.Path(rel).read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        fails.append(f"{rel} unreadable ({exc})")
+        return
+    project = _pyproject_project(text)
+    if not project:
+        warns.append(f"{rel}: no [project] table; packaging "
+                     f"metadata unchecked ({_PACKAGING_RULE})")
+        return
+    dynamic = str(project.get("dynamic") or "")
+    for key in ("name", "version", "readme", "license"):
+        if not project.get(key) and key not in dynamic:
+            fails.append(f"{rel}: [project] {key} missing "
+                         f"({_PACKAGING_RULE})")
+    floor = _floor_version(project.get("requires-python"))
+    if floor is None:
+        warns.append(f"{rel}: requires-python floor missing; "
+                     f"declare the oldest supported Python "
+                     f"({_PACKAGING_RULE})")
+        return
+    version = f"{floor[0]}.{floor[1]}"
+    eol = _PYTHON_EOL.get(version)
+    if eol:
+        _eol_check(f"{rel} requires-python floor", f"python{version}",
+                   eol, ctx)
+    elif int(floor[0]) < 3:
+        fails.append(f"{rel} requires-python floor python{version} "
+                     f"is end-of-life ({_PACKAGING_RULE})")
+
+
+def _packaging_package_json(rel, ctx):
+    fails, warns = ctx[1], ctx[2]
+    try:
+        data = json.loads(
+            pathlib.Path(rel).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        fails.append(f"{rel} does not parse ({exc})")
+        return
+    if not isinstance(data, dict):
+        fails.append(f"{rel} must be a JSON object")
+        return
+    for key in ("name", "version"):
+        if not data.get(key):
+            fails.append(f"{rel}: {key} missing ({_PACKAGING_RULE})")
+    if not data.get("license") and not data.get("private"):
+        fails.append(f"{rel}: license missing (or mark private) "
+                     f"({_PACKAGING_RULE})")
+    engines = data.get("engines") or {}
+    floor = _floor_version(engines.get("node"))
+    if floor is None:
+        warns.append(f"{rel}: engines.node floor missing; declare "
+                     f"the oldest supported Node "
+                     f"({_PACKAGING_RULE})")
+        return
+    eol = _NODE_EOL.get(floor[0])
+    if eol:
+        _eol_check(f"{rel} engines.node floor", f"node{floor[0]}",
+                   eol, ctx)
+    elif int(floor[0]) < 14:
+        fails.append(f"{rel} engines.node floor node{floor[0]} is "
+                     f"end-of-life ({_PACKAGING_RULE})")
+
+
+def _tfm_eol(tfm):
+    """EOL date for a target framework moniker, or None."""
+    lowered = tfm.strip().lower()
+    base = lowered.split("-")[0]
+    if base in _DOTNET_EOL:
+        return base, _DOTNET_EOL[base]
+    match = re.match(r"net(\d+)\.(\d+)$", base)
+    if match and int(match.group(1)) < 5:
+        return base, "2022-05-10"
+    return base, None
+
+
+def _packaging_dotnet(ctx):
+    """TargetFramework(s) in csproj and Directory.Build.props."""
+    files = [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
+             if not any(part in CSPROJ_SKIP_DIRS
+                        for part in p.parts)]
+    files += _discover_files(DIRECTORY_BUILD_PROPS)
+    return sum(_packaging_dotnet_file(rel, ctx)
+               for rel in sorted(set(files)))
+
+
+def _packaging_dotnet_file(rel, ctx):
+    try:
+        text = pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return 0
+    graded = 0
+    for group in _TFM_RE.findall(text):
+        for tfm in group.split(";"):
+            if not tfm.strip() or "$(" in tfm:
+                continue
+            graded += 1
+            base, eol = _tfm_eol(tfm)
+            if eol:
+                _eol_check(f"{rel} TargetFramework", base, eol, ctx)
+            elif base.startswith(("net4", "netstandard")):
+                ctx[3].append(
+                    f"{rel} {base}: no EOL date in table, "
+                    "lifecycle follows the host runtime")
+    return graded
+
+
+def _dockerfiles():
+    found = []
+    for dirpath, dirnames, filenames in os.walk("."):
+        depth = len(pathlib.Path(dirpath).parts)
+        dirnames[:] = [d for d in dirnames
+                       if d not in _DISCOVERY_SKIP_DIRS]
+        if depth > _DISCOVERY_MAX_DEPTH:
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            rel = str(pathlib.Path(dirpath) / name)
+            if _DOCKERFILE_RE.search(rel.replace("\\", "/")):
+                found.append(rel)
+    return sorted(found)
+
+
+def _packaging_dockerfile(rel, ctx):
+    fails = ctx[1]
+    stages = set()
+    try:
+        lines = pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return
+    for lineno, line in enumerate(lines, 1):
+        match = _FROM_RE.match(line)
+        if not match:
+            continue
+        image = match.group(1)
+        alias = re.search(r"\sAS\s+(\S+)", line, re.IGNORECASE)
+        if alias:
+            stages.add(alias.group(1).lower())
+        if _docker_base_unpinned(image, stages):
+            fails.append(
+                f"{rel}:{lineno} base image {image} is not "
+                f"pinned to a version tag or digest "
+                f"({_PACKAGING_RULE})")
+
+
+def _docker_base_unpinned(image, stages):
+    if image.lower() in stages or image == "scratch" \
+            or "$" in image or "@sha256:" in image:
+        return False
+    name = image.rsplit("/", 1)[-1]
+    tag = name.rsplit(":", 1)[-1] if ":" in name else ""
+    return not tag or tag == "latest"
+
+
+def _packaging_workflows(ctx):
+    """Workflow actions pinned by full SHA (ST-CI-01 reuse)."""
+    fails = ctx[1]
+    workflows = pathlib.Path(WORKFLOWS_DIR)
+    if not workflows.is_dir():
+        return 0
+    return sum(_packaging_workflow_file(path, fails)
+               for path in sorted(workflows.glob("*.y*ml")))
+
+
+def _packaging_workflow_file(path, fails):
+    graded = 0
+    lines = path.read_text(encoding="utf-8-sig",
+                           errors="replace").splitlines()
+    for lineno, line in enumerate(lines, 1):
+        if line.strip().startswith("#"):
+            continue
+        match = _USES_RE.search(line)
+        if not match:
+            continue
+        ref = match.group(1)
+        if ref.startswith(("./", "$/", "docker://")):
+            continue
+        graded += 1
+        pinned = ref.rsplit("@", 1)[-1] if "@" in ref else ""
+        if not _SHA40_RE.match(pinned):
+            fails.append(
+                f"{path}:{lineno} action {ref} not pinned "
+                "by full SHA (ST-CI-01)")
+    return graded
+
+
+def _packaging_relevant(name):
+    base = pathlib.Path(name).name
+    return base in (PYPROJECT_TOML, PACKAGE_JSON, ZH_JSON_NAME,
+                    DIRECTORY_BUILD_PROPS) \
+        or name.endswith(CSPROJ_SUFFIX) \
+        or _DOCKERFILE_RE.search(name) is not None \
+        or name.startswith(WORKFLOWS_DIR + "/") \
+        or name == PACKAGING_REL
+
+
+def check_packaging(args):
+    """Packaging completeness + runtime EOL (ST-DEP-14)."""
+    if not _packaging_opted_in(args):
+        return result("packaging", "skip",
+                      "packaging group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add packaging config to opt in")
+    if not _staged_relevant(args, _packaging_relevant):
+        return result("packaging", "skip",
+                      "no manifest, Dockerfile or workflow staged "
+                      "(whole-repo zh check still grades "
+                      "packaging)")
+    allow, problems = _packaging_config()
+    ctx = (allow, list(problems), [], [])
+    graded = 0
+    for rel in _discover_files(PYPROJECT_TOML):
+        graded += 1
+        _packaging_pyproject(rel, ctx)
+    for rel in _discover_files(PACKAGE_JSON):
+        graded += 1
+        _packaging_package_json(rel, ctx)
+    graded += _packaging_dotnet(ctx)
+    for rel in _dockerfiles():
+        graded += 1
+        _packaging_dockerfile(rel, ctx)
+    graded += _packaging_workflows(ctx)
+    if not graded:
+        return result("packaging", "skip",
+                      "no pyproject/package.json/csproj/Dockerfile/"
+                      "workflow found to grade")
+    _allow, fails, warns, notes = ctx
+    parts = fails[:20] + warns[:10] + notes[:5]
+    parts.append(f"{graded} packaging target(s) graded, EOL "
+                 f"table as of {_EOL_AS_OF}")
+    if fails:
+        return result("packaging", "fail", "; ".join(parts))
+    if warns:
+        return result("packaging", "warn", "; ".join(parts))
+    parts.insert(0, f"packaging metadata complete, no EOL "
+                    f"runtime ({_PACKAGING_RULE})")
+    return result("packaging", "pass", "; ".join(parts))
+
+
+def _doctor_packaging_row():
+    allow, problems = _packaging_config()
+    if problems:
+        return result("packaging", "warn", "; ".join(problems))
+    state = CONFIG_PRESENT if pathlib.Path(PACKAGING_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("packaging"), dict) \
+        else "no config"
+    return result("packaging", "pass",
+                  f"{state}: {len(allow)} EOL exception(s), EOL "
+                  f"table as of {_EOL_AS_OF} ({_PACKAGING_RULE})")
+
+# --- Mutation gate (zh mutation, ST-GATE-11) ------------------------
+#
+# Coverage says lines ran; mutation score says tests would notice
+# if the code changed. Expensive, so release/nightly only - never
+# in the pr composite. Engines are the repo's own: mutmut when
+# installed (Python), Stryker when configured (.NET/JS); neither
+# present skips with the reason named, never a silent pass. Adopt
+# group "mutation" is pending-decision default off for existing
+# adopters: the release composite skips until agreed or config
+# exists; a direct `zh mutation` always runs. Config in zh.json
+# "mutation" or .slopthreshold/mutation.json (both merge, file
+# wins per key): "min_score" (default 60; below it warns, and
+# fails when the threshold was explicitly configured or
+# "fail_below" is true), "paths" (diff-scoped mutate targets;
+# empty means changed source files vs the base ref), "engine"
+# (auto|mutmut|stryker).
+
+_MUTATION_RULE = "ST-GATE-11"
+MUTATION_REL = ".slopthreshold/mutation.json"
+_MUTATION_DEFAULT_SCORE = 60
+_MUTATION_ENGINES = ("auto", "mutmut", "stryker")
+_MUTATION_SUFFIXES = (".py", ".cs", ".js", ".jsx", ".ts", ".tsx")
+_MUTATION_SCORE_RE = re.compile(
+    r"mutation score\D*(\d+(?:\.\d+)?)\s*%", re.I)
+_MUTATION_KILLED_RE = re.compile(
+    r"\bkilled[:\s]+(\d+)\s*/\s*(\d+)", re.I)
+_STRYKER_CONFIGS = ("stryker-config.json", "stryker-config.js",
+                    "stryker-config.mjs", "stryker.conf.js",
+                    ".stryker-config.json")
+_STRYKER_REPORTS = ("reports/mutation/mutation.json",
+                    "reports/mutation-report.json",
+                    "mutation-report.json")
+_MUTMUT_COUNTS = ("killed", "survived", "timeout", "suspicious")
+# mutmut 3 summary line: killed / no-tests / timeout / suspicious /
+# survived / skipped counts, each after its emoji (escapes keep this
+# file ASCII, ST-FMT-13).
+_MUTMUT3_SUMMARY_RE = re.compile(
+    "\\U0001F389\\s*(\\d+).*?\\U0001FAE5\\s*(\\d+).*?"
+    "\\u23F0\\s*(\\d+).*?\\U0001F914\\s*(\\d+).*?"
+    "\\U0001F641\\s*(\\d+)")
+
+
+def _mutation_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("mutation"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["mutation"]))
+    path = pathlib.Path(MUTATION_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{MUTATION_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((MUTATION_REL, data))
+    elif data is not None:
+        problems.append(f"{MUTATION_REL} must be a JSON object")
+    return sources
+
+
+def _mutation_apply_score(where, data, config, problems):
+    raw = data.get("min_score")
+    if raw is None:
+        return
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) \
+            and 0 <= raw <= 100:
+        config["min_score"] = float(raw)
+        config["configured"] = True
+    else:
+        problems.append(f"{where} mutation.min_score must be 0-100")
+
+
+def _mutation_apply_source(where, data, config, problems):
+    _mutation_apply_score(where, data, config, problems)
+    for key, valid, message in (
+            ("fail_below", lambda v: isinstance(v, bool),
+             "must be true/false"),
+            ("paths", lambda v: isinstance(v, list) and all(
+                isinstance(p, str) for p in v),
+             "must be a list of paths"),
+            ("engine", lambda v: v in _MUTATION_ENGINES,
+             f"must be one of {'|'.join(_MUTATION_ENGINES)}")):
+        raw = data.get(key)
+        if raw is None:
+            continue
+        if valid(raw):
+            config[key] = list(raw) if key == "paths" else raw
+        else:
+            problems.append(f"{where} mutation.{key} {message}")
+
+def _mutation_config():
+    """(config dict, problems) from zh.json "mutation" merged
+    with .slopthreshold/mutation.json."""
+    config = {"min_score": float(_MUTATION_DEFAULT_SCORE),
+              "configured": False, "fail_below": False,
+              "paths": [], "engine": "auto"}
+    problems = []
+    for where, data in _mutation_config_sources(problems):
+        _mutation_apply_source(where, data, config, problems)
+    return config, problems
+
+
+def _mutation_opted_in(args):
+    if getattr(args, "command", None) == "mutation":
+        return True
+    if pathlib.Path(MUTATION_REL).is_file() \
+            or isinstance(ZH_CONFIG.get("mutation"), dict):
+        return True
+    adopt = ZH_CONFIG.get("adopt") or {}
+    features = adopt.get("features") or {}
+    return bool(features.get("mutation"))
+
+
+def _mutmut_available():
+    return bool(shutil.which("mutmut")) or \
+        importlib.util.find_spec("mutmut") is not None
+
+
+def _stryker_configured():
+    if any(pathlib.Path(name).is_file()
+           for name in _STRYKER_CONFIGS):
+        return True
+    for rel in ("package.json", ".config/dotnet-tools.json"):
+        path = pathlib.Path(rel)
+        if path.is_file() and "stryker" in path.read_text(
+                encoding="utf-8", errors="ignore").lower():
+            return True
+    return False
+
+
+def _mutation_paths(args, config):
+    """Configured paths win; else changed source files vs base."""
+    if config["paths"]:
+        return list(config["paths"]), "configured paths"
+    changed, base, _degraded = _governance_changed(args)
+    paths = sorted(
+        rel for rel in changed
+        if rel.lower().endswith(_MUTATION_SUFFIXES)
+        and "test" not in pathlib.PurePosixPath(rel).name.lower())
+    return paths, f"changed source vs {base}"
+
+
+def _mutation_score_from_text(text):
+    """Mutation score percent from engine output, or None."""
+    match = _MUTATION_SCORE_RE.search(text or "")
+    if match:
+        return float(match.group(1))
+    match = _MUTATION_KILLED_RE.search(text or "")
+    if match and int(match.group(2)) > 0:
+        return 100.0 * int(match.group(1)) / int(match.group(2))
+    summary = _MUTMUT3_SUMMARY_RE.search(text or "")
+    if summary:
+        killed, no_tests, timeout, suspicious, survived = (
+            int(g) for g in summary.groups())
+        total = killed + no_tests + timeout + suspicious + survived
+        if total > 0:
+            return 100.0 * (killed + timeout) / total
+    counts = {}
+    for name in _MUTMUT_COUNTS:
+        found = re.search(rf'\b{name}"?\s*[:=]\s*(\d+)|\b{name}[:\s]+(\d+)', text or "", re.I)
+        counts[name] = int(found.group(1) or found.group(2)) \
+            if found else 0
+    total = sum(counts.values())
+    if total > 0:
+        return 100.0 * counts["killed"] / total
+    return None
+
+
+def _stryker_report_score():
+    for rel in _STRYKER_REPORTS:
+        path = pathlib.Path(rel)
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(
+                encoding="utf-8", errors="ignore"))
+        except ValueError:
+            continue
+        score = _stryker_json_score(data)
+        if score is not None:
+            return score
+    return None
+
+
+def _stryker_json_score(data):
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        return None
+    killed = total = 0
+    for entry in files.values():
+        mutants = entry.get("mutants") if isinstance(
+            entry, dict) else None
+        for mutant in mutants or []:
+            status = str(mutant.get("status", "")).lower()
+            if status in ("killed", "timeout"):
+                killed += 1
+                total += 1
+            elif status in ("survived", "nocoverage", "no coverage"):
+                total += 1
+    return 100.0 * killed / total if total else None
+
+
+def _run_mutmut(paths):
+    py_paths = [p for p in paths if p.lower().endswith(".py")]
+    cmd = ["mutmut", "run"]
+    if py_paths:
+        cmd += ["--paths-to-mutate", ",".join(py_paths)]
+    code, out = run(cmd)
+    if "No such option" in out:
+        # mutmut 3 dropped --paths-to-mutate; source_paths in the
+        # repo's mutmut config scopes the run instead.
+        code, out = run(["mutmut", "run"])
+    _code, results = run(["mutmut", "results"])
+    # mutmut 3: machine-readable stats beat parsing its emoji
+    # summary (which rich may render differently off a TTY).
+    run(["mutmut", "export-cicd-stats"])
+    stats_path = pathlib.Path("mutants/mutmut-cicd-stats.json")
+    stats = stats_path.read_text(encoding="utf-8",
+                                 errors="ignore") \
+        if stats_path.is_file() else ""
+    combined = out + "\n" + results + "\n" + stats
+    score = _mutation_score_from_text(combined)
+    return score, code, combined.strip()
+
+
+def _run_stryker(paths):
+    dotnet = (pathlib.Path(".config/dotnet-tools.json").is_file()
+              and _stryker_configured()) or any(
+                  p.lower().endswith(".cs") for p in paths)
+    if dotnet:
+        cmd = ["dotnet", "stryker"]
+    else:
+        cmd = ["npx", "stryker", "run"]
+        js_paths = [p for p in paths
+                    if not p.lower().endswith((".py", ".cs"))]
+        if js_paths:
+            cmd += ["--mutate", ",".join(js_paths)]
+    code, out = run(cmd)
+    score = _stryker_report_score()
+    if score is None:
+        score = _mutation_score_from_text(out)
+    return score, code, out.strip()
+
+
+def _mutation_engines(config):
+    """[(name, runner)] the config/repo actually offers."""
+    engines = []
+    if config["engine"] in ("auto", "mutmut") \
+            and _mutmut_available():
+        engines.append(("mutmut", _run_mutmut))
+    if config["engine"] in ("auto", "stryker") \
+            and _stryker_configured():
+        engines.append(("stryker", _run_stryker))
+    return engines
+
+
+def check_mutation(args):
+    """Mutation gate: score vs threshold, release/nightly only
+    (ST-GATE-11). Opt-in group, pending default off."""
+    if not _mutation_opted_in(args):
+        return result("mutation", "skip",
+                      "mutation group not agreed (pending "
+                      "decision, default off); enable it in adopt "
+                      "or add mutation config to opt in")
+    config, problems = _mutation_config()
+    if problems:
+        return result("mutation", "fail", "; ".join(problems))
+    engines = _mutation_engines(config)
+    if not engines:
+        return result("mutation", "skip",
+                      "no mutation engine: install mutmut "
+                      "(Python) or configure Stryker (.NET/JS) "
+                      f"({_MUTATION_RULE})")
+    paths, scope = _mutation_paths(args, config)
+    scores, errors = [], []
+    for name, runner in engines:
+        score, code, out = runner(paths)
+        if score is None:
+            tail = out.splitlines()[-1] if out else "no output"
+            errors.append(f"{name} produced no score "
+                          f"(exit {code}): {tail}")
+        else:
+            scores.append((name, score))
+    return _mutation_verdict(config, scores, errors, scope, paths)
+
+
+def _mutation_verdict(config, scores, errors, scope, paths):
+    parts = [f"{name} score {score:.1f}%"
+             for name, score in scores]
+    parts += errors
+    parts.append(f"threshold {config['min_score']:.0f}%, "
+                 f"{scope}: {len(paths)} path(s) "
+                 f"({_MUTATION_RULE})")
+    if errors:
+        return result("mutation", "fail", "; ".join(parts))
+    worst = min(score for _name, score in scores)
+    if worst >= config["min_score"]:
+        return result("mutation", "pass", "; ".join(parts))
+    if config["configured"] or config["fail_below"]:
+        return result("mutation", "fail", "; ".join(parts))
+    parts.insert(0, "below the default threshold (warn only "
+                    "until min_score is configured)")
+    return result("mutation", "warn", "; ".join(parts))
+
+
+def _doctor_mutation_row():
+    config, problems = _mutation_config()
+    if problems:
+        return result("mutation", "warn", "; ".join(problems))
+    engines = [name for name, _runner in _mutation_engines(config)]
+    state = CONFIG_PRESENT if pathlib.Path(
+        MUTATION_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("mutation"), dict) \
+        else PENDING_DEFAULT_OFF
+    return result("mutation", "pass",
+                  f"{state}; engine(s) "
+                  f"{', '.join(engines) or 'none installed/configured'}; "
+                  f"min score {config['min_score']:.0f}% "
+                  f"({_MUTATION_RULE})")
+
+
+
+# Local gate stats: opt-in only, append-only JSONL beside the
+# baseline. One line per gate result: timestamp, gate, status -
+# never detail text, paths, or findings, and never any network
+# upload. Recording must not change a verdict: a write failure
+# warns on stderr and the gate result stands.
+STATS_REL = ".slopthreshold/stats.jsonl"
+_STATS_STATUSES = ("pass", "warn", "skip", "fail")
+
+
+def _stats_enabled():
+    if os.environ.get("ZH_STATS", "").strip().lower() in (
+            "1", "true", "yes", "on"):
+        return True
+    stats = ZH_CONFIG.get("stats")
+    return isinstance(stats, dict) and bool(stats.get("enabled"))
+
+
+def _record_stats(results):
+    if not _stats_enabled():
+        return
+    stamp = datetime.datetime.now(
+        datetime.timezone.utc).isoformat(timespec="seconds")
+    lines = [json.dumps({"ts": stamp, "check": r["check"],
+                          "status": r["status"]})
+             for r in results
+             if r.get("check") in GRANULAR
+             and r.get("status") in _STATS_STATUSES]
+    if not lines:
+        return
+    path = pathlib.Path(STATS_REL)
+    try:
+        # Inline containment at the write sink (Sonar S2083): the
+        # stats log is fixed local state under the repo root.
+        root = pathlib.Path.cwd().resolve()
+        target = (root / STATS_REL).resolve()
+        if root not in target.parents:
+            raise OSError(f"{STATS_REL} escapes the repo root")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+    except OSError as exc:
+        print(f"WARNING: could not record gate stats to {path} "
+              f"({exc}); verdict unchanged.", file=sys.stderr)
+
+
+def _read_stats():
+    """({gate: Counter(status)}, invalid_line_count)."""
+    counts = {}
+    invalid = 0
+    path = pathlib.Path(STATS_REL)
+    if not path.is_file():
+        return counts, invalid
+    for line in path.read_text(
+            encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            invalid += 1
+            continue
+        check = entry.get("check") if isinstance(entry, dict) else None
+        status = entry.get("status") if isinstance(entry, dict) else None
+        if not isinstance(check, str) \
+                or status not in _STATS_STATUSES:
+            invalid += 1
+            continue
+        counts.setdefault(check, Counter())[status] += 1
+    return counts, invalid
+
+
+def cmd_stats(args):
+    counts, invalid = _read_stats()
+    total = sum(sum(c.values()) for c in counts.values())
+    if args.json:
+        payload = {
+            "enabled": _stats_enabled(),
+            "path": STATS_REL,
+            "total": total,
+            "invalid_lines": invalid,
+            "gates": {gate: {status: counts[gate][status]
+                             for status in _STATS_STATUSES}
+                      for gate in sorted(counts)},
+        }
+        print(json.dumps(payload, indent=1))
+        return 1 if invalid else 0
+    if not total:
+        state = "enabled, no runs recorded yet" if _stats_enabled() \
+            else "recording is off (opt in with zh.json " \
+                 '"stats": {"enabled": true} or ZH_STATS=1)'
+        print(f"stats: {state}; log is {STATS_REL} "
+              "(local only, never uploaded).")
+        return 1 if invalid else 0
+    print(f"stats: {total} gate result(s) from {STATS_REL} "
+          "(local only, never uploaded)")
+    print(f"{'gate':16} {'pass':>6} {'warn':>6} {'skip':>6} "
+          f"{'fail':>6} {'total':>6}")
+    for gate in sorted(counts):
+        row = counts[gate]
+        print(f"{gate:16} {row['pass']:6} {row['warn']:6} "
+              f"{row['skip']:6} {row['fail']:6} "
+              f"{sum(row.values()):6}")
+    if invalid:
+        print(f"stats: {invalid} invalid line(s) ignored.")
+    return 1 if invalid else 0
+
+
+def _doctor_stats_row():
+    counts, invalid = _read_stats()
+    total = sum(sum(c.values()) for c in counts.values())
+    state = "recording on" if _stats_enabled() else \
+        "recording off (opt-in)"
+    detail = f"{state}; {total} recorded result(s) in {STATS_REL} " \
+             "(local only, never uploaded)"
+    if invalid:
+        detail += f"; {invalid} invalid line(s)"
+    return result("stats", "warn" if invalid else "pass", detail)
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -3146,23 +7076,36 @@ GRANULAR = {
     "types": check_types,
     "deps": check_deps,
     "agent-config": check_agent_config,
+    "suppressions": check_suppressions,
+    "baseline": check_baseline,
+    "licenses": check_licenses,
+    "deadcode": check_deadcode,
+    "complexity": check_complexity,
+    "flaky": check_flaky,
+    "docs-drift": check_docs_drift,
+    "api-diff": check_api_diff,
+    "packaging": check_packaging,
+    "mutation": check_mutation,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "flaky", "docs-drift", "packaging", "profile"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
-           "agent-config", "profile"],
+           "agent-config", "suppressions", "licenses", "deadcode",
+           "complexity", "flaky", "docs-drift", "api-diff", "profile"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config", "profile"],
+                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile"],
 }
 
 
-def emit(results, as_json):
+def emit(results, as_json, record=True):
+    if record:
+        _record_stats(results)
     first_run = not find_guide()
     if as_json:
         payload = {"results": results,
@@ -3229,10 +7172,19 @@ WIRING_TARGETS = (
 LEGACY_CURSOR_RULE = ".cursor/rules/slopthreshold.mdc"
 
 
+# Local gate state only: committed contract beside it (profile
+# copies, type exemptions) must stay trackable under semi-smelly,
+# so never blanket-exclude the whole .slopthreshold/ directory.
+_LOCAL_STATE_PATTERNS = (
+    ".venv-tools/", ".slopthreshold/baseline.json",
+    ".slopthreshold/stats.jsonl",
+    ".slopthreshold/adopt-staging/", ".slopthreshold/backup/",
+    ".slopthreshold/ADOPT-MERGE.md", ".slopthreshold/review-pack.md",
+)
 ADOPT_STAGING = ".slopthreshold/adopt-staging"
 ADOPT_BACKUP = ".slopthreshold/backup"
 ADOPT_BRIEF = ".slopthreshold/ADOPT-MERGE.md"
-_ADOPT_SKIP_NAMES = {"README.md"}
+_ADOPT_SKIP_NAMES = {README_MD}
 _PACKAGE_VERSION_RE = re.compile(r'<PackageVersion\s+Include="([^"]+)"\s+Version="([^"]+)"')
 _PACKAGE_REFERENCE_RE = re.compile(r'<PackageReference\s+Include="([^"]+)"')
 _PROPERTY_RE = re.compile(r"<([A-Za-z][A-Za-z0-9_.]*)>([^<]+)</\1>")
@@ -3292,6 +7244,59 @@ def _shallowest(dirs):
         if dirs else None
 
 
+def _dir_py_cs(rel, filenames):
+    """(py_count, cs_count, has_src_py) for one directory."""
+    py_count = cs_count = 0
+    has_src_py = False
+    for name in filenames:
+        lower = name.lower()
+        path = (rel / name).as_posix()
+        if lower.endswith(".py") and path not in _VENDORED_TOOL_FILES:
+            py_count += 1
+            has_src_py = has_src_py or "src" in rel.parts
+        elif lower.endswith(".cs"):
+            cs_count += 1
+    return py_count, cs_count, has_src_py
+
+
+def _py_cs_counts(target):
+    """(py_count, cs_count, src_root): vendored zh tools excluded."""
+    py_count = cs_count = 0
+    src_root = None
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames
+                       if d not in _PROFILE_SKIP_DIRS]
+        rel = pathlib.Path(dirpath).relative_to(target)
+        if len(rel.parts) > 6:
+            dirnames[:] = []
+            continue
+        py_here, cs_here, has_src_py = _dir_py_cs(rel, filenames)
+        py_count += py_here
+        cs_count += cs_here
+        if has_src_py and src_root is None:
+            idx = rel.parts.index("src")
+            src_root = (pathlib.Path(*rel.parts[:idx]).as_posix()
+                        if idx else ".")
+    return py_count, cs_count, src_root
+
+
+def _inferred_python_root(target):
+    """Python root without a manifest: src layout, or >=3 .py files
+    outnumbering .cs with no .NET/Node stack. A single stray script
+    is not a project; vendored zh tools never count."""
+    target = pathlib.Path(target or ".")
+    markers = _scan_profile_markers(target)
+    if markers.get("dotnet") or markers.get("node") \
+            or markers.get("angular"):
+        return None
+    py_count, cs_count, src_root = _py_cs_counts(target)
+    if src_root is not None:
+        return src_root
+    if py_count >= 3 and py_count > cs_count:
+        return "."
+    return None
+
+
 def _stack_roots(target):
     """Subproject roots per stack, relative posix dirs ("." = root).
 
@@ -3312,9 +7317,13 @@ def _stack_roots(target):
         here = "." if str(rel) == "." else rel.as_posix()
         for name in filenames:
             _classify_stack_file(name.lower(), here, found)
+    python = _shallowest(found["python"])
+    if python is None and not found["sln"] and not found["angular"] \
+            and not found["node"]:
+        python = _inferred_python_root(target)
     return {"dotnet": _shallowest(found["sln"]),
             "frontend": _fold_frontend_roots(found),
-            "python": _shallowest(found["python"])}
+            "python": python}
 
 
 def _classify_stack_file(lower, here, found):
@@ -3325,7 +7334,8 @@ def _classify_stack_file(lower, here, found):
     elif lower == PACKAGE_JSON:
         found["node"].append(here)
     elif (lower == PYPROJECT_TOML or lower == "setup.py"
-            or lower.startswith("requirements")):
+            or (lower.startswith("requirements")
+                and lower != REQ_TOOLS_NAME)):
         found["python"].append(here)
 
 
@@ -3542,7 +7552,12 @@ def _mark_profile_file(markers, name):
         markers["angular"] = True
     elif lower == PACKAGE_JSON:
         markers["node"] = True
-    elif lower == PYPROJECT_TOML or lower.startswith("requirements"):
+    elif lower == PYPROJECT_TOML or (
+            lower.startswith("requirements")
+            and lower != REQ_TOOLS_NAME):
+        # requirements-tools.txt is zh's own pin, not a Python
+        # project declaration; it must not arm Python gates in
+        # .NET repos.
         markers["python"] = True
     elif lower.endswith(".nuspec"):
         markers["packages"] = True
@@ -3902,16 +7917,28 @@ FEATURE_GROUPS = (
         (EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS,
          DIRECTORY_BUILD_TARGETS, DIRECTORY_PACKAGES_PROPS,
          GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, RUFF_TOML,
-         "sonar-drift-allowlist.json", PACKAGE_JSON, "tsconfig*.json",
-         "eslint.config.*", ".prettierrc*", "stylelint.config.*"),
+         "sonar-drift-allowlist.json", PACKAGE_JSON, "tsconfig.json",
+         "tsconfig.app.json", "tsconfig.base.json",
+         "tsconfig.spec.json", "eslint.config.mjs",
+         "check-lockfile.mjs", "health-gate.json"),
         semi="committed", non_smelly="local",
         templates=(True, True, True)),
     _feature_group(
         "hooks-wiring",
         "Git hooks, zh scripts and vendored checker tools",
-        (".githooks/*", "scripts/zh.sh", "scripts/install-tools.sh",
-         TOOLS_ZH_PY_REL, "tools/*.py", f"tools/{GITIGNORE_CATALOG_NAME}",
-         "tools/ai-hooks-pack/*"),
+        (".githooks/pre-commit", ".githooks/pre-push",
+         ".githooks/commit-msg", ".githooks/post-merge",
+         "scripts/zh.sh", "scripts/install-tools.sh",
+         TOOLS_ZH_PY_REL, f"tools/{VALIDATE_GUIDE_TAGS_PY}",
+         f"tools/{CHECK_PACKAGE_HEALTH_PY}",
+         f"tools/{CHECK_CHARACTERS_PY}",
+         f"tools/{CHECK_CI_CONFIG_PY}",
+         f"tools/{CHECK_GIT_HYGIENE_PY}",
+         f"tools/{GITIGNORE_CATALOG_NAME}",
+         "tools/ai-hooks-pack/claude-code/settings.json",
+         "tools/ai-hooks-pack/codex/hooks.json",
+         "tools/ai-hooks-pack/agents-block.md",
+         "tools/ai-hooks-pack/claude-code/CLAUDE.md"),
         semi="local", non_smelly="local", templates=(True, True, True)),
     _feature_group(
         "ci-workflows",
@@ -3963,7 +7990,10 @@ FEATURE_GROUPS = (
         "Agent wiring (.claude/.codex hooks, AGENTS.md block) for the "
         "review skill",
         (CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL, AGENTS_MD_NAME,
-         CLAUDE_MD_NAME, ".agents/skills/*", "skills-lock.json"),
+         CLAUDE_MD_NAME, ".agents/skills/slopthreshold-review",
+         ".agents/skills/slopthreshold-review-sonar",
+         ".agents/skills/slopthreshold-review-zheaisnsaabn",
+         "skills-lock.json"),
         semi="local", non_smelly="local",
         templates=(True, False, True)),
     # Semi-smelly commits this group: mypy.ini + the exemptions
@@ -3977,15 +8007,16 @@ FEATURE_GROUPS = (
         semi="local", non_smelly="local", smelly="local",
         templates=(True, False, False), since="2.5.0"),
     # Package profiles: preference data copied whole at adopt.
-    # Semi/non-smelly keep the copy local (zh.json stamp is the
-    # onboarding path); stealth defaults off so a profile naming
-    # specific packages never lands unasked.
+    # Semi-smelly commits the copy (gate/CI contract like mypy.ini;
+    # a local-only copy with zh.json declaring it on passes locally
+    # and fails CI); non-smelly keeps it local. Stealth defaults
+    # off so a profile naming specific packages never lands unasked.
     _feature_group(
         "package-profile",
         "Package profile copy (preferred packages + usage rules, "
         "loaded on touch; --profile <name> picks one)",
         (f"{PROFILES_DIR_REL}/*",),
-        semi="local", non_smelly="local",
+        semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.5.0"),
     _feature_group(
         "python-types",
@@ -3994,6 +8025,55 @@ FEATURE_GROUPS = (
         (MYPY_INI, f"*/{MYPY_INI}", TYPE_EXEMPTIONS_REL),
         semi="committed", non_smelly="local",
         templates=(False, True, True), since="2.5.0"),
+    _feature_group(
+        "licenses",
+        "License allow-list gate: .slopthreshold/licenses.json "
+        "(zh licenses, ST-DEP-13)",
+        (LICENSES_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "api-diff",
+        "API breaking-change diff: .slopthreshold/api-diff.json "
+        "(zh api-diff, ST-API-10)",
+        (API_DIFF_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "deadcode",
+        "Dead-code + duplication gate: .slopthreshold/deadcode.json "
+        "(zh deadcode, ST-GATE-09)",
+        (DEADCODE_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "packaging",
+        "Packaging/EOL gate: .slopthreshold/packaging.json "
+        "(zh packaging, ST-DEP-14)",
+        (PACKAGING_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "complexity",
+        "Complexity gate: .slopthreshold/complexity.json "
+        "(zh complexity, ST-GATE-10)",
+        (COMPLEXITY_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "mutation",
+        "Mutation gate (release/nightly): "
+        ".slopthreshold/mutation.json (zh mutation, ST-GATE-11)",
+        (MUTATION_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
+    _feature_group(
+        "flaky",
+        "Flaky-test flagging: .slopthreshold/flaky.json history "
+        "+ quarantine (zh flaky, ST-GATE-12)",
+        (FLAKY_REL,),
+        semi="committed", non_smelly="local",
+        templates=(False, True, True), since="2.6.0"),
 )
 FEATURE_GROUP_IDS = tuple(g["id"] for g in FEATURE_GROUPS)
 
@@ -4020,6 +8100,13 @@ def _legacy_decisions():
     decisions["python-types"] = False
     decisions["legacy-warn"] = False
     decisions["package-profile"] = False
+    decisions["licenses"] = False
+    decisions["api-diff"] = False
+    decisions["deadcode"] = False
+    decisions["packaging"] = False
+    decisions["complexity"] = False
+    decisions["flaky"] = False
+    decisions["mutation"] = False
     return decisions
 
 
@@ -4427,8 +8514,10 @@ def _resolve_adopt_selection(args, target):
     """Decide template/smell/feature decisions for this adopt run.
 
     Order: explicit --template/--smell flags (the agent path), then
-    recorded preferences, then the TTY checkbox editor, then legacy
-    behavior for non-interactive first adopts. Returns None when the
+    recorded preferences, then the TTY checkbox editor, then a safe
+    stealth x non-smelly default for non-interactive first adopts
+    (never legacy x smelly: a bare adopt must not dump committed
+    artifacts into a shared repo). Returns None when the
     user cancels the checkbox editor.
     """
     prefs, _error = _read_adopt_prefs(target)
@@ -4455,7 +8544,8 @@ def _resolve_adopt_selection(args, target):
                           prefs.get("smell") or "smelly",
                           _recorded_decisions(prefs), "recorded",
                           decided_in=prefs.get("decided_in"))
-    return _selection("legacy", "smelly", _legacy_decisions(), "legacy")
+    return _selection("stealth", "non-smelly",
+                      _template_decisions("stealth"), "safe-default")
 
 
 def _recorded_decisions(prefs):
@@ -4481,6 +8571,11 @@ def _print_feature_plan(selection, prefs):
               f"{_placement(gid, selection['smell']):9s} "
               f"{group['description']}{tag}")
         print(f"        files: {', '.join(group['files'])}")
+    if selection["source"] == "safe-default":
+        print("No preferences recorded and no template/smell given: "
+              "safe default stealth x non-smelly (nothing committed). "
+              "Choose explicitly with --template/--smell or "
+              "--interactive.")
     if pending:
         print("Pending feature groups stay off until agreed: decide "
               "with zh adopt --interactive or --template.")
@@ -4567,7 +8662,7 @@ def _local_exclude_patterns(entries, selection, target):
     untracks silently)."""
     if selection["smell"] == "smelly":
         return [], []
-    patterns = [".venv-tools/", ".slopthreshold/"]
+    patterns = list(_LOCAL_STATE_PATTERNS)
     local_dsts = []
     for entry in entries:
         if _entry_placement(entry, selection["smell"]) == "local":
@@ -4805,6 +8900,127 @@ def _plan_python_types(entries, target=None, notes=None):
             None, TYPE_EXEMPTIONS_REL,
             content=_TYPE_EXEMPTIONS_STARTER.encode(),
             group="python-types"))
+
+
+_LICENSES_STARTER = """{
+  "allow": [],
+  "allow_packages": {}
+}
+"""
+
+
+def _plan_licenses(entries, target=None):
+    """Allow-list config starter; an existing file is respected,
+    never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / LICENSES_REL).is_file():
+        entries.append(_adopt_entry(
+            None, LICENSES_REL,
+            content=_LICENSES_STARTER.encode(), group="licenses"))
+
+
+_API_DIFF_STARTER = """{
+  "breaking_note": ".slopthreshold/breaking-changes.md"
+}
+"""
+
+_DEADCODE_STARTER = """{
+  "min_clone_lines": 8,
+  "allow": []
+}
+"""
+
+
+def _plan_api_diff(entries, target=None):
+    """Api-diff config starter; an existing file is respected,
+    never merged into or overwritten. The breaking note itself is
+    user content and is not written by adopt."""
+    base = target or pathlib.Path.cwd()
+    if not (base / API_DIFF_REL).is_file():
+        entries.append(_adopt_entry(
+            None, API_DIFF_REL,
+            content=_API_DIFF_STARTER.encode(), group="api-diff"))
+
+
+def _plan_deadcode(entries, target=None):
+    """Dead-code config starter; an existing file is respected,
+    never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / DEADCODE_REL).is_file():
+        entries.append(_adopt_entry(
+            None, DEADCODE_REL,
+            content=_DEADCODE_STARTER.encode(), group="deadcode"))
+
+
+_PACKAGING_STARTER = """{
+  "allow": {}
+}
+"""
+
+
+_COMPLEXITY_STARTER = """{
+  "max_cyclomatic": 10,
+  "max_depth": 4,
+  "max_length": 80,
+  "allow": []
+}
+"""
+
+
+def _plan_packaging(entries, target=None):
+    """Packaging/EOL config starter; an existing file is
+    respected, never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / PACKAGING_REL).is_file():
+        entries.append(_adopt_entry(
+            None, PACKAGING_REL,
+            content=_PACKAGING_STARTER.encode(), group="packaging"))
+
+
+_MUTATION_STARTER = """{
+  "min_score": 60,
+  "paths": []
+}
+"""
+
+
+def _plan_mutation(entries, target=None):
+    """Mutation config starter; an existing file is respected,
+    never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / MUTATION_REL).is_file():
+        entries.append(_adopt_entry(
+            None, MUTATION_REL,
+            content=_MUTATION_STARTER.encode(), group="mutation"))
+
+
+def _plan_complexity(entries, target=None):
+    """Complexity config starter; an existing file is respected,
+    never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / COMPLEXITY_REL).is_file():
+        entries.append(_adopt_entry(
+            None, COMPLEXITY_REL,
+            content=_COMPLEXITY_STARTER.encode(),
+            group="complexity"))
+
+
+_FLAKY_STARTER = """{
+  "allow": [],
+  "history": {},
+  "quarantine": []
+}
+"""
+
+
+def _plan_flaky(entries, target=None):
+    """Flaky history/quarantine starter; an existing file is
+    respected, never merged into or overwritten."""
+    base = target or pathlib.Path.cwd()
+    if not (base / FLAKY_REL).is_file():
+        entries.append(_adopt_entry(
+            None, FLAKY_REL,
+            content=_FLAKY_STARTER.encode(), group="flaky"))
 
 
 def _wiring_template_dir():
@@ -5189,6 +9405,21 @@ def _collect_install_entries(source, pip_mode, enabled, entries,
     return entries
 
 
+def _plan_gate_configs(entries, on, target=None, notes=None):
+    """Plan opt-in gate config starters, one per agreed group."""
+    if on("python-types"):
+        _plan_python_types(entries, target=target, notes=notes)
+    for gid, planner in (("licenses", _plan_licenses),
+                         ("api-diff", _plan_api_diff),
+                         ("deadcode", _plan_deadcode),
+                         ("packaging", _plan_packaging),
+                         ("complexity", _plan_complexity),
+                         ("mutation", _plan_mutation),
+                         ("flaky", _plan_flaky)):
+        if on(gid):
+            planner(entries, target=target)
+
+
 def _collect_plan(source, kind, pip_mode, target=None, selection=None,
                   profiles=()):
     entries, notes = [], []
@@ -5211,8 +9442,7 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_ai_pack(entries)
     if on("ci-workflows"):
         _plan_ci_workflows(source, entries, kind=kind)
-    if on("python-types"):
-        _plan_python_types(entries, target=target, notes=notes)
+    _plan_gate_configs(entries, on, target=target, notes=notes)
     if profiles:
         _plan_profiles(entries, profiles)
     if on("gitignore"):
@@ -5815,7 +10045,7 @@ _BRIEF_GUIDANCE = {
                     "Merge sources; keep the repo's clears/mappings unless wrong.",
     STYLE_GUIDE_MD: "Keep the project guide. Take starter sections only where the "
                     "project guide has no equivalent rule; never replace project rules.",
-    "README.md": "Keep the repo README. The pack file is pack documentation, not repo content.",
+    README_MD: "Keep the repo README. The pack file is pack documentation, not repo content.",
 }
 
 
@@ -6313,13 +10543,14 @@ ADOPT_KINDS = ("app", "library", "frontend", "python")
 
 
 def _detect_python_kind(target):
-    """Python markers + .py majority and no .NET project files."""
+    """Python markers + .py majority, or manifest-less inference
+    (src layout / >=3 .py), and no .NET project files."""
     markers = _scan_profile_markers(target)
     if markers.get("dotnet"):
         return False
     has_marker = markers.get("python") or (target / "setup.py").is_file()
     if not has_marker:
-        return False
+        return _inferred_python_root(target) is not None
     py_count = cs_count = seen = 0
     for _dirpath, dirnames, filenames in os.walk(target):
         dirnames[:] = [d for d in dirnames
@@ -6429,7 +10660,7 @@ def adopt(args):
     merge_notes += _write_git_info_attributes(target, git_attributes)
     if _ADOPT_CONTEXT.get("neutral"):
         merge_notes += _write_git_exclude(
-            target, [".venv-tools/", ".slopthreshold/"])
+            target, list(_LOCAL_STATE_PATTERNS))
     record_error = _record_adopt_prefs(
         target, selection, stamps=_applied_profile_stamps(args, plan))
     if record_error:
@@ -6456,7 +10687,7 @@ def adopt(args):
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 _LANGUAGE_SCAN_SUFFIXES = {
     ".cs", ".ts", ".tsx", ".js", ".jsx", ".py", ".md", JSON_SUFFIX,
-    ".html", ".cshtml", ".razor", ".resx", ".xml", ".yml", YAML_SUFFIX,
+    HTML_SUFFIX, ".cshtml", ".razor", ".resx", ".xml", ".yml", YAML_SUFFIX,
 }
 _LANGUAGE_SCAN_MAX_FILES = 2000
 
@@ -6540,9 +10771,12 @@ def _adopt_baseline_step(target, force):
     if not counts:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
+    reasons = {name: "adopt-time grandfathering of pre-existing "
+               f"{name} debt; growth needs a reviewed reason "
+               "(ST-GATE-07)" for name in counts}
     path.write_text(json.dumps(
-        {"version": 1, "counts": counts}, indent=2) + "\n",
-        encoding="utf-8")
+        {"version": 1, "counts": counts, "reasons": reasons},
+        indent=2) + "\n", encoding="utf-8")
     detail = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
     print(f"baseline: grandfathered pre-existing violations ({detail}) "
           f"in {BASELINE_REL}; checks fail only on growth")
@@ -6550,13 +10784,14 @@ def _adopt_baseline_step(target, force):
 
 RULE_CONTEXT = {
     ".cs": "ST-PAT-09/10/11 one responsibility, size caps; ST-FMT-13 ASCII only; ST-SEC-01 no secrets",
-    ".ts": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only; OnPush + signals per guide frontend section",
+    ".ts": "ST-NG-02 standalone; ST-NG-03 OnPush; ST-NG-04 signals; ST-NG-07 subscriptions need teardown (angular reference ST-NG-01..13)",
+    ".html": "ST-NG-06 built-in control flow with track, no template logic; ST-NG-11 no innerHTML with unsanitized data; ST-NG-12 WCAG AA (angular reference ST-NG-01..13)",
     ".tsx": "ST-FE-TS-10 size caps; ST-FMT-13 ASCII only",
     ".yml": "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
     YAML_SUFFIX: "ST-SEC-15 vars/secrets only; ST-CI-01 SHA-pinned actions; ST-CI-02 least-privilege permissions",
     PROPS_SUFFIX: "ST-DEP-02/03 package health gate; ST-DEP-04 pin evidence comments",
     JSON_SUFFIX: "ST-DEP-02/03 package health gate for dependency files; ST-FMT-13 ASCII only",
-    ".py": "python reference: no mutable defaults/bare excepts, subprocess list-form, path containment, annotations on public functions",
+    ".py": "ST-PY-02 no mutable defaults; ST-PY-03 no bare/swallowing excepts; ST-PY-06 subprocess list-form + path containment; ST-PY-07 annotations on public functions (python reference ST-PY-01..12)",
     ".md": "ST-FMT-14 no invisible characters; guide tags need OVERRIDE/BYPASS discipline",
 }
 
@@ -6882,6 +11117,17 @@ def hook(args):
     return 2
 
 
+def _doctor_hook_row():
+    hook = pathlib.Path(".githooks/pre-commit").is_file()
+    if not hook:
+        return result("hook", "skip", "run zh adopt")
+    if pathlib.Path(".githooks/commit-msg").is_file():
+        return result("hook", "pass",
+                      "installed (pre-commit + commit-msg ST-GIT-10/11)")
+    return result("hook", "pass",
+                  "pre-commit only; re-run zh adopt for commit-msg")
+
+
 def doctor(args):
     rows = []
     for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "python3", "skillspector"]:
@@ -6898,8 +11144,7 @@ def doctor(args):
     rows.append(_doctor_guide_row())
     rows.append(result("validator", "pass" if find_tool(VALIDATE_GUIDE_TAGS_PY, BYPASS_TAG_VALIDATOR_SCRIPT) else "skip", ""))
     rows.append(result("health", "pass" if find_tool(CHECK_PACKAGE_HEALTH_PY, HEALTH_GATE_CHECKER_SCRIPT) else "skip", ""))
-    hook = pathlib.Path(".githooks/pre-commit").is_file()
-    rows.append(result("hook", "pass" if hook else "skip", "installed" if hook else "run zh adopt"))
+    rows.append(_doctor_hook_row())
     rows.append(_doctor_wiring_row())
     rows.append(_doctor_baseline_row())
     rows.append(_doctor_config_row())
@@ -6914,12 +11159,23 @@ def doctor(args):
     rows.append(_doctor_types_row())
     rows.append(_doctor_deps_row())
     rows.append(_doctor_agent_config_row())
+    rows.append(_doctor_suppressions_row())
+    rows.append(_doctor_licenses_row())
+    rows.append(_doctor_api_diff_row())
+    rows.append(_doctor_deadcode_row())
+    rows.append(_doctor_packaging_row())
+    rows.append(_doctor_complexity_row())
+    rows.append(_doctor_flaky_row())
+    rows.append(_doctor_mutation_row())
+    rows.append(_doctor_stats_row())
     rows.extend(_doctor_profile_rows())
-    return emit(rows, args.json)
+    return emit(rows, args.json, record=False)
 
 
 def _doctor_stack_row():
     markers = _repo_markers()
+    if not markers.get("python") and _is_python_repo():
+        markers = {**markers, "python": True}
     stacks = [name for name in ("dotnet", "angular", "node", "python")
               if markers.get(name)]
     if not stacks:
@@ -7036,14 +11292,19 @@ def _doctor_contract_row():
 
 def _doctor_baseline_row():
     counts = _load_baseline()
-    if not counts:
+    entries = _baseline_entries()
+    if not counts and not entries:
         return result("baseline", "skip",
                       "no adoption baseline (zh adopt records one; "
                       "--force re-baselines)")
-    detail = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+    detail = ", ".join(
+        f"{k} {v}" for k, v in sorted(counts.items()))
+    if entries:
+        detail += (", " if detail else "") + \
+            f"{len(entries)} per-file/per-rule entries"
     return result("baseline", "pass",
-                  f"grandfathered at adopt time: {detail} "
-                  f"({BASELINE_REL})")
+                  f"grandfathered: {detail} ({BASELINE_REL}; "
+                  "zh baseline shows entries)")
 
 
 def _doctor_guide_row():
@@ -7452,10 +11713,28 @@ def _wrapper_script_unix(global_exe, version_file):
 # Repo pin wins: walk up seeking .venv-tools/bin/zh. Else the global
 # fallback below, announced on stderr so drift is never silent.
 GLOBAL_ZH="{global_exe}"
+BYPASS=""
 if [ -z "$ZH_WRAPPER" ]; then
   dir=$PWD
   while :; do
     if [ -x "$dir/.venv-tools/bin/zh" ]; then
+      # Bootstrap commands (update/self-install/--version, added in
+      # 2.4.0) route to the global zh when the repo pin predates
+      # them - delegating would strand the user on a zh that cannot
+      # update itself. No pin file counts as predating.
+      case "$1" in
+        update|self-install|--version)
+          pin=$(sed -n 's/^slopthreshold==//p' \
+            "$dir/requirements-tools.txt" 2>/dev/null | tail -n 1)
+          major=$(printf %s "$pin" | cut -d. -f1 | tr -cd 0-9)
+          minor=$(printf %s "$pin" | cut -d. -f2 | tr -cd 0-9)
+          if [ -z "$pin" ] || [ "${{major:-0}}" -lt 2 ] || \
+             {{ [ "${{major:-0}}" -eq 2 ] && [ "${{minor:-0}}" -lt 4 ]; }}; then
+            BYPASS="repo pin ${{pin:-unpinned}} predates $1; "
+            break
+          fi
+          ;;
+      esac
       ZH_WRAPPER=1 ZH_ANSWERED_BY="repo pin: $dir/.venv-tools/bin/zh" \
         exec "$dir/.venv-tools/bin/zh" "$@"
     fi
@@ -7466,7 +11745,11 @@ if [ -z "$ZH_WRAPPER" ]; then
 fi
 if [ -x "$GLOBAL_ZH" ]; then
   version=$(cat "{version_file}" 2>/dev/null)
-  echo "zh: no repo pin found; using global zh $version ($GLOBAL_ZH)" >&2
+  if [ -n "$BYPASS" ]; then
+    echo "zh: $BYPASS""using global zh $version ($GLOBAL_ZH)" >&2
+  else
+    echo "zh: no repo pin found; using global zh $version ($GLOBAL_ZH)" >&2
+  fi
   ZH_WRAPPER=1 ZH_ANSWERED_BY="global: $GLOBAL_ZH" exec "$GLOBAL_ZH" "$@"
 fi
 echo "zh: global fallback missing at $GLOBAL_ZH - run: zh self-install (or pipx run slopthreshold self-install)" >&2
@@ -7483,12 +11766,33 @@ setlocal
 set "GLOBAL_ZH={global_exe}"
 if defined ZH_WRAPPER goto global
 set "DIR=%CD%"
+set "BYPASS="
 :loop
-if exist "%DIR%\.venv-tools\Scripts\zh.exe" goto repo
+if exist "%DIR%\.venv-tools\Scripts\zh.exe" goto checkpin
 for %%I in ("%DIR%\..") do set "PARENT=%%~fI"
 if "%PARENT%"=="%DIR%" goto global
 set "DIR=%PARENT%"
 goto loop
+:checkpin
+rem Bootstrap commands (update/self-install/--version, added in
+rem 2.4.0) route to the global zh when the repo pin predates them.
+if "%~1"=="update" goto pinver
+if "%~1"=="self-install" goto pinver
+if "%~1"=="--version" goto pinver
+goto repo
+:pinver
+set "PIN="
+if exist "%DIR%\requirements-tools.txt" for /f "tokens=2 delims==" %%V in ('findstr /b /c:"slopthreshold==" "%DIR%\requirements-tools.txt" 2^>nul') do set "PIN=%%V"
+if not defined PIN goto bypass
+for /f "tokens=1,2 delims=." %%A in ("%PIN%") do (set "MAJOR=%%A" & set "MINOR=%%B")
+if %MAJOR% LSS 2 goto bypass
+if %MAJOR% GTR 2 goto repo
+if %MINOR% LSS 4 goto bypass
+goto repo
+:bypass
+set "BYPASS=repo pin %PIN% predates %~1; "
+if not defined PIN set "BYPASS=repo pin unpinned predates %~1; "
+goto global
 :repo
 set "ZH_WRAPPER=1"
 set "ZH_ANSWERED_BY=repo pin: %DIR%\.venv-tools\Scripts\zh.exe"
@@ -7498,7 +11802,7 @@ exit /b %ERRORLEVEL%
 if not exist "%GLOBAL_ZH%" goto missing
 set "VERSION="
 if exist "{version_file}" set /p VERSION=<"{version_file}"
-echo zh: no repo pin found; using global zh %VERSION% (%GLOBAL_ZH%) 1>&2
+if defined BYPASS (echo zh: %BYPASS%using global zh %VERSION% (%GLOBAL_ZH%) 1>&2) else (echo zh: no repo pin found; using global zh %VERSION% (%GLOBAL_ZH%) 1>&2)
 set "ZH_WRAPPER=1"
 set "ZH_ANSWERED_BY=global: %GLOBAL_ZH%"
 call "%GLOBAL_ZH%" %*
@@ -7665,8 +11969,7 @@ def _purge_items(root):
     tracked_paths = _tracked_paths(root)
     items, seen = _purge_registry_items(root, prefs, tracked_paths)
     _purge_profile_items(root, items, seen, tracked_paths)
-    for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
-                     (SLOPTHRESHOLD_DIR, "baseline")):
+    for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),):
         if (root / rel).exists():
             _purge_item(items, seen, gid, rel, "delete",
                         rel in tracked_paths)
@@ -8217,6 +12520,21 @@ def _print_pin_visibility(root):
               "with your next change")
 
 
+def _print_no_pin_error(root):
+    vendored = (root / "tools" / "zh.py").is_file() or \
+        (root / VENV_TOOLS_DIR).is_dir()
+    detail = ("this repo carries vendored zh tools with no pin "
+              "to move; " if vendored else
+              "this repo has no zh pin to move; ")
+    print(f"zh update --local: no {REQ_TOOLS_NAME} at {root} - "
+          f"{detail}update by re-adopting with the current zh: "
+          "zh adopt --template <stealth|minimal|full> --smell "
+          "<smelly|semi-smelly|non-smelly> (add --plan to "
+          "preview), which rewrites the vendored tools and "
+          f"creates {REQ_TOOLS_NAME} for future "
+          "zh update --local runs", file=sys.stderr)
+
+
 def cmd_update_local(args):
     """Explicit local pin update: never automatic, never from the
     wrapper/adopt/doctor. Target is --to, else the global version."""
@@ -8225,8 +12543,7 @@ def cmd_update_local(args):
         else pathlib.Path.cwd()
     req = root / REQ_TOOLS_NAME
     if not req.is_file():
-        print(f"zh update --local: no {REQ_TOOLS_NAME} at {root} "
-              "(vendored tools update by re-adopting)", file=sys.stderr)
+        _print_no_pin_error(root)
         return 2
     target = _update_local_target(args)
     if target is None:
@@ -8642,7 +12959,7 @@ def _pack_ref_diff(root, ref, pathspecs, labelled):
 def _pack_is_test(path):
     name = pathlib.Path(path).name.lower()
     segments = {part.lower() for part in pathlib.PurePosixPath(path).parts}
-    return (name.startswith("test_") or name.endswith("_test.py")
+    return (name.startswith("test_") or name.endswith(TEST_PY_SUFFIX)
             or "tests" in name or "test" in segments or "tests" in segments)
 
 
@@ -8995,7 +13312,7 @@ def review_pack(args):
 
 def _build_parser():
     ap = argparse.ArgumentParser(prog="zh", description="House enforcement commands.")
-    ap.add_argument("command", nargs="?", choices=[*GRANULAR, *COMPOSITES, "adopt", "doctor", "hook", "hooks", "pdf", "skillspector", "review-pack", "self-install", "self-uninstall", "update", "version", "purge"])
+    ap.add_argument("command", nargs="?", choices=[*GRANULAR, *COMPOSITES, *_SPECIAL_COMMANDS])
     ap.add_argument("kind", nargs="?", help="adopt kind (app|library|frontend|python; default: detected, python repos adopt as python), msg file path, or skills root (skillspector)")
     ap.add_argument("--guide", help="project guide path (tags)")
     ap.add_argument("msg_file", nargs="?", help="commit message file (msg)")
@@ -9029,6 +13346,7 @@ def _build_parser():
                     help="deps: also verify new packages exist on "
                     "PyPI (default gate is offline; ZH_ONLINE=1 "
                     "does the same)")
+    ap.add_argument("--reason", help="baseline add: why this debt is grandfathered (required)")
     ap.add_argument("--base", help="base ref to diff against - review-pack: branch, tag or commit SHA (default HEAD; use the target branch for PR review); health: base for changed-pin grading (default merge-base origin/Dev, else HEAD)")
     ap.add_argument("--out", help="review-pack: pack output path (default .slopthreshold/review-pack.md)")
     ap.add_argument("--max-bytes", type=int, help="review-pack: diff byte cap (default 60000)")
@@ -9084,6 +13402,8 @@ def _dispatch(args):
         return hooks_cmd(args)
     if args.command == "doctor":
         return doctor(args)
+    if args.command == "stats":
+        return cmd_stats(args)
     if args.command == "review-pack":
         return review_pack(args)
     if args.command in GRANULAR:

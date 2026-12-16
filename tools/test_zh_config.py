@@ -385,7 +385,7 @@ class AdoptPlanTests(unittest.TestCase):
 
     def test_gitignore_and_pin_merge(self):
         root = self._existing_repo()
-        self._adopt()
+        self._adopt(template="full", smell="smelly")
         self.assertIn(".venv-tools/", (root / ".gitignore").read_text())
         self.assertIn("bin/", (root / ".gitignore").read_text())
         self.assertIn("slopthreshold==",

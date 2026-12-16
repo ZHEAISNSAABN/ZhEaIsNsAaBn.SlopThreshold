@@ -50,14 +50,65 @@ front.
 ## The `zh` CLI (for adopting SlopThreshold in a repo)
 
 The review skill judges code. The `zh` CLI enforces the rules
-automatically. Bootstrap it once (2.5.0), then plain `zh` works
-anywhere:
+automatically. It needs Python 3.11 or newer. Bootstrap it once
+(2.6.0), then plain `zh` works anywhere:
 
 ```bash
 pipx run slopthreshold self-install
-# or: py -m pip install --user slopthreshold && zh self-install
 zh doctor
 ```
+
+### pipx not installed?
+
+`pipx` is not part of Python — a fresh machine usually does not
+have it, and the command above fails with "pipx is not recognized"
+(Windows) or "command not found" (Unix). Install pipx first, put
+its bin folder on PATH, then open a **new terminal** (PATH changes
+do not reach already-open terminals):
+
+Windows (PowerShell or cmd):
+
+```bat
+py -m pip install --user pipx
+py -m pipx ensurepath
+```
+
+Unix (macOS/Linux):
+
+```bash
+python3 -m pip install --user pipx
+python3 -m pipx ensurepath
+```
+
+Close the terminal, open a new one, and verify before continuing:
+
+```bash
+pipx --version
+pipx run slopthreshold self-install
+zh doctor
+```
+
+If `pipx --version` still fails in the new terminal, `ensurepath`
+could not update your PATH (common with managed/enterprise
+profiles): run pipx through Python instead —
+`py -m pipx run slopthreshold self-install` on Windows,
+`python3 -m pipx run slopthreshold self-install` on Unix. That
+works without any PATH change.
+
+No pipx at all is also fine — install zh directly with pip:
+
+```bash
+py -m pip install --user slopthreshold   # Windows
+python3 -m pip install --user slopthreshold  # Unix
+zh self-install
+zh doctor
+```
+
+If `zh` is then "not recognized", pip's user Scripts folder is not
+on PATH: run `py -m site --user-base`, add its `Scripts` subfolder
+(Windows) or `bin` subfolder (Unix) to PATH, open a new terminal,
+and retry. See also
+[Troubleshooting: `zh` command not found](troubleshooting.md).
 
 `zh self-install` puts a small delegating wrapper on PATH (Windows:
 `%LOCALAPPDATA%\Microsoft\WindowsApps\zh.cmd`, no admin needed;
@@ -66,7 +117,14 @@ Inside a repo that pins zh in `.venv-tools`, the wrapper runs the
 repo's pinned version — no more `\.venv-tools\Scripts\zh.exe`.
 Outside a pinned repo it runs the global fallback and says so, with
 its version, so drift is never silent. `zh --version` shows which
-zh answered. `zh update` refreshes only the global fallback. A repo's
+zh answered. Bootstrap commands (`zh update`, `zh self-install`,
+`zh --version`) route to the global zh when the repo pin predates
+them (pre-2.4.0, or no pin file), announced on stderr — an old
+pinned zh cannot strand you without an update path. Repos carrying
+vendored tools without `requirements-tools.txt` have no pin to
+move: `zh update --local` says so and names the re-adopt path
+(`zh adopt --template ... --smell ...`), which rewrites the
+vendored tools and creates the pin. `zh update` refreshes only the global fallback. A repo's
 local version never updates automatically: run `zh update --local`
 inside the repo to move its `requirements-tools.txt` pin to the
 global version (`--to X.Y.Z` for an explicit one) and reinstall
