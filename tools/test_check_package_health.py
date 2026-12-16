@@ -602,3 +602,96 @@ class CacheAndTfmTests(unittest.TestCase):
         broken.write_text("<Project><bad", encoding="utf-8")
         self.assertEqual({"net8.0", "net10.0"},
                          health.discover_repo_tfms(self.tmp))
+
+
+class HealthRobustnessTests(unittest.TestCase):
+    """2026-12-16 adoption report: metadata None rows + a traceback
+    FAIL. Malformed/unreachable registry data is unknown (WARN),
+    never a crash and never printed as None."""
+
+    def test_missing_published_warns_not_crashes(self):
+        entries = [{"version": "1.0.0", "licenseExpression": "MIT",
+                    "dependencyGroups": [{"targetFramework": "net8.0"}]}]
+        verdict, reasons, facts = grade_nuget(
+            "1.0.0", entries, GH_OK, TODAY, vulns=[])
+        self.assertEqual("WARN", verdict)
+        self.assertTrue(any("release date missing" in r for r in reasons))
+        self.assertEqual("unknown", facts["last_release"])
+
+    def test_unlisted_1900_published_is_unknown_not_ancient(self):
+        verdict, reasons, _facts = grade_nuget(
+            "1.0.0", [entry("1.0.0", "1900-01-01T00:00:00Z")],
+            GH_OK, TODAY, vulns=[])
+        self.assertEqual("WARN", verdict)
+        self.assertFalse(any("months old" in r for r in reasons))
+
+    def test_string_repository_and_malformed_groups_do_not_crash(self):
+        entries = [{"version": "1.0.0", "published": "2026-10-01T00:00:00Z",
+                    "licenseExpression": "MIT", "repository": "https://github.com/o/r",
+                    "dependencyGroups": ["junk", {"targetFramework": None}],
+                    "vulnerabilities": ["junk"]}]
+        with mock.patch.object(health, "fetch_nuget", return_value=entries), \
+                mock.patch.object(health, "fetch_nuspec_facts", return_value={}), \
+                mock.patch.object(health, "fetch_github", return_value=GH_OK), \
+                mock.patch.object(health, "fetch_osv", return_value=[]):
+            _pid, _ver, verdict, _reasons, _facts = health.check_nuget_package(
+                "Odd.Package", "1.0.0", TODAY, {})
+        self.assertIn(verdict, ("PASS", "WARN"))
+
+    def test_grading_exception_is_warn_not_traceback(self):
+        entries = [entry("1.0.0", "2026-10-01T00:00:00Z")]
+        with mock.patch.object(health, "fetch_nuget", return_value=entries), \
+                mock.patch.object(health, "fetch_osv",
+                                  side_effect=RuntimeError("boom")):
+            _pid, _ver, verdict, reasons, _facts = health.check_nuget_package(
+                "Boom.Package", "1.0.0", TODAY, {})
+        self.assertEqual("WARN", verdict)
+        self.assertIn("unknown", reasons[0])
+
+    def test_lookup_failure_grades_from_cache(self):
+        entries = [entry("1.0.0", "2026-10-01T00:00:00Z")]
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                health._github_cache_store("nuget:cached.package", entries)
+                with mock.patch.object(
+                        health, "fetch_nuget",
+                        side_effect=health.LookupFailed("down")), \
+                        mock.patch.object(health, "fetch_nuspec_facts",
+                                          return_value={}), \
+                        mock.patch.object(health, "fetch_osv", return_value=[]):
+                    _pid, _ver, verdict, reasons, facts = \
+                        health.check_nuget_package(
+                            "Cached.Package", "1.0.0", TODAY, {})
+            finally:
+                os.chdir(old)
+        self.assertEqual("WARN", verdict)  # PASS downgraded: stale metadata
+        self.assertTrue(any("cached metadata" in r for r in reasons))
+        self.assertEqual("1.0.0", facts["latest"])
+
+    def test_cache_only_without_cache_warns_without_network(self):
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            try:
+                with mock.patch.dict(os.environ,
+                                     {"ZH_HEALTH_CACHE_ONLY": "1"}), \
+                        mock.patch.object(health, "fetch_nuget") as fetch:
+                    _pid, _ver, verdict, reasons, _facts = \
+                        health.check_nuget_package(
+                            "Uncached.Package", "1.0.0", TODAY, {})
+            finally:
+                os.chdir(old)
+        self.assertEqual("WARN", verdict)
+        self.assertIn("unknown", reasons[0])
+        fetch.assert_not_called()
+
+    def test_print_result_never_shows_none(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            health._print_result("Pkg", None, "WARN", ["unknown"], {})
+        self.assertNotIn("None", out.getvalue())
+        self.assertIn("unknown", out.getvalue())
