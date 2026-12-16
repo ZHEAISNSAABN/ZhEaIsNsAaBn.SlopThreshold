@@ -76,7 +76,8 @@ class RegistryTests(unittest.TestCase):
             {"gitignore", "editorconfig", "hooks-wiring", "ci-workflows",
              "codeowners", "dependabot", "baseline", "lockfiles", "docs",
              "style-guide", "skill-install", "python-types", "legacy-warn",
-             "package-profile"})
+             "package-profile", "licenses", "deadcode", "api-diff",
+             "packaging", "complexity", "mutation", "flaky"})
 
     def test_every_group_declares_files_placement_templates(self):
         for group in zh.FEATURE_GROUPS:
@@ -93,7 +94,10 @@ class RegistryTests(unittest.TestCase):
         # python-types commits too: mypy.ini + the exemptions
         # ratchet are contract CI/base-ref comparison needs tracked.
         self.assertEqual(committed, {"editorconfig", "style-guide",
-                                     "python-types"})
+                                     "python-types", "package-profile",
+                                     "licenses", "deadcode", "api-diff",
+                                     "packaging", "complexity", "mutation",
+                                     "flaky"})
 
     def test_github_only_groups_skip_when_not_smelly(self):
         for gid in ("ci-workflows", "codeowners", "dependabot"):
@@ -213,12 +217,18 @@ class ResolveSelectionTests(unittest.TestCase):
         self.assertTrue(selection["decisions"]["gitignore"])
         self.assertFalse(selection["decisions"]["editorconfig"])
 
-    def test_noninteractive_first_adopt_is_legacy(self):
+    def test_noninteractive_first_adopt_is_safe_default(self):
         with mock.patch.object(sys.stdin, "isatty", return_value=False):
             selection = zh._resolve_adopt_selection(_args(), self.target)
-        self.assertEqual(selection["template"], "legacy")
-        self.assertEqual(selection["smell"], "smelly")
-        self.assertFalse(selection["decisions"]["ci-workflows"])
+        self.assertEqual(selection["template"], "stealth")
+        self.assertEqual(selection["smell"], "non-smelly")
+        self.assertEqual(selection["source"], "safe-default")
+
+    def test_plan_first_adopt_is_safe_default(self):
+        selection = zh._resolve_adopt_selection(
+            _args(plan=True), self.target)
+        self.assertEqual(selection["template"], "stealth")
+        self.assertEqual(selection["smell"], "non-smelly")
 
 
 class LocalizeGitEntriesTests(unittest.TestCase):
@@ -262,7 +272,7 @@ class CheckboxTests(unittest.TestCase):
         lines = zh._checkbox_render(self._state())
         text = "\n".join(lines)
         self.assertIn("> [x] gitignore", text)
-        self.assertIn("showing 1-4 of 14", text)
+        self.assertIn("showing 1-4 of 21", text)
         self.assertIn("template: full", text)
         self.assertIn("smell: smelly", text)
 
@@ -351,6 +361,10 @@ class AdoptIntegrationTests(unittest.TestCase):
         self.assertNotIn("\n.editorconfig\n", exclude)
         self.assertNotIn("docs/STYLE_GUIDE.md", exclude)
         self.assertNotIn("\nzh.json\n", exclude)
+        self.assertNotIn(".slopthreshold/profiles", exclude)
+        self.assertNotIn("type-exemptions", exclude)
+        self.assertNotIn("\n.slopthreshold/\n", exclude)
+        self.assertIn(".slopthreshold/baseline.json", exclude)
         self.assertTrue((target / ".editorconfig").is_file())
         self.assertTrue((target / "docs" / "STYLE_GUIDE.md").is_file())
 

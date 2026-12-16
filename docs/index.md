@@ -6,7 +6,7 @@ SlopThreshold keeps code quality from depending on who reviewed the
 change. It does three things:
 
 1. **It writes the rules down.** One style guide with stable rule IDs
-   (the [Style Guide](style-guide.md), 296 rules), so "good code" is
+   (the [Style Guide](style-guide.md), 332 rules), so "good code" is
    a document, not an opinion.
 2. **It makes most rules automatic.** Editor and lint packs, git
    hooks, and CI checks catch the machine-checkable rules before a
@@ -22,8 +22,9 @@ New to SlopThreshold? Take this path:
 1. [Choose your review edition](choose-edition.md) — three editions,
    one question decides.
 2. [Install the review skill](install.md) — one command.
-3. [Run your first review](first-review.md) — five minutes, real report.
-4. [Adopt SlopThreshold in a repo](adopt.md) — the `zh` CLI, packs,
+3. [Quickstart](quickstart.md) — five minutes to a gated repo, with a worked example.
+4. [Run your first review](first-review.md) — five minutes, real report.
+5. [Adopt SlopThreshold in a repo](adopt.md) — the `zh` CLI, packs,
    hooks, and CI gates. Adoption is a recorded decision: template
    (stealth/minimal/full) × smell (smelly/semi-smelly/non-smelly),
    and `zh purge` removes it again.
@@ -44,6 +45,16 @@ SlopThreshold checks code at three moments, cheapest first:
    The skill reports only what the first two layers cannot decide,
    and only about the diff in front of it.
 
+Granular gates run standalone too: `zh tags`, `zh chars`, `zh git`,
+`zh ci`, `zh health`, `zh drift`, `zh format`, `zh lint`, `zh secrets`,
+`zh build`, `zh test`, `zh types`, `zh deps`, `zh agent-config`,
+`zh suppressions`, `zh baseline`, `zh licenses`, `zh deadcode`, `zh complexity`,
+`zh flaky`, `zh mutation`,
+`zh docs-drift`, `zh api-diff`, `zh packaging`, `zh profile`,
+`zh metrics`, `zh stats`,
+`zh codeql`, `zh skillspector`; composites are `zh check`, `zh pr`
+and `zh release`.
+
 ## Status
 
 Released. Stable releases are on PyPI; bootstrap the `zh` CLI with
@@ -53,7 +64,7 @@ fallback.
 
 ## Reference
 
-- [Style Guide](style-guide.md) — the 296 rules, the OVERRIDE/BYPASS
+- [Style Guide](style-guide.md) — the 332 rules, the OVERRIDE/BYPASS
   tag system, the ZhEaIsNsAaBn library map, the dependency health gate.
 - [AI hooks](ai-hooks.md) — run the deterministic checks on every
   AI edit.

@@ -139,6 +139,12 @@ class TagsHealthCharsTests(ZhTestCase):
             self.assertEqual(out["status"], "fail")
             self.assertIn("bad char", out["detail"])
 
+    def test_zh_source_is_ascii(self):
+        # ST-FMT-13 dogfood: zh.py is a code file, so typographic
+        # characters in its own strings fail zh chars on every PR.
+        source = pathlib.Path(zh.__file__).read_bytes()
+        self.assertTrue(all(byte < 128 for byte in source))
+
 
 class FormatLintSecretsTests(ZhTestCase):
     def test_dotnet_format_cmd(self):
@@ -311,6 +317,106 @@ class MsgTests(ZhTestCase):
     def test_body_problems(self):
         self.assertEqual(zh._msg_body_problems(["feat: ok", "short"]), [])
         self.assertTrue(zh._msg_body_problems(["feat: ok", "y" * 120]))
+
+    def test_trailer_problems_recognized_forms_pass(self):
+        lines = ["feat: add the thing", "",
+                 "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+                 "Assisted-by: Claude:claude-opus-5-5",
+                 "Generated-by: Codex gpt-5",
+                 "Made-with: Cursor",
+                 "Agent-Logs-Url: https://example.com/logs/1",
+                 "Claude-Session: https://example.com/s/1"]
+        self.assertEqual(zh._msg_trailer_problems(lines), [])
+
+    def test_trailer_problems_malformed_fail(self):
+        for bad in ["Co-Authored-By: Claude Opus 5.5",
+                    "Co-Authored-By: <noreply@anthropic.com>",
+                    "Assisted-by:",
+                    "Generated-by: <tool>",
+                    "Made-with:",
+                    "Agent-Logs-Url: not-a-url",
+                    "Claude-Session: two words"]:
+            problems = zh._msg_trailer_problems(["feat: x", "", bad])
+            self.assertTrue(problems, bad)
+            self.assertIn("ST-GIT-10", problems[0])
+
+    def test_trailer_absent_and_prose_mentions_pass(self):
+        lines = ["feat: add the thing", "",
+                 "Discussed Co-Authored-By trailers in review."]
+        self.assertEqual(zh._msg_trailer_problems(lines), [])
+        self.write("msg.txt", "feat: add the thing\n\nbody\n\n"
+                              "Assisted-by: Claude:claude-opus-5-5\n")
+        self.assertEqual(zh.check_msg(args(msg_file="msg.txt"))["status"],
+                         "pass")
+        self.write("msg.txt", "feat: add the thing\n\n"
+                              "Co-Authored-By: no email here\n")
+        self.assertEqual(zh.check_msg(args(msg_file="msg.txt"))["status"],
+                         "fail")
+
+    def test_long_trailer_line_exempt_from_body_limit(self):
+        url = "Agent-Logs-Url: https://example.com/" + "a" * 120
+        self.assertEqual(zh._msg_body_problems(["feat: ok", url]), [])
+
+    def test_agent_signoff_fails_human_passes(self):
+        for bad in ["Signed-off-by: Claude <noreply@anthropic.com>",
+                    "Signed-off-by: copilot-swe-agent[bot] <x@y.z>",
+                    "Signed-off-by: Codex <noreply@openai.com>"]:
+            problems = zh._msg_trailer_problems(["feat: x", "", bad])
+            self.assertTrue(problems, bad)
+            self.assertIn("ST-GIT-10", problems[0])
+        human = ["feat: x", "", "Signed-off-by: Jane Dev <jane@example.com>"]
+        self.assertEqual(zh._msg_trailer_problems(human), [])
+        self.write("msg.txt", "feat: add the thing\n\n"
+                              "Signed-off-by: Cursor <agent@cursor.sh>\n")
+        self.assertEqual(zh.check_msg(args(msg_file="msg.txt"))["status"],
+                         "fail")
+
+    def test_session_trailers_warn_never_fail(self):
+        lines = ["feat: x", "", "Claude-Session: https://example.com/s/1",
+                 "Agent-Logs-Url: https://example.com/logs/1"]
+        warnings = zh._msg_attribution_warnings(lines)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("ST-GIT-10", warnings[0])
+        self.assertEqual(zh._msg_attribution_warnings(["feat: x"]), [])
+        self.write("msg.txt", "feat: add the thing\n\n"
+                              "Claude-Session: https://example.com/s/1\n")
+        result = zh.check_msg(args(msg_file="msg.txt"))
+        self.assertEqual(result["status"], "warn")
+        self.assertIn("Claude-Session", result["detail"])
+
+    def test_pr_footer_recognized_not_body_detail(self):
+        footer = "Generated with Claude Code " + "x" * 120
+        self.assertEqual(zh._msg_body_problems(["feat: ok", footer]), [])
+        lines = ["feat: ok", "", footer]
+        self.assertEqual(zh._msg_disclosure_warnings(lines), [])
+
+    def test_disclosure_warnings_settings_and_prereq(self):
+        lines = ["feat: send queued notifications", "",
+                 "Sends when Notifications:WorkerEnabled is on; "
+                 "AppSettings path documented.",
+                 "Deploy prerequisites: migration columns, allowlist."]
+        warnings = zh._msg_disclosure_warnings(lines)
+        self.assertEqual(len(warnings), 2)
+        self.assertTrue(all("ST-GIT-11" in w for w in warnings))
+        self.assertIn("Notifications:WorkerEnabled", warnings[0])
+
+    def test_disclosure_warnings_long_body_and_clean_pass(self):
+        clean = ["feat: send queued notifications", "",
+                 "Queued notifications now go through the gateway,",
+                 "with one-time fallback.", "",
+                 "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"]
+        self.assertEqual(zh._msg_disclosure_warnings(clean), [])
+        long_body = ["feat: add the thing", ""] + ["detail line"] * 13
+        warnings = zh._msg_disclosure_warnings(long_body)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("ST-GIT-11", warnings[0])
+
+    def test_disclosure_warns_never_fails(self):
+        self.write("msg.txt", "feat: send queued notifications\n\n"
+                              "Gated on Gateway:Enabled in AppSettings.\n")
+        result = zh.check_msg(args(msg_file="msg.txt"))
+        self.assertEqual(result["status"], "warn")
+        self.assertIn("ST-GIT-11", result["detail"])
 
     def test_check_msg_paths(self):
         self.assertEqual(zh.check_msg(args())["status"], "skip")

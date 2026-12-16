@@ -15,7 +15,7 @@ call `scripts/zh.sh`, which resolves the CLI from the repo venv
 | Hook | Runs | Purpose |
 |---|---|---|
 | `pre-commit` | `zh check --staged` | Fast staged checks: secrets, guide tags, format/lint on staged files, health when pins change |
-| `commit-msg` | `zh msg` | ST-GIT-02 Conventional Commits (`ZH_MSG=warn` to only warn, `off` to skip) |
+| `commit-msg` | `zh msg` | ST-GIT-02 Conventional Commits + ST-GIT-10 AI attribution trailers + ST-GIT-11 minimal-disclosure warnings (`ZH_MSG=warn` to only warn, `off` to skip) |
 | `pre-push` | `zh pr --skip test` | Full check + build before anything leaves the machine (`ZH_PREPUSH_TESTS=1` adds tests) |
 | `post-merge` | advisory | Warns when dependency files changed so restore/`npm ci` is not forgotten |
 
