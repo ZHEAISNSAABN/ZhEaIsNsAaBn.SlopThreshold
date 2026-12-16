@@ -188,3 +188,37 @@ class BuildPropsMergeTests(unittest.TestCase):
         text = zh._strip_identity_props(data).decode()
         self.assertNotIn("net10.0", text)
         self.assertIn("Nullable", text)
+
+
+class IdentityDiscoveryTests(unittest.TestCase):
+    def test_repo_declares_identity_from_csproj(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Lib.csproj").write_text(
+                "<Project><PropertyGroup>"
+                "<TargetFrameworks>net8.0;net10.0</TargetFrameworks>"
+                "</PropertyGroup></Project>", encoding="utf-8")
+            self.assertTrue(zh._repo_declares_identity_props(root))
+
+    def test_repo_without_identity_declaration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Lib.csproj").write_text(
+                "<Project><PropertyGroup><Nullable>enable</Nullable>"
+                "</PropertyGroup></Project>", encoding="utf-8")
+            self.assertFalse(zh._repo_declares_identity_props(root))
+
+    def test_ungrouped_and_existing_properties(self):
+        existing = (b"<Project><PropertyGroup>"
+                    b"<LangVersion>12</LangVersion>"
+                    b"</PropertyGroup></Project>")
+        incoming = (b"<Project><LangVersion>latest</LangVersion>"
+                    b"<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+                    b"</Project>")
+        merged, notes = zh._merge_build_props(existing, incoming)
+        text = merged.decode()
+        self.assertIn("<LangVersion>12</LangVersion>", text)
+        self.assertNotIn("latest", text)
+        self.assertIn("<TreatWarningsAsErrors>true</TreatWarningsAsErrors>",
+                      text)
+        self.assertTrue(any("added 1" in n for n in notes))
