@@ -9483,7 +9483,7 @@ def _plan_gate_configs(entries, on, target=None, notes=None):
 
 
 _SEMI_BANNED_PREFIXES = (".claude/", ".codex/", ".agents/",
-                         ".githooks/", "scripts/",
+                         GITHOOKS_NAME + "/", "scripts/",
                          "tools/ai-hooks-pack/")
 
 
