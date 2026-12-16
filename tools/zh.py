@@ -948,15 +948,14 @@ def _drift_allowlist(drift_args):
     despite the file being present. Explicit --allowlist wins."""
     if "--allowlist" in drift_args:
         return None
-    candidates = ["sonar-drift-allowlist.json",
-                  ".slopthreshold/sonar-drift-allowlist.json",
-                  "packs/editorconfig-pack/sonar-drift-allowlist.json",
-                  "editorconfig-pack/sonar-drift-allowlist.json"]
+    name = "sonar-drift-allowlist.json"
+    candidates = [name, f".slopthreshold/{name}",
+                  f"packs/editorconfig-pack/{name}",
+                  f"editorconfig-pack/{name}"]
     for candidate in candidates:
         if pathlib.Path(candidate).is_file():
             return candidate
-    found = [str(path) for path in pathlib.Path().rglob(
-        "sonar-drift-allowlist.json")
+    found = [str(path) for path in pathlib.Path().rglob(name)
         if ".git" not in path.parts and len(path.parts) <= 4]
     return min(found, key=lambda f: (len(pathlib.Path(f).parts), f)) \
         if found else None
