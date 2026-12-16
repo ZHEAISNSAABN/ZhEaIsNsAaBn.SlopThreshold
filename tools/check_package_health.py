@@ -48,6 +48,31 @@ def months_between(earlier, later):
     return (later - earlier).days / MONTH_DAYS
 
 
+def _parse_date(raw):
+    """Date from registry metadata, or None when missing/malformed.
+
+    NuGet stamps unlisted versions 1900-01-01; that is "unknown",
+    never evidence a package is a century old."""
+    if not isinstance(raw, str) or len(raw) < 10:
+        return None
+    try:
+        parsed = datetime.date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+    return parsed if parsed.year > 1900 else None
+
+
+def _as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _repository_url(value):
+    """Repository URL from dict or plain-string registry metadata."""
+    if isinstance(value, str):
+        return value
+    return _as_dict(value).get("url")
+
+
 def http_json(url, headers=None):
     merged = {"User-Agent": "health-gate-checker/1.0", **(headers or {})}
     with open_https(url, headers=merged, timeout=30) as resp:
@@ -362,7 +387,8 @@ def _grade_nuget_vulns(vulns, pinned, fails, warns):
         return
     warns.append("vulnerability check via OSV unavailable; fell back to nuget.org advisory data (ST-DEP-03)")
     for vuln in pinned.get("vulnerabilities", []) or []:
-        fails.append(f"unpatched advisory on {pinned['version']}: {vuln.get('advisoryUrl', 'see nuget.org')} (ST-DEP-02)")
+        url = _as_dict(vuln).get("advisoryUrl", "see nuget.org")
+        fails.append(f"unpatched advisory on {pinned['version']}: {url} (ST-DEP-02)")
 
 
 def _licence_is_permissive(licence):
@@ -372,7 +398,8 @@ def _licence_is_permissive(licence):
 
 
 def _grade_nuget_licence(latest, build_only, fails, warns):
-    licence = (latest.get("licenseExpression") or "").strip()
+    raw_licence = latest.get("licenseExpression")
+    licence = raw_licence.strip() if isinstance(raw_licence, str) else ""
     if not licence:
         warns.append("no licence expression on nuget.org (ST-DEP-03)")
         return licence
@@ -386,7 +413,8 @@ def _grade_nuget_licence(latest, build_only, fails, warns):
 
 
 def _nuget_tfms(latest, build_only):
-    tfms = [g.get("targetFramework", "").lower().lstrip(".") for g in latest.get("dependencyGroups", []) or []]
+    tfms = [str(_as_dict(g).get("targetFramework") or "").lower().lstrip(".")
+            for g in latest.get("dependencyGroups", []) or []]
     tfms = [t for t in tfms if t]
     if build_only:
         return []  # analyzers/tooling target netstandard2.0 by design; app TFM does not apply
@@ -488,19 +516,26 @@ def _verdict(fails, warns):
 
 def grade_nuget(pinned_version, entries, github, today, build_only=False, vulns=None, repo_tfms=None):
     fails, warns = [], []
-    stable = [e for e in entries if is_stable(e["version"])]
+    stable = [e for e in entries
+              if isinstance(e, dict) and isinstance(e.get("version"), str)
+              and is_stable(e["version"])]
     if not stable:
         return "FAIL", ["prerelease-only (ST-DEP-02)"], {}
     latest = stable[-1]
-    published = datetime.date.fromisoformat(latest["published"][:10])
-    _grade_release_age(f"latest stable {latest['version']}", published, today, fails, warns)
+    published = _parse_date(latest.get("published"))
+    if published is None:
+        warns.append("latest release date missing in registry metadata; "
+                     "release age unchecked (ST-DEP-03)")
+    else:
+        _grade_release_age(f"latest stable {latest['version']}", published, today, fails, warns)
     if latest.get("deprecation"):
         fails.append("package is deprecated on nuget.org (ST-DEP-02)")
     pinned = _resolve_pinned(entries, pinned_version, latest, warns)
     _grade_nuget_vulns(vulns, pinned, fails, warns)
     licence = _grade_nuget_licence(latest, build_only, fails, warns)
     _grade_nuget_tfms(latest, build_only, fails, warns, repo_tfms)
-    facts = {"last_release": published.isoformat(), "latest": latest["version"], "licence": licence or "unknown",
+    facts = {"last_release": published.isoformat() if published else "unknown",
+             "latest": latest["version"], "licence": licence or "unknown",
              "vulns": len(vulns) if vulns is not None else "unchecked"}
     grade_github(github, today, fails, warns, facts)
     return _verdict(fails, warns), fails + warns, facts
@@ -515,15 +550,15 @@ def grade_github(github, today, fails, warns, facts):
         return
     if github.get("archived"):
         fails.append("repository archived (ST-DEP-02)")
-    if github.get("last_commit"):
-        commit = datetime.date.fromisoformat(github["last_commit"])
-        facts["last_commit"] = github["last_commit"]
+    commit = _parse_date(github.get("last_commit"))
+    if commit:
+        facts["last_commit"] = commit.isoformat()
         age = months_between(commit, today)
         if age > 12:
             fails.append(f"no commit in {age:.0f} months (ST-DEP-02)")
         elif age > 6:
             warns.append(f"last commit {age:.0f} months ago (ST-DEP-03)")
-    if github.get("open_prs") is not None and github["open_prs"] > 50:
+    if isinstance(github.get("open_prs"), int) and github["open_prs"] > 50:
         warns.append(f"{github['open_prs']} open PRs (ST-DEP-03)")
     if github.get("unanswered_recent"):
         warns.append(f"{github['unanswered_recent']} recent issues without any reply (ST-DEP-03)")
@@ -532,14 +567,13 @@ def grade_github(github, today, fails, warns, facts):
 def _npm_published(registry, latest_version):
     if not latest_version:
         return None
-    raw = registry.get("time", {}).get(latest_version)
-    if not raw:
-        return None
-    return datetime.date.fromisoformat(raw[:10])
+    return _parse_date(_as_dict(registry.get("time")).get(latest_version))
 
 
 def _npm_licence(registry, latest_version):
-    return registry.get("license") or (registry.get("versions", {}).get(latest_version, {}) or {}).get("license", "")
+    licence = registry.get("license") or _as_dict(
+        _as_dict(registry.get("versions")).get(latest_version)).get("license", "")
+    return licence if isinstance(licence, str) else ""
 
 
 def _grade_npm_licence(licence, fails, warns):
@@ -559,7 +593,8 @@ def _grade_npm_vulns(vulns, pinned_version, latest_version, fails, warns, facts)
 
 def grade_npm(registry, github, today, pinned_version=None, vulns=None):
     fails, warns = [], []
-    latest_version = registry.get("dist-tags", {}).get("latest")
+    registry = _as_dict(registry)
+    latest_version = _as_dict(registry.get("dist-tags")).get("latest")
     facts = {"latest": latest_version}
     published = _npm_published(registry, latest_version)
     if published:
@@ -842,9 +877,40 @@ def discover_repo_tfms(root="."):
     return tfms
 
 
-def check_nuget_package(package_id, version, today, exemptions, repo_tfms=None):
+def _nuget_cache_entries(package_id):
+    cached = _github_cache().get(f"nuget:{package_id.lower()}")
+    if isinstance(cached, dict) and isinstance(cached.get("data"), list):
+        return cached["data"]
+    return None
+
+
+def _fetch_nuget_cached(package_id):
+    """(entries, stale) - registry metadata with cache fallback.
+
+    A transient registry/network failure grades from the last good
+    metadata (marked stale) instead of flipping verdicts run to
+    run; cache-only hook runs never touch the network."""
+    if os.environ.get("ZH_HEALTH_CACHE_ONLY") == "1":
+        entries = _nuget_cache_entries(package_id)
+        if entries is not None:
+            return entries, True
+        raise LookupFailed("nuget.org lookup skipped (cache-only hook run)")
     try:
         entries = fetch_nuget(package_id)
+    except LookupFailed:
+        cached = _nuget_cache_entries(package_id)
+        if cached is None:
+            raise
+        return cached, True
+    if os.environ.get("ZH_HEALTH_NO_CACHE") != "1":
+        _github_cache_store(f"nuget:{package_id.lower()}", entries)
+    return entries, False
+
+
+def check_nuget_package(package_id, version, today, exemptions, repo_tfms=None):
+    stale = False
+    try:
+        entries, stale = _fetch_nuget_cached(package_id)
     except PackageNotFound:
         if _has_private_nuget_source():
             return (package_id, version, "SKIP",
@@ -862,19 +928,33 @@ def check_nuget_package(package_id, version, today, exemptions, repo_tfms=None):
         return (package_id, version, "WARN",
                 ["registration returned no versions - verdict "
                  "unknown, not graded"], {})
-    stable = [e for e in entries if is_stable(e["version"])]
+    stable = [e for e in entries
+              if isinstance(e, dict) and isinstance(e.get("version"), str)
+              and is_stable(e["version"])]
     if not stable:
         return (package_id, version, "FAIL",
                 ["prerelease-only (ST-DEP-02)"], {})
     latest = stable[-1]
-    nuspec = fetch_nuspec_facts(package_id, latest["version"])
-    if nuspec.get("licence") and not latest.get("licenseExpression"):
-        latest["licenseExpression"] = "" if nuspec["licence"] == "file" else nuspec["licence"]
-    repo = parse_github_repo(nuspec.get("repository") or (latest.get("repository") or {}).get("url") or latest.get("projectUrl"))
-    github = fetch_github(*repo) if repo else None
-    build_only = bool(_exemption_for(exemptions, package_id).get("buildOnly"))
-    vulns = fetch_osv("NuGet", package_id, version or latest["version"])
-    verdict, reasons, facts = grade_nuget(version, entries, github, today, build_only, vulns=vulns, repo_tfms=repo_tfms)
+    try:
+        nuspec = fetch_nuspec_facts(package_id, latest["version"])
+        if nuspec.get("licence") and not latest.get("licenseExpression"):
+            latest["licenseExpression"] = "" if nuspec["licence"] == "file" else nuspec["licence"]
+        repo = parse_github_repo(nuspec.get("repository")
+                                 or _repository_url(latest.get("repository"))
+                                 or latest.get("projectUrl"))
+        github = fetch_github(*repo) if repo else None
+        build_only = bool(_exemption_for(exemptions, package_id).get("buildOnly"))
+        vulns = fetch_osv("NuGet", package_id, version or latest["version"])
+        verdict, reasons, facts = grade_nuget(version, entries, github, today, build_only, vulns=vulns, repo_tfms=repo_tfms)
+    except Exception as exc:  # malformed metadata: unknown, never a traceback FAIL
+        return (package_id, version, "WARN",
+                [f"package metadata could not be graded ({type(exc).__name__}: {exc}) - "
+                 "verdict unknown, not graded"], {})
+    if stale:
+        reasons = [*reasons, "registry unreachable or cache-only run; graded from "
+                             "cached metadata (ST-DEP-03)"]
+        if verdict == "PASS":
+            verdict = "WARN"
     verdict, reasons = apply_bypass(package_id, verdict, reasons, exemptions, today)
     return package_id, version or facts.get("latest"), verdict, reasons, facts
 
@@ -950,11 +1030,16 @@ def _check_npm_dependency(name, spec, today, exemptions):
         return (name, _npm_pinned_version(spec), "WARN",
                 [f"registry lookup failed ({exc}) - verdict unknown, "
                  "not graded"], {})
-    repo = parse_github_repo((registry.get("repository") or {}).get("url", ""))
-    github = fetch_github(*repo) if repo else None
-    pinned = _npm_pinned_version(spec)
-    vulns = _npm_vulns(name, pinned)
-    verdict, reasons, facts = grade_npm(registry, github, today, pinned_version=pinned, vulns=vulns)
+    try:
+        repo = parse_github_repo(_repository_url(_as_dict(registry).get("repository")))
+        github = fetch_github(*repo) if repo else None
+        pinned = _npm_pinned_version(spec)
+        vulns = _npm_vulns(name, pinned)
+        verdict, reasons, facts = grade_npm(registry, github, today, pinned_version=pinned, vulns=vulns)
+    except Exception as exc:  # malformed metadata: unknown, never a traceback FAIL
+        return (name, _npm_pinned_version(spec), "WARN",
+                [f"package metadata could not be graded ({type(exc).__name__}: {exc}) - "
+                 "verdict unknown, not graded"], {})
     verdict, reasons = apply_bypass(name, verdict, reasons, exemptions, today)
     return name, facts.get("latest"), verdict, reasons, facts
 
@@ -969,8 +1054,12 @@ def _collect_npm_results(args, today, exemptions, results):
 
 
 def _print_result(package_id, version, verdict, reasons, facts):
-    print(f"{verdict:4} {package_id} {version} (latest {facts.get('latest')}, released {facts.get('last_release')}, "
-          f"last commit {facts.get('last_commit', '?')}, licence {facts.get('licence')}, vulns {facts.get('vulns', '?')})")
+    print(f"{verdict:4} {package_id} {version or '?'} "
+          f"(latest {facts.get('latest') or 'unknown'}, "
+          f"released {facts.get('last_release') or 'unknown'}, "
+          f"last commit {facts.get('last_commit') or 'unknown'}, "
+          f"licence {facts.get('licence') or 'unknown'}, "
+          f"vulns {facts.get('vulns', 'unknown')})")
     for reason in reasons:
         print(f"     - {reason}")
 
