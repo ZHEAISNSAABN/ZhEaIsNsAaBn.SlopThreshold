@@ -907,6 +907,32 @@ def _fetch_nuget_cached(package_id):
     return entries, False
 
 
+def _grade_nuget_latest(package_id, version, entries, latest, today,
+                        exemptions, repo_tfms):
+    """Grade one NuGet package from its latest stable entry.
+
+    Raises on malformed metadata; the caller grades that unknown."""
+    nuspec = fetch_nuspec_facts(package_id, latest["version"])
+    if nuspec.get("licence") and not latest.get("licenseExpression"):
+        latest["licenseExpression"] = "" if nuspec["licence"] == "file" else nuspec["licence"]
+    repo = parse_github_repo(nuspec.get("repository")
+                             or _repository_url(latest.get("repository"))
+                             or latest.get("projectUrl"))
+    github = fetch_github(*repo) if repo else None
+    build_only = bool(_exemption_for(exemptions, package_id).get("buildOnly"))
+    vulns = fetch_osv("NuGet", package_id, version or latest["version"])
+    return grade_nuget(version, entries, github, today, build_only,
+                       vulns=vulns, repo_tfms=repo_tfms)
+
+
+def _mark_stale(verdict, reasons, stale):
+    if not stale:
+        return verdict, reasons
+    reasons = [*reasons, "registry unreachable or cache-only run; graded from "
+                         "cached metadata (ST-DEP-03)"]
+    return ("WARN" if verdict == "PASS" else verdict), reasons
+
+
 def check_nuget_package(package_id, version, today, exemptions, repo_tfms=None):
     stale = False
     try:
@@ -936,25 +962,13 @@ def check_nuget_package(package_id, version, today, exemptions, repo_tfms=None):
                 ["prerelease-only (ST-DEP-02)"], {})
     latest = stable[-1]
     try:
-        nuspec = fetch_nuspec_facts(package_id, latest["version"])
-        if nuspec.get("licence") and not latest.get("licenseExpression"):
-            latest["licenseExpression"] = "" if nuspec["licence"] == "file" else nuspec["licence"]
-        repo = parse_github_repo(nuspec.get("repository")
-                                 or _repository_url(latest.get("repository"))
-                                 or latest.get("projectUrl"))
-        github = fetch_github(*repo) if repo else None
-        build_only = bool(_exemption_for(exemptions, package_id).get("buildOnly"))
-        vulns = fetch_osv("NuGet", package_id, version or latest["version"])
-        verdict, reasons, facts = grade_nuget(version, entries, github, today, build_only, vulns=vulns, repo_tfms=repo_tfms)
+        verdict, reasons, facts = _grade_nuget_latest(
+            package_id, version, entries, latest, today, exemptions, repo_tfms)
     except Exception as exc:  # malformed metadata: unknown, never a traceback FAIL
         return (package_id, version, "WARN",
                 [f"package metadata could not be graded ({type(exc).__name__}: {exc}) - "
                  "verdict unknown, not graded"], {})
-    if stale:
-        reasons = [*reasons, "registry unreachable or cache-only run; graded from "
-                             "cached metadata (ST-DEP-03)"]
-        if verdict == "PASS":
-            verdict = "WARN"
+    verdict, reasons = _mark_stale(verdict, reasons, stale)
     verdict, reasons = apply_bypass(package_id, verdict, reasons, exemptions, today)
     return package_id, version or facts.get("latest"), verdict, reasons, facts
 
