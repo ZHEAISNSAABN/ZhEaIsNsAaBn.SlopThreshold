@@ -154,3 +154,37 @@ class DoctorPinTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuildPropsMergeTests(unittest.TestCase):
+    def test_merge_never_forces_framework_or_test_identity(self):
+        existing = b"<Project>\n  <PropertyGroup>\n    <Nullable>enable</Nullable>\n  </PropertyGroup>\n</Project>\n"
+        incoming = (b"<Project><PropertyGroup>"
+                    b"<TargetFramework>net10.0</TargetFramework>"
+                    b"<IsTestProject>true</IsTestProject>"
+                    b"<LangVersion>latest</LangVersion>"
+                    b"</PropertyGroup></Project>")
+        merged, notes = zh._merge_build_props(existing, incoming)
+        text = merged.decode()
+        self.assertNotIn("TargetFramework", text)
+        self.assertNotIn("IsTestProject", text)
+        self.assertIn("<LangVersion>latest</LangVersion>", text)
+        self.assertTrue(any("TargetFramework" in n for n in notes))
+
+    def test_conditional_group_stays_conditional(self):
+        existing = b"<Project>\n</Project>\n"
+        incoming = (b'<Project><PropertyGroup Condition="\'$(IsTestProject)\' == \'true\'">'
+                    b"<GenerateDocumentationFile>false</GenerateDocumentationFile>"
+                    b"</PropertyGroup></Project>")
+        merged, _notes = zh._merge_build_props(existing, incoming)
+        self.assertIn("Condition=\"'$(IsTestProject)' == 'true'\"",
+                      merged.decode())
+
+    def test_strip_identity_props(self):
+        data = (b"<Project><PropertyGroup>"
+                b"<TargetFramework>net10.0</TargetFramework>"
+                b"<Nullable>enable</Nullable>"
+                b"</PropertyGroup></Project>")
+        text = zh._strip_identity_props(data).decode()
+        self.assertNotIn("net10.0", text)
+        self.assertIn("Nullable", text)
