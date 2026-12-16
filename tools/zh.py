@@ -8854,6 +8854,29 @@ def _semi_ci_content(workflow):
         "            python -m pip install skillspector==2.13.8\n"
         "          fi",
         "python -m pip install skillspector==2.13.8")
+    # Python quality workflow: vendored zh/requirements-test are
+    # not placed under semi-smelly either.
+    text = text.replace(
+        "if [ -f tools/requirements-test.txt ]; then\n"
+        "            python3 -m pip install --quiet --require-hashes"
+        " -r tools/requirements-test.txt\n"
+        "          elif [ -f requirements.txt ]; then",
+        "if [ -f requirements.txt ]; then")
+    text = text.replace(
+        "if [ -f tools/zh.py ] && [ -n \"$GITHUB_BASE_REF\" ]; then\n"
+        "            python3 tools/zh.py types "
+        "--base \"origin/$GITHUB_BASE_REF\"\n"
+        "          elif [ -f tools/zh.py ]; then\n"
+        "            python3 tools/zh.py types\n"
+        "          else\n"
+        "            python3 -m mypy .\n"
+        "          fi",
+        f"python3 -m pip install --quiet {pin}\n"
+        "          if [ -n \"$GITHUB_BASE_REF\" ]; then\n"
+        "            zh types --base \"origin/$GITHUB_BASE_REF\"\n"
+        "          else\n"
+        "            zh types\n"
+        "          fi")
     return text.encode()
 
 

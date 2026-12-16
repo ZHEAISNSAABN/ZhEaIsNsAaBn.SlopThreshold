@@ -51,8 +51,15 @@ def _fake_pack_source(root):
                                               encoding="utf-8")
     workflows = root / "three-layer-wiring" / ".github" / "workflows"
     workflows.mkdir(parents=True)
-    (workflows / "quality.yml").write_text("name: quality\n",
-                                           encoding="utf-8")
+    (workflows / "quality.yml").write_text(
+        "name: quality\njobs:\n  backend:\n    steps:\n"
+        "      - run: python3 tools/validate_guide_tags.py "
+        "docs/STYLE_GUIDE.md --strict\n"
+        "      - run: python3 tools/check_package_health.py "
+        "--props Directory.Packages.props\n"
+        "  pr-comment:\n    steps:\n"
+        "      - run: python3 tools/pr_comment.py\n",
+        encoding="utf-8")
     starters = root / "project-guide-starters"
     starters.mkdir(parents=True)
     (starters / "library-STYLE_GUIDE.md").write_text("# Guide\n",
