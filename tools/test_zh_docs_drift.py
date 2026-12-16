@@ -52,12 +52,21 @@ class DocsDriftTests(unittest.TestCase):
     def test_no_docs_skips(self):
         self.assertEqual(self._run()["status"], "skip")
 
-    def test_matching_claims_pass_with_undocumented_warn(self):
+    def test_matching_claims_pass_for_adopter(self):
         self._write("docs/style-guide.md", GUIDE)
         self._write("VERSION", "2.5.0\n")
         self._write("README.md",
                     "one style guide, 2 rules. Install zh (2.5.0), "
                     "`zh check`, --template stealth --smell smelly\n")
+        res = self._run()
+        self.assertEqual(res["status"], "pass")
+        self.assertNotIn("undocumented", res["detail"])
+
+    def test_undocumented_warns_only_in_zh_own_repo(self):
+        self._write("README.md", "`zh check`\n")
+        self._write("tools/zh.py", "# zh source\n")
+        self._write("pypi/pyproject.toml",
+                    '[project]\nname = "slopthreshold"\n')
         res = self._run()
         self.assertEqual(res["status"], "warn")
         self.assertIn("undocumented", res["detail"])
@@ -90,7 +99,7 @@ class DocsDriftTests(unittest.TestCase):
         self._write("docs/style-guide.md", GUIDE)
         self._write("docs/adopt.md",
                     "from 59 to 413 rules in Ruff 0.16\n")
-        self.assertEqual(self._run()["status"], "warn")
+        self.assertEqual(self._run()["status"], "pass")
 
 
 if __name__ == "__main__":

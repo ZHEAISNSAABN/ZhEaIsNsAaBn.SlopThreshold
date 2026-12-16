@@ -5492,7 +5492,8 @@ def _doctor_flaky_row():
 # Docs drift (ST-GATE-08): README/docs claims that are mechanically
 # checkable must match reality - guide rule count, VERSION stamps,
 # zh subcommands, adopt template/smell names. Count/version/unknown
-# mismatches fail; undocumented commands only warn. No adopt group:
+# mismatches fail; undocumented commands warn only in zh's own repo
+# (adopters are not expected to document every zh command). No adopt group:
 # the gate writes no files and skips repos without docs claims.
 _DOCS_DRIFT_RULE = "ST-GATE-08"
 README_MD = "README.md"
@@ -5528,6 +5529,18 @@ def _guide_rule_count():
     return None
 
 
+def _is_zh_own_repo():
+    """True only in the SlopThreshold repo itself: its PyPI package
+    definition plus the zh source. Adopters may vendor tools/zh.py
+    and carry VERSION/style-guide copies, so those never qualify."""
+    pyproject = pathlib.Path("pypi/pyproject.toml")
+    if not pyproject.is_file() or not pathlib.Path(
+            "tools/zh.py").is_file():
+        return False
+    text = pyproject.read_text(encoding="utf-8", errors="replace")
+    return 'name = "slopthreshold"' in text
+
+
 def _docs_drift_problems(files, texts):
     problems, warnings = [], []
     count = _guide_rule_count()
@@ -5544,7 +5557,7 @@ def _docs_drift_problems(files, texts):
     for cmd in sorted(mentioned - known):
         problems.append(f"docs mention unknown command `zh {cmd}`")
     undocumented = sorted(known - mentioned - {"version", "pdf"})
-    if undocumented:
+    if undocumented and _is_zh_own_repo():
         warnings.append("undocumented command(s): "
                         + ", ".join(f"zh {c}" for c in undocumented))
     return problems, warnings

@@ -184,7 +184,7 @@ Every repo also gets the docs-drift gate, `zh docs-drift` (in
 checkable README/docs claims - guide rule count, `VERSION` stamps
 and install pins, `zh` subcommand names, adopt `--template`/`--smell`
 values - must match reality (ST-GATE-08). Count/version/unknown
-mismatches fail; an undocumented command only warns.
+mismatches fail; an undocumented command warns only in the zh repository itself, never for adopters.
 
 The adopted `ruff.toml` pins an **explicit rule selection** (E/F
 basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
