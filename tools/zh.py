@@ -7978,13 +7978,19 @@ FEATURE_GROUPS = (
          "tools/ai-hooks-pack/codex/hooks.json",
          "tools/ai-hooks-pack/agents-block.md",
          "tools/ai-hooks-pack/claude-code/CLAUDE.md"),
-        semi="local", non_smelly="local", templates=(True, True, True)),
+        # Semi-smelly places no Python/Claude/Codex/script files in
+        # the repo at all (2026-12-16 ruling): hooks and vendored
+        # tools are not written, CI pip-installs zh instead.
+        semi="skipped", non_smelly="local", templates=(True, True, True)),
     _feature_group(
         "ci-workflows",
         "CI quality workflow (build, test, format, gates)",
         (f"{WORKFLOWS_DIR}/quality.yml",
          f"{WORKFLOWS_DIR}/deps-audit.yml"),
-        semi="skipped", non_smelly="skipped",
+        # Semi-smelly commits the workflow but rewrites vendored
+        # tools/ invocations to pip-install zh (see
+        # _semi_ci_content); non-smelly writes nothing shared.
+        semi="committed", non_smelly="skipped",
         templates=(False, False, True)),
     _feature_group(
         "codeowners",
@@ -8016,7 +8022,7 @@ FEATURE_GROUPS = (
         "docs",
         "Generalized guide copy and adopt merge brief",
         ("tools/GENERALIZED_STYLE_GUIDE.md", ADOPT_BRIEF),
-        semi="local", non_smelly="local",
+        semi="skipped", non_smelly="local",
         templates=(False, False, True)),
     _feature_group(
         "style-guide",
@@ -8033,7 +8039,7 @@ FEATURE_GROUPS = (
          ".agents/skills/slopthreshold-review-sonar",
          ".agents/skills/slopthreshold-review-zheaisnsaabn",
          "skills-lock.json"),
-        semi="local", non_smelly="local",
+        semi="skipped", non_smelly="local",
         templates=(True, False, True)),
     # Semi-smelly commits this group: mypy.ini + the exemptions
     # ratchet are contract, not machinery - CI and the base-ref
@@ -8861,30 +8867,85 @@ def _checkbox_selection(prefs):
                       state["decisions"], "interactive")
 
 
-def _plan_ci_workflows(source, entries, kind=None):
+def _semi_ci_content(workflow):
+    """Semi-smelly workflow: no vendored tools/ in the repo, so CI
+    pip-installs the pinned zh and runs its commands; the PR gate
+    comment job (vendored report scripts) is dropped."""
+    text = workflow.read_text(encoding="utf-8")
+    marker = "\n  pr-comment:"
+    if marker in text:
+        text = text.split(marker)[0].rstrip() + "\n"
+    version = _zh_version()
+    pin = f"slopthreshold=={version}" if version else "slopthreshold"
+    install = f"python3 -m pip install {pin} && "
+    text = text.replace(
+        "python3 tools/validate_guide_tags.py "
+        "docs/STYLE_GUIDE.md --strict", install + "zh tags")
+    text = re.sub(r"python3 tools/check_package_health\.py"
+                  r"( --\w+ \S+)?", install + "zh health", text)
+    text = text.replace(
+        "if [ -f tools/requirements-skillspector.txt ]; then\n"
+        "            python -m pip install --require-hashes "
+        "-r tools/requirements-skillspector.txt\n"
+        "          else\n"
+        "            python -m pip install skillspector==2.13.8\n"
+        "          fi",
+        "python -m pip install skillspector==2.13.8")
+    # Python quality workflow: vendored zh/requirements-test are
+    # not placed under semi-smelly either.
+    text = text.replace(
+        "if [ -f tools/requirements-test.txt ]; then\n"
+        "            python3 -m pip install --quiet --require-hashes"
+        " -r tools/requirements-test.txt\n"
+        "          elif [ -f requirements.txt ]; then",
+        "if [ -f requirements.txt ]; then")
+    text = text.replace(
+        "if [ -f tools/zh.py ] && [ -n \"$GITHUB_BASE_REF\" ]; then\n"
+        "            python3 tools/zh.py types "
+        "--base \"origin/$GITHUB_BASE_REF\"\n"
+        "          elif [ -f tools/zh.py ]; then\n"
+        "            python3 tools/zh.py types\n"
+        "          else\n"
+        "            python3 -m mypy .\n"
+        "          fi",
+        f"python3 -m pip install --quiet {pin}\n"
+        "          if [ -n \"$GITHUB_BASE_REF\" ]; then\n"
+        "            zh types --base \"origin/$GITHUB_BASE_REF\"\n"
+        "          else\n"
+        "            zh types\n"
+        "          fi")
+    return text.encode()
+
+
+def _ci_entry(workflow, dst, smell):
+    if smell == "semi-smelly":
+        return _adopt_entry(None, dst,
+                            content=_semi_ci_content(workflow),
+                            group="ci-workflows")
+    return _adopt_entry(workflow, dst, group="ci-workflows")
+
+
+def _plan_ci_workflows(source, entries, kind=None, smell=None):
     workflows = source / "three-layer-wiring" / ".github" / "workflows"
     if not workflows.is_dir():
         return
     if kind == "python":
         # Quality gate plus the weekly scheduled pip-audit: new
         # CVEs land between PRs, so dependency audit cannot be
-        # PR-only. Both live in ci-workflows, so semi/non-smelly
-        # adoption skips them like every GitHub-only group.
+        # PR-only.
         for template, dst in (("quality-python.yml", "quality.yml"),
                               ("deps-audit-python.yml",
                                "deps-audit.yml")):
             workflow = workflows / template
             if workflow.is_file():
-                entries.append(_adopt_entry(
-                    workflow, f"{WORKFLOWS_DIR}/{dst}",
-                    group="ci-workflows"))
+                entries.append(_ci_entry(
+                    workflow, f"{WORKFLOWS_DIR}/{dst}", smell))
         return
     for workflow in sorted(workflows.iterdir()):
         if workflow.is_file() and workflow.name not in (
                 "quality-python.yml", "deps-audit-python.yml"):
-            entries.append(_adopt_entry(
-                workflow, f"{WORKFLOWS_DIR}/{workflow.name}",
-                group="ci-workflows"))
+            entries.append(_ci_entry(
+                workflow, f"{WORKFLOWS_DIR}/{workflow.name}", smell))
 
 
 _MYPY_INI_CONTENT = f"""# SlopThreshold Python type gate (zh types).
@@ -9419,8 +9480,7 @@ def _group_on(enabled, selection, gid, notes):
         return False
     if selection and _placement(gid, selection["smell"]) == "skipped":
         notes.append(f"{gid}: enabled but placement is skipped in "
-                     f"{selection['smell']} adoption (only works "
-                     "committed); not written")
+                     f"{selection['smell']} adoption; not written")
         return False
     return True
 
@@ -9459,6 +9519,22 @@ def _plan_gate_configs(entries, on, target=None, notes=None):
             planner(entries, target=target)
 
 
+_SEMI_BANNED_PREFIXES = (".claude/", ".codex/", ".agents/",
+                         GITHOOKS_NAME + "/", "scripts/",
+                         "tools/ai-hooks-pack/")
+
+
+def _semi_banned(dst):
+    """Paths semi-smelly never places: vendored Python tools,
+    Claude/Codex/agent wiring, instruction files, scripts."""
+    dst = dst.replace("\\", "/")
+    if dst.startswith(_SEMI_BANNED_PREFIXES):
+        return True
+    if dst in (CLAUDE_MD_NAME, AGENTS_MD_NAME, "skills-lock.json"):
+        return True
+    return dst.startswith("tools/")
+
+
 def _collect_plan(source, kind, pip_mode, target=None, selection=None,
                   profiles=()):
     entries, notes = [], []
@@ -9480,7 +9556,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
     if on("skill-install"):
         _plan_ai_pack(entries)
     if on("ci-workflows"):
-        _plan_ci_workflows(source, entries, kind=kind)
+        _plan_ci_workflows(source, entries, kind=kind,
+                           smell=selection["smell"] if selection else None)
     _plan_gate_configs(entries, on, target=target, notes=notes)
     if profiles:
         _plan_profiles(entries, profiles)
@@ -9490,6 +9567,14 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         gid for gid in ("codeowners", "dependabot") if on(gid)}
     _plan_security_files(entries, target=target, notes=notes,
                          enabled=security_enabled)
+    if selection and selection["smell"] == "semi-smelly":
+        kept = [e for e in entries
+                if not _semi_banned(e["dst"])]
+        if len(kept) != len(entries):
+            notes.append(
+                "semi-smelly: no Python/Claude/Codex/script files "
+                "placed in the repo; CI pip-installs zh instead")
+        entries = kept
     return entries, notes
 
 
@@ -10642,7 +10727,8 @@ def _adopt_optional_steps(target, args, selection):
     """Baseline + skill-install steps, when their groups are enabled."""
     if "baseline" in _enabled_groups(selection):
         _adopt_baseline_step(target, getattr(args, "force", False))
-    if "skill-install" in _enabled_groups(selection):
+    if ("skill-install" in _enabled_groups(selection)
+            and selection["smell"] != "semi-smelly"):
         print("Review skill: npx skills add "
               "ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold "
               "-s slopthreshold-review (project scope leaves "
@@ -10650,8 +10736,12 @@ def _adopt_optional_steps(target, args, selection):
               "unless the team adopted SlopThreshold)")
 
 
-def _adopt_next_step(pip_mode):
-    if pip_mode:
+def _adopt_next_step(pip_mode, smell=None):
+    if smell == "semi-smelly":
+        print("Next: pip install slopthreshold && zh doctor "
+              "(semi-smelly places no hooks/tools in the repo; "
+              "CI pip-installs zh)")
+    elif pip_mode:
         print("Next: bash scripts/install-tools.sh && git config "
               "core.hooksPath .githooks && scripts/zh.sh doctor")
     else:
@@ -10887,7 +10977,7 @@ def adopt(args):
           "hooks and vendored tools as execution-risk and require "
           "explicit approval before running them; the adopt "
           "manifest lists exactly what was generated.")
-    _adopt_next_step(pip_mode)
+    _adopt_next_step(pip_mode, selection["smell"])
     _ensure_wrapper_for_adopt()
     print(RESTART_WARNING)
     return 0
@@ -11485,20 +11575,21 @@ def _doctor_contract_row():
     for group in FEATURE_GROUPS:
         if not decisions.get(group["id"]):
             continue
-        if _placement(group["id"], "semi-smelly") != "local":
+        if _placement(group["id"], "semi-smelly") == "committed":
             continue
         machinery += [path for path in sorted(tracked)
                       if any(fnmatch.fnmatchcase(path, pattern)
                              for pattern in group["files"])]
     if machinery:
         return result("contract", "skip",
-                      "machinery is tracked but semi-smelly keeps it "
-                      "local: " + ", ".join(machinery[:10])
+                      "machinery is tracked but semi-smelly does "
+                      "not place it: " + ", ".join(machinery[:10])
                       + " (untrack explicitly if unwanted)")
     return result("contract", "pass",
                   "committed contract present (zh.json"
                   + (", " + ", ".join(contract) if contract else "")
-                  + "); machinery stays local")
+                  + "); no Python/Claude/Codex/script machinery "
+                  "placed")
 
 
 def _doctor_baseline_row():

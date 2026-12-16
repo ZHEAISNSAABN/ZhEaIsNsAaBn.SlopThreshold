@@ -393,9 +393,14 @@ choices decide what adopt writes and where it lives:
   (minimal/full: API breaking-change config, ST-API-10).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
-  contract — `zh.json`, the project style guide and `.editorconfig` —
-  and keeps the machinery (hooks, baseline, tool pin, agent wiring)
-  local; the committed `zh.json` is the onboarding path, because a
+  contract — `zh.json`, the project style guide, `.editorconfig`,
+  gate configs and the CI workflow — and places **no**
+  Python/Claude/Codex/script files in the repo at all: no vendored
+  `tools/*.py`, no `.claude`/`.codex`, no `CLAUDE.md`/`AGENTS.md`,
+  no `scripts/` or `.githooks/`; the committed workflow
+  pip-installs the pinned `zh` and runs its commands. Baseline and
+  the tool pin stay local. The committed `zh.json` is the
+  onboarding path, because a
   teammate's `zh adopt` reads it and reproduces your exact feature
   set. `non-smelly` commits nothing and touches nothing shared:
   ignore patterns go to `.git/info/exclude`, attributes to
