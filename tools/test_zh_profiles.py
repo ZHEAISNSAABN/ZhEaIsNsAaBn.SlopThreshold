@@ -70,12 +70,16 @@ class ProfileTestCase(unittest.TestCase):
 
 
 class LookupTests(ProfileTestCase):
-    def test_builtin_profile_resolves_with_six_packages(self):
+    def test_builtin_profile_resolves_with_thirteen_packages(self):
         resolved, error = zh._resolve_profile("zheaisnsaabn", self.target)
         self.assertEqual(error, "")
         self.assertEqual(resolved["source"], "builtin")
-        self.assertEqual(len(resolved["data"]["packages"]), 6)
-        self.assertEqual(resolved["data"]["version"], 1)
+        self.assertEqual(len(resolved["data"]["packages"]), 13)
+        self.assertEqual(resolved["data"]["version"], 2)
+        statuses = [pkg["status"]
+                    for pkg in resolved["data"]["packages"]]
+        self.assertEqual(statuses.count("stable"), 6)
+        self.assertEqual(statuses.count("planned"), 7)
 
     def test_project_profile_wins_over_global(self):
         _write_profile(self.home / "profiles", "work", version=1)
