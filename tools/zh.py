@@ -941,6 +941,27 @@ def _drift_editorconfig(script, drift_args):
     return None
 
 
+def _drift_allowlist(drift_args):
+    """Adopter allowlist discovery: adopt places
+    sonar-drift-allowlist.json at the stack root, but zh drift only
+    honored it via drift_args config, so intentional drift graded
+    despite the file being present. Explicit --allowlist wins."""
+    if "--allowlist" in drift_args:
+        return None
+    candidates = ["sonar-drift-allowlist.json",
+                  ".slopthreshold/sonar-drift-allowlist.json",
+                  "packs/editorconfig-pack/sonar-drift-allowlist.json",
+                  "editorconfig-pack/sonar-drift-allowlist.json"]
+    for candidate in candidates:
+        if pathlib.Path(candidate).is_file():
+            return candidate
+    found = [str(path) for path in pathlib.Path().rglob(
+        "sonar-drift-allowlist.json")
+        if ".git" not in path.parts and len(path.parts) <= 4]
+    return min(found, key=lambda f: (len(pathlib.Path(f).parts), f)) \
+        if found else None
+
+
 def check_drift(args):
     """Sonar drift needs the adopted editorconfig pack; before adoption it
     skips with the adopt hint instead of failing a first run."""
@@ -961,6 +982,9 @@ def check_drift(args):
                       "(drift compares the Sonar profile with the editorconfig pack)")
     if "--editorconfig" not in drift_args:
         drift_args = ["--editorconfig", editorconfig, *drift_args]
+    allowlist = _drift_allowlist(drift_args)
+    if allowlist:
+        drift_args = [*drift_args, "--allowlist", allowlist]
     code, out = run([sys.executable, str(script), *drift_args])
     detail = out.splitlines()[-1] if out else ""
     if code == 2:
