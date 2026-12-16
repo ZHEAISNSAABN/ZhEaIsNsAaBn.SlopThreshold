@@ -490,15 +490,39 @@ def _inline_literal_value(raw):
     return value
 
 
+def _azure_persist_marked(lines, index):
+    """True when the checkout step holding lines[index] carries the
+    zh-persist-credentials-ok marker (same line, checkout line, or a
+    comment directly above the step), mirroring the GitHub path."""
+    persist_indent = len(lines[index]) - len(lines[index].lstrip())
+    start = index
+    for i in range(index - 1, -1, -1):
+        line = lines[i]
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent < persist_indent and line.lstrip().startswith("- "):
+            start = i
+            break
+        if indent < persist_indent:
+            break
+    block = lines[start:index + 1]
+    if start > 0 and lines[start - 1].strip().startswith("#"):
+        block = [lines[start - 1], *block]
+    return any(PERSIST_OK_MARKER in ln for ln in block)
+
+
 def _azure_inline_findings(path, lines):
     findings = []
     pending_name = None
     for lineno, line in enumerate(lines, 1):
-        if re.search(r"persistCredentials\s*:\s*true", line, re.IGNORECASE):
+        if re.search(r"persistCredentials\s*:\s*true", line, re.IGNORECASE) \
+                and not _azure_persist_marked(lines, lineno - 1):
             findings.append((str(path), lineno,
                              "ERROR ST-CI-08: checkout persists credentials "
                              "(persistCredentials: true); the token would "
-                             "leak into artifacts"))
+                             "leak into artifacts (jobs that push mark "
+                             "the step zh-persist-credentials-ok)"))
         stripped = line.lstrip()
         named = re.match(r"-?\s*name\s*:\s*(\S+)", stripped)
         if named:

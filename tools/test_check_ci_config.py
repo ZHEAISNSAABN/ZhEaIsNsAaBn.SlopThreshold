@@ -48,6 +48,33 @@ class TestCiConfig(unittest.TestCase):
         self.assertIn("ST-CI-08", text)
         self.assertNotIn("ST-CI-02", text)
 
+    def test_azure_persist_true_with_marker_passes(self):
+        base = ("trigger:\n  - main\npool:\n  vmImage: ubuntu-latest\n"
+                "steps:\n  - checkout: self\n    persistCredentials: true\n")
+        same_line = base.replace(
+            "persistCredentials: true",
+            "persistCredentials: true # zh-persist-credentials-ok: sync job pushes")
+        on_checkout = base.replace(
+            "- checkout: self",
+            "- checkout: self # zh-persist-credentials-ok: sync job pushes")
+        above_step = base.replace(
+            "  - checkout: self",
+            "  # zh-persist-credentials-ok: sync job pushes\n  - checkout: self")
+        for marked in (same_line, on_checkout, above_step):
+            p = self._named_file("azure-pipelines.yml", marked)
+            self.assertFalse(
+                any("ST-CI-08" in m for _p, _l, m in check_file(p)), marked)
+
+    def test_azure_marker_on_other_step_does_not_excuse(self):
+        p = self._named_file(
+            "azure-pipelines.yml",
+            "trigger:\n  - main\npool:\n  vmImage: ubuntu-latest\nsteps:\n"
+            "  - checkout: self # zh-persist-credentials-ok: sync job pushes\n"
+            "    persistCredentials: true\n"
+            "  - checkout: other\n    persistCredentials: true\n")
+        findings = [m for _p, _l, m in check_file(p) if "ST-CI-08" in m]
+        self.assertEqual(len(findings), 1)
+
     def test_azure_inline_secret_fails(self):
         p = self._named_file("azure-pipelines.yml",
                              "trigger:\n  - main\nvariables:\n  - name: apiToken\n    value: abc123literal\n")
