@@ -352,6 +352,19 @@ do not block. If the repo already contains Arabic text, adopt
 declares `"languages": ["ar"]` in `zh.json` so ST-FMT-15 stops
 warning on Arabic strings; an existing declaration is never touched.
 
+Adopt also writes `.slopthreshold/adopt-manifest.json`: every
+generated file with its sha256, the zh version, and the template x
+smell used. Generated hooks and vendored tools are tooling, not
+instructions to an agent - the manifest says so and records exactly
+what adopt wrote, so a scanner or reviewer can tell generated files
+from hand-written ones. Agent/security scanners may still flag the
+generated wiring as execution-risk and require explicit approval
+before running it; that approval is the repo owner's call, and the
+manifest is the evidence to check. `zh doctor` warns when a listed
+file changed or went missing since adopt (rerun adopt to refresh);
+the manifest is local state, excluded like the baseline, and
+`zh purge` removes it.
+
 Restart your agent session after adopting: Claude Code and Codex load
 hooks only at session start, so wiring written mid-session has no
 effect until you do.
