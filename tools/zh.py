@@ -134,6 +134,7 @@ GLOBAL_JSON_NAME = "global.json"
 GITATTRIBUTES_NAME = ".gitattributes"
 TOOLS_ZH_PY_REL = "tools/zh.py"
 PACKAGE_JSON = "package.json"
+DRIFT_ALLOWLIST_NAME = "sonar-drift-allowlist.json"
 CHECK_CHARACTERS_PY = "check_characters.py"
 HUMAN_CHARACTERS_SCRIPT = "human-characters/check_characters.py"
 CSPROJ_GLOB = "*.csproj"
@@ -941,6 +942,26 @@ def _drift_editorconfig(script, drift_args):
     return None
 
 
+def _drift_allowlist(drift_args):
+    """Adopter allowlist discovery: adopt places
+    sonar-drift-allowlist.json at the stack root, but zh drift only
+    honored it via drift_args config, so intentional drift graded
+    despite the file being present. Explicit --allowlist wins."""
+    if "--allowlist" in drift_args:
+        return None
+    name = DRIFT_ALLOWLIST_NAME
+    candidates = [name, f".slopthreshold/{name}",
+                  f"packs/editorconfig-pack/{name}",
+                  f"editorconfig-pack/{name}"]
+    for candidate in candidates:
+        if pathlib.Path(candidate).is_file():
+            return candidate
+    found = [str(path) for path in pathlib.Path().rglob(name)
+        if ".git" not in path.parts and len(path.parts) <= 4]
+    return min(found, key=lambda f: (len(pathlib.Path(f).parts), f)) \
+        if found else None
+
+
 def check_drift(args):
     """Sonar drift needs the adopted editorconfig pack; before adoption it
     skips with the adopt hint instead of failing a first run."""
@@ -961,6 +982,9 @@ def check_drift(args):
                       "(drift compares the Sonar profile with the editorconfig pack)")
     if "--editorconfig" not in drift_args:
         drift_args = ["--editorconfig", editorconfig, *drift_args]
+    allowlist = _drift_allowlist(drift_args)
+    if allowlist:
+        drift_args = [*drift_args, "--allowlist", allowlist]
     code, out = run([sys.executable, str(script), *drift_args])
     detail = out.splitlines()[-1] if out else ""
     if code == 2:
@@ -7236,7 +7260,7 @@ def _python_editorconfig(pack_text):
 _DOTNET_PACK_FILES = {
     DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS,
     DIRECTORY_PACKAGES_PROPS, GLOBAL_JSON_NAME, NUGET_CONFIG_NAME,
-    "sonar-drift-allowlist.json",
+    DRIFT_ALLOWLIST_NAME,
 }
 _PYTHON_PACK_FILES = {RUFF_TOML}
 
@@ -7919,7 +7943,7 @@ FEATURE_GROUPS = (
         (EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS,
          DIRECTORY_BUILD_TARGETS, DIRECTORY_PACKAGES_PROPS,
          GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, RUFF_TOML,
-         "sonar-drift-allowlist.json", PACKAGE_JSON, "tsconfig.json",
+         DRIFT_ALLOWLIST_NAME, PACKAGE_JSON, "tsconfig.json",
          "tsconfig.app.json", "tsconfig.base.json",
          "tsconfig.spec.json", "eslint.config.mjs",
          "check-lockfile.mjs", "health-gate.json"),
