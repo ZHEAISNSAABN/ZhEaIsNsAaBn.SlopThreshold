@@ -1660,7 +1660,7 @@ def _changed_py_lines(args):
 # it under tools/, so the strict pass and the adopt mypy.ini exclude
 # exactly these names instead of failing adopters on zh itself.
 _VENDORED_TOOL_FILES = {
-    "tools/zh.py", "tools/check_characters.py",
+    TOOLS_ZH_PY_REL, "tools/check_characters.py",
     "tools/check_ci_config.py", "tools/check_git_hygiene.py",
     "tools/check_package_health.py", "tools/validate_guide_tags.py",
 }
@@ -5535,7 +5535,7 @@ def _is_zh_own_repo():
     and carry VERSION/style-guide copies, so those never qualify."""
     pyproject = pathlib.Path("pypi/pyproject.toml")
     if not pyproject.is_file() or not pathlib.Path(
-            "tools/zh.py").is_file():
+            TOOLS_ZH_PY_REL).is_file():
         return False
     text = pyproject.read_text(encoding="utf-8", errors="replace")
     return 'name = "slopthreshold"' in text
