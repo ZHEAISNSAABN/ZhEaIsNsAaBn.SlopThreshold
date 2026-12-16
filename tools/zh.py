@@ -9894,29 +9894,99 @@ def _filter_brand_sources(data):
     return text.encode()
 
 
+# Project-identity properties belong to each csproj, never to an adopt
+# merge: forcing TargetFramework breaks multi-target libraries (their
+# csproj declares TargetFrameworks), and an unconditional IsTestProject
+# would mark every project a test project. The pack may carry them as
+# defaults for brand-new repos; merging into an existing repo skips
+# them and says so.
+_IDENTITY_PROPS = {"TargetFramework", "TargetFrameworks",
+                   "IsTestProject", "IsPackable"}
+_PROPERTY_GROUP_RE = re.compile(
+    r"<PropertyGroup\b([^>]*)>(.*?)</PropertyGroup>", re.DOTALL)
+_CONDITION_ATTR_RE = re.compile(r'Condition\s*=\s*"([^"]*)"')
+_PROPERTY_WITH_ATTRS_RE = re.compile(
+    r"<([A-Za-z][A-Za-z0-9_.]*)(\s[^>]*)?>([^<]+)</\1>")
+
+
+def _incoming_properties(pack_text):
+    """[(group_condition, name, attrs, value)] from pack props/targets,
+    conditions preserved: a conditional pack property merged
+    unconditionally applies to every project (the IsTestProject
+    relaxations in Directory.Build.targets did exactly that)."""
+    found, grouped_spans = [], []
+    for group in _PROPERTY_GROUP_RE.finditer(pack_text):
+        grouped_spans.append(group.span())
+        cond = _CONDITION_ATTR_RE.search(group.group(1))
+        group_cond = cond.group(1) if cond else ""
+        for m in _PROPERTY_WITH_ATTRS_RE.finditer(group.group(2)):
+            found.append((group_cond, m.group(1), m.group(2) or "",
+                          m.group(3)))
+    for m in _PROPERTY_WITH_ATTRS_RE.finditer(pack_text):
+        if not any(start <= m.start() < end
+                   for start, end in grouped_spans):
+            found.append(("", m.group(1), m.group(2) or "", m.group(3)))
+    return found
+
+
 def _merge_build_props(existing, incoming):
     text = existing.decode("utf-8", "replace")
     have_props = {m.group(1) for m in _PROPERTY_RE.finditer(text)}
-    have_refs = {m.group(1).lower() for m in _PACKAGE_REFERENCE_RE.finditer(text)}
-    notes, prop_adds, ref_adds = [], [], []
+    have_refs = {m.group(1).lower()
+                 for m in _PACKAGE_REFERENCE_RE.finditer(text)}
+    notes, ref_adds = [], []
+    adds_by_condition = {}
     pack_text = incoming.decode("utf-8", "replace")
-    for m in _PROPERTY_RE.finditer(pack_text):
-        if m.group(1) not in have_props:
-            prop_adds.append(f"    <{m.group(1)}>{m.group(2)}</{m.group(1)}>")
+    for group_cond, name, attrs, value in _incoming_properties(pack_text):
+        if name in have_props:
+            continue
+        if name in _IDENTITY_PROPS:
+            notes.append(f"{name}: not merged (project identity stays "
+                         "in each csproj; multi-target respected)")
+            continue
+        adds_by_condition.setdefault(group_cond, []).append(
+            f"    <{name}{attrs}>{value}</{name}>")
     for m in _PACKAGE_REFERENCE_RE.finditer(pack_text):
         if m.group(1).lower() not in have_refs:
-            ref_adds.append(f'    <PackageReference Include="{m.group(1)}" />')
-    if prop_adds:
+            ref_adds.append(
+                f'    <PackageReference Include="{m.group(1)}" />')
+    added = 0
+    for group_cond, prop_adds in adds_by_condition.items():
+        cond_attr = (f' Condition="{group_cond}"' if group_cond else "")
         text = _insert_before_project_close(
-            text, "  <PropertyGroup Label=\"Added by zh adopt\">\n"
+            text, f'  <PropertyGroup Label="Added by zh adopt"{cond_attr}>\n'
                   + "\n".join(prop_adds) + "\n  </PropertyGroup>\n")
-        notes.append(f"added {len(prop_adds)} propertie(s), existing values kept")
+        added += len(prop_adds)
+    if added:
+        notes.append(f"added {added} propertie(s), existing values kept")
     if ref_adds:
         text = _insert_before_project_close(
             text, "  <ItemGroup Label=\"Added by zh adopt\">\n"
                   + "\n".join(ref_adds) + "\n  </ItemGroup>\n")
         notes.append(f"added {len(ref_adds)} PackageReference(s)")
     return text.encode(), notes
+
+
+def _repo_declares_identity_props(target):
+    """True when any csproj already declares a framework or test
+    identity: the pack default must not override it on a fresh
+    Directory.Build.props write either."""
+    for csproj in target.rglob(CSPROJ_GLOB):
+        if any(part in _DISCOVERY_SKIP_DIRS for part in csproj.parts):
+            continue
+        text = ""
+        with contextlib.suppress(OSError):
+            text = csproj.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"<(TargetFrameworks?|IsTestProject)\b", text):
+            return True
+    return False
+
+
+def _strip_identity_props(data):
+    text = data.decode("utf-8", "replace")
+    for name in sorted(_IDENTITY_PROPS):
+        text = re.sub(rf"\s*<{name}(\s[^>]*)?>[^<]*</{name}>", "", text)
+    return text.encode()
 
 
 def _merge_json_list(existing, incoming):
@@ -10459,6 +10529,7 @@ def _referenced_packages(target):
     for csproj in target.rglob(CSPROJ_GLOB):
         if any(part in _DISCOVERY_SKIP_DIRS for part in csproj.parts):
             continue
+        text = ""
         with contextlib.suppress(OSError):
             text = csproj.read_text(encoding="utf-8", errors="ignore")
             for start, end in _ref_tag_spans(text):
@@ -10536,6 +10607,16 @@ def _prepare_adopt_plan(source, kind, pip_mode, target, selection, args,
         _localize_git_entries(entries, selection)
     notes += git_notes
     _set_adopt_context(target, entries, args)
+    if _repo_declares_identity_props(target):
+        for entry in entries:
+            if pathlib.Path(entry["dst"]).name in (
+                    DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS):
+                entry["content"] = _strip_identity_props(
+                    _entry_bytes(entry))
+                notes.append(
+                    f"{entry['dst']}: pack TargetFramework/IsTestProject "
+                    "defaults stripped (csproj declarations respected, "
+                    "multi-target kept)")
     dirty = set() if force else _dirty_paths()
     plan = []
     for entry in entries:

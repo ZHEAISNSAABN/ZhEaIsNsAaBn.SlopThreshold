@@ -154,3 +154,71 @@ class DoctorPinTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuildPropsMergeTests(unittest.TestCase):
+    def test_merge_never_forces_framework_or_test_identity(self):
+        existing = b"<Project>\n  <PropertyGroup>\n    <Nullable>enable</Nullable>\n  </PropertyGroup>\n</Project>\n"
+        incoming = (b"<Project><PropertyGroup>"
+                    b"<TargetFramework>net10.0</TargetFramework>"
+                    b"<IsTestProject>true</IsTestProject>"
+                    b"<LangVersion>latest</LangVersion>"
+                    b"</PropertyGroup></Project>")
+        merged, notes = zh._merge_build_props(existing, incoming)
+        text = merged.decode()
+        self.assertNotIn("TargetFramework", text)
+        self.assertNotIn("IsTestProject", text)
+        self.assertIn("<LangVersion>latest</LangVersion>", text)
+        self.assertTrue(any("TargetFramework" in n for n in notes))
+
+    def test_conditional_group_stays_conditional(self):
+        existing = b"<Project>\n</Project>\n"
+        incoming = (b'<Project><PropertyGroup Condition="\'$(IsTestProject)\' == \'true\'">'
+                    b"<GenerateDocumentationFile>false</GenerateDocumentationFile>"
+                    b"</PropertyGroup></Project>")
+        merged, _notes = zh._merge_build_props(existing, incoming)
+        self.assertIn("Condition=\"'$(IsTestProject)' == 'true'\"",
+                      merged.decode())
+
+    def test_strip_identity_props(self):
+        data = (b"<Project><PropertyGroup>"
+                b"<TargetFramework>net10.0</TargetFramework>"
+                b"<Nullable>enable</Nullable>"
+                b"</PropertyGroup></Project>")
+        text = zh._strip_identity_props(data).decode()
+        self.assertNotIn("net10.0", text)
+        self.assertIn("Nullable", text)
+
+
+class IdentityDiscoveryTests(unittest.TestCase):
+    def test_repo_declares_identity_from_csproj(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Lib.csproj").write_text(
+                "<Project><PropertyGroup>"
+                "<TargetFrameworks>net8.0;net10.0</TargetFrameworks>"
+                "</PropertyGroup></Project>", encoding="utf-8")
+            self.assertTrue(zh._repo_declares_identity_props(root))
+
+    def test_repo_without_identity_declaration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Lib.csproj").write_text(
+                "<Project><PropertyGroup><Nullable>enable</Nullable>"
+                "</PropertyGroup></Project>", encoding="utf-8")
+            self.assertFalse(zh._repo_declares_identity_props(root))
+
+    def test_ungrouped_and_existing_properties(self):
+        existing = (b"<Project><PropertyGroup>"
+                    b"<LangVersion>12</LangVersion>"
+                    b"</PropertyGroup></Project>")
+        incoming = (b"<Project><LangVersion>latest</LangVersion>"
+                    b"<TreatWarningsAsErrors>true</TreatWarningsAsErrors>"
+                    b"</Project>")
+        merged, notes = zh._merge_build_props(existing, incoming)
+        text = merged.decode()
+        self.assertIn("<LangVersion>12</LangVersion>", text)
+        self.assertNotIn("latest", text)
+        self.assertIn("<TreatWarningsAsErrors>true</TreatWarningsAsErrors>",
+                      text)
+        self.assertTrue(any("added 1" in n for n in notes))
