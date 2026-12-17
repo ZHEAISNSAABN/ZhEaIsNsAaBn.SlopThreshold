@@ -238,7 +238,8 @@ def run(cmd, cwd=None):
 
 
 def staged_files():
-    code, out = run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"])
+    code, out = run(["git", "-c", GIT_QUOTEPATH, "diff", "--cached",
+                     "--name-only", "--diff-filter=ACM"])
     return out.splitlines() if code == 0 else []
 
 
@@ -1064,14 +1065,18 @@ def _materialize_index(changed):
 
     Bytes end to end: text mode would strip the final newline, decode
     with the locale codec (cp1256 on Arabic Windows), and re-encode
-    with CRLF translation, so every staged file failed chars."""
+    with CRLF translation, so every staged file failed chars.
+    `git show :path` reads the index blob byte-exact; autocrlf/eol
+    are pinned off so checkout conversion can never turn the LF
+    index content into CRLF on Windows and false-fail ST-FMT-16."""
     import tempfile
     root = tempfile.mkdtemp(prefix="zh-index-")
     kept = {}
     for name, lines in changed.items():
         try:
             proc = subprocess.run(
-                _resolve_cmd(["git", "show", f":{name}"]),
+                _resolve_cmd(["git", "-c", "core.autocrlf=false",
+                              "-c", "core.eol=lf", "show", f":{name}"]),
                 capture_output=True)
         except OSError:
             continue
@@ -1118,17 +1123,30 @@ def _chars_cmd(args, script, targets):
            *_chars_allow_args(), *_chars_language_args()]
     tmp = None
     index_dir = None
+    if args.staged:
+        # Always analyze the index content, not the working tree:
+        # with partial staging the staged lines are what will commit,
+        # and an autocrlf checkout makes working-tree files CRLF even
+        # when the index blob is LF, false-failing ST-FMT-16. This
+        # holds in whole-file scope and on a fresh repo (no HEAD, so
+        # no changed-line map) too, not only diff-scoped mode.
+        changed = _changed_lines(True) if _diff_scope_active(args) else {}
+        seed = {p: changed.get(p, set()) for p in targets}
+        index_dir, kept = _materialize_index(seed)
+        paths = [str(pathlib.Path(index_dir) / p) for p in kept]
+        # No readable staged file: point at the empty export dir so
+        # the checker never falls back to scanning the working tree.
+        cmd = [sys.executable, str(script), *(paths or [index_dir]),
+               *_chars_allow_args(), *_chars_language_args()]
+        scoped = {str(pathlib.Path(index_dir) / p): ls
+                  for p, ls in kept.items() if ls}
+        if scoped:
+            tmp = _write_temp_json({p: sorted(ls)
+                                    for p, ls in scoped.items()})
+            cmd += ["--changed-lines-file", tmp]
+        return cmd, tmp, index_dir
     if _diff_scope_active(args):
         changed = _changed_lines(args.staged)
-        if changed and args.staged:
-            # Analyze the index content, not the working tree: with
-            # partial staging the staged lines are what will commit.
-            index_dir, changed = _materialize_index(changed)
-            cmd = [sys.executable, str(script),
-                   *[str(pathlib.Path(index_dir) / p) for p in changed],
-                   *_chars_allow_args(), *_chars_language_args()]
-            changed = {str(pathlib.Path(index_dir) / p): ls
-                       for p, ls in changed.items()}
         if changed:
             tmp = _write_temp_json({p: sorted(ls) for p, ls in changed.items()})
             cmd += ["--changed-lines-file", tmp]
