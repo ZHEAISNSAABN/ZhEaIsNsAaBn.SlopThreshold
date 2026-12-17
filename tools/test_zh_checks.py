@@ -848,6 +848,86 @@ class DiffScopeTests(ZhTestCase):
         self.assertEqual(outcome["status"], "pass")
         self.assertIn("--changed-lines-file", seen["cmd"])
 
+    def test_materialize_index_ignores_autocrlf(self):
+        seen = {}
+
+        def fake_proc(cmd, **kw):
+            seen["cmd"] = cmd
+            return mock.Mock(returncode=0, stdout=b"one\ntwo\n")
+
+        with mock.patch.object(zh.subprocess, "run",
+                               side_effect=fake_proc):
+            root, kept = zh._materialize_index({"a.cs": {1}})
+        self.assertIn("core.autocrlf=false", seen["cmd"])
+        self.assertIn("core.eol=lf", seen["cmd"])
+        self.assertEqual(seen["cmd"][-2:], ["show", ":a.cs"])
+        self.assertEqual(
+            (pathlib.Path(root) / "a.cs").read_bytes(), b"one\ntwo\n")
+        self.assertEqual(kept, {"a.cs": {1}})
+
+    def test_check_chars_staged_whole_file_uses_index(self):
+        # Whole-file scope must still export the index byte-exact:
+        # working-tree targets carry CRLF under autocrlf checkout
+        # even when the staged blob is LF (false ST-FMT-16).
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            return 0, "chars: ok"
+
+        with mock.patch.object(zh, "staged_files", return_value=["a.cs"]), \
+                mock.patch.object(zh, "_diff_scope_active",
+                                  return_value=False), \
+                mock.patch.object(zh, "_materialize_index",
+                                  return_value=(self.tmp, {"a.cs": set()})), \
+                mock.patch.object(zh, "run", side_effect=fake_run):
+            outcome = zh.check_chars(args(staged=True))
+        self.assertEqual(outcome["status"], "pass")
+        self.assertIn(str(pathlib.Path(self.tmp) / "a.cs"), seen["cmd"])
+        self.assertNotIn("a.cs", seen["cmd"])
+        self.assertNotIn("--changed-lines-file", seen["cmd"])
+
+    def test_check_chars_staged_no_head_uses_index(self):
+        # Fresh repo: no changed-line map, but staged content still
+        # comes from the index, checked whole-file.
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            return 0, "chars: ok"
+
+        with mock.patch.object(zh, "staged_files", return_value=["a.cs"]), \
+                mock.patch.object(zh, "_diff_scope_active",
+                                  return_value=True), \
+                mock.patch.object(zh, "_changed_lines", return_value={}), \
+                mock.patch.object(zh, "_materialize_index",
+                                  return_value=(self.tmp, {"a.cs": set()})), \
+                mock.patch.object(zh, "run", side_effect=fake_run):
+            outcome = zh.check_chars(args(staged=True))
+        self.assertEqual(outcome["status"], "pass")
+        self.assertIn(str(pathlib.Path(self.tmp) / "a.cs"), seen["cmd"])
+        self.assertNotIn("--changed-lines-file", seen["cmd"])
+
+    def test_materialize_index_real_git_autocrlf(self):
+        # Real git: CRLF working tree, LF index blob under
+        # core.autocrlf=true; the export must be the LF blob bytes.
+        import subprocess
+        git_exe = zh.shutil.which("git")
+        if not git_exe:
+            self.skipTest("git not available")
+
+        def git(*argv):
+            subprocess.run([git_exe, *argv], cwd=self.tmp, check=True,
+                           capture_output=True)
+
+        git("init", "-q")
+        (pathlib.Path(self.tmp) / "a.cs").write_bytes(b"one\r\ntwo\r\n")
+        git("-c", "core.autocrlf=true", "add", "a.cs")
+        root, kept = zh._materialize_index({"a.cs": {1, 2}})
+        self.assertEqual(kept, {"a.cs": {1, 2}})
+        self.assertEqual(
+            (pathlib.Path(root) / "a.cs").read_bytes(), b"one\ntwo\n")
+
 
 class HealthVsBaseTests(ZhTestCase):
     def _script(self):
