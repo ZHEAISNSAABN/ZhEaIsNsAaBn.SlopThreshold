@@ -51,7 +51,7 @@ front.
 
 The review skill judges code. The `zh` CLI enforces the rules
 automatically. It needs Python 3.11 or newer. Bootstrap it once
-(2.6.0), then plain `zh` works anywhere:
+(2.6.1), then plain `zh` works anywhere:
 
 ```bash
 pipx run slopthreshold self-install
