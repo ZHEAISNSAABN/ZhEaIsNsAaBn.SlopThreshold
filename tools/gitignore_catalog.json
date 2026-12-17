@@ -1344,6 +1344,14 @@
      "comment_to_write": "# .slopthreshold/stats.jsonl - added by zh adopt [slopthreshold-tooling]: Local gate outcome counts are personal workflow, not project source, and are never uploaded; committed contract beside it (profile copies, type exemptions) stays trackable."
     },
     {
+     "pattern": ".slopthreshold/adopt-manifest.json",
+     "example_paths": [
+      ".slopthreshold/adopt-manifest.json"
+     ],
+     "provenance": "online gap addition (not present locally)",
+     "comment_to_write": "# .slopthreshold/adopt-manifest.json - added by zh adopt [slopthreshold-tooling]: Generated-file hashes are local adoption evidence, not project source; committed contract beside it (profile copies, type exemptions) stays trackable."
+    },
+    {
      "pattern": ".slopthreshold/adopt-staging/",
      "example_paths": [
       ".slopthreshold/adopt-staging/generated-file.txt"

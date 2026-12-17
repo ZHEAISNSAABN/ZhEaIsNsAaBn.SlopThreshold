@@ -1,10 +1,14 @@
 # OpenSSF Scorecard: weekly supply-chain posture report card, SARIF to
 # the Security tab and results published to the Scorecard API.
+# scorecard-action only supports the default branch (Prod): a push
+# trigger on Dev/UAT fails with "Only the default branch Prod is
+# supported", so pushes trigger on Prod only. Schedule and manual
+# runs also execute from Prod (job guard below).
 name: scorecard
 
 on:
   push:
-    branches: [Dev]
+    branches: [Prod]
   schedule:
     - cron: "0 5 * * 1"
   workflow_dispatch:
@@ -17,6 +21,7 @@ permissions: {}
 
 jobs:
   scorecard:
+    if: github.ref == 'refs/heads/Prod'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

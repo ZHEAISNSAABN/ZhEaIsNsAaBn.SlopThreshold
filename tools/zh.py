@@ -107,6 +107,7 @@ import ast
 import contextlib
 import datetime
 import fnmatch
+import hashlib
 import importlib.util
 import json
 import os
@@ -133,6 +134,7 @@ GLOBAL_JSON_NAME = "global.json"
 GITATTRIBUTES_NAME = ".gitattributes"
 TOOLS_ZH_PY_REL = "tools/zh.py"
 PACKAGE_JSON = "package.json"
+DRIFT_ALLOWLIST_NAME = "sonar-drift-allowlist.json"
 CHECK_CHARACTERS_PY = "check_characters.py"
 HUMAN_CHARACTERS_SCRIPT = "human-characters/check_characters.py"
 CSPROJ_GLOB = "*.csproj"
@@ -236,7 +238,8 @@ def run(cmd, cwd=None):
 
 
 def staged_files():
-    code, out = run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"])
+    code, out = run(["git", "-c", GIT_QUOTEPATH, "diff", "--cached",
+                     "--name-only", "--diff-filter=ACM"])
     return out.splitlines() if code == 0 else []
 
 
@@ -940,6 +943,26 @@ def _drift_editorconfig(script, drift_args):
     return None
 
 
+def _drift_allowlist(drift_args):
+    """Adopter allowlist discovery: adopt places
+    sonar-drift-allowlist.json at the stack root, but zh drift only
+    honored it via drift_args config, so intentional drift graded
+    despite the file being present. Explicit --allowlist wins."""
+    if "--allowlist" in drift_args:
+        return None
+    name = DRIFT_ALLOWLIST_NAME
+    candidates = [name, f".slopthreshold/{name}",
+                  f"packs/editorconfig-pack/{name}",
+                  f"editorconfig-pack/{name}"]
+    for candidate in candidates:
+        if pathlib.Path(candidate).is_file():
+            return candidate
+    found = [str(path) for path in pathlib.Path().rglob(name)
+        if ".git" not in path.parts and len(path.parts) <= 4]
+    return min(found, key=lambda f: (len(pathlib.Path(f).parts), f)) \
+        if found else None
+
+
 def check_drift(args):
     """Sonar drift needs the adopted editorconfig pack; before adoption it
     skips with the adopt hint instead of failing a first run."""
@@ -960,6 +983,9 @@ def check_drift(args):
                       "(drift compares the Sonar profile with the editorconfig pack)")
     if "--editorconfig" not in drift_args:
         drift_args = ["--editorconfig", editorconfig, *drift_args]
+    allowlist = _drift_allowlist(drift_args)
+    if allowlist:
+        drift_args = [*drift_args, "--allowlist", allowlist]
     code, out = run([sys.executable, str(script), *drift_args])
     detail = out.splitlines()[-1] if out else ""
     if code == 2:
@@ -1039,14 +1065,18 @@ def _materialize_index(changed):
 
     Bytes end to end: text mode would strip the final newline, decode
     with the locale codec (cp1256 on Arabic Windows), and re-encode
-    with CRLF translation, so every staged file failed chars."""
+    with CRLF translation, so every staged file failed chars.
+    `git show :path` reads the index blob byte-exact; autocrlf/eol
+    are pinned off so checkout conversion can never turn the LF
+    index content into CRLF on Windows and false-fail ST-FMT-16."""
     import tempfile
     root = tempfile.mkdtemp(prefix="zh-index-")
     kept = {}
     for name, lines in changed.items():
         try:
             proc = subprocess.run(
-                _resolve_cmd(["git", "show", f":{name}"]),
+                _resolve_cmd(["git", "-c", "core.autocrlf=false",
+                              "-c", "core.eol=lf", "show", f":{name}"]),
                 capture_output=True)
         except OSError:
             continue
@@ -1093,17 +1123,30 @@ def _chars_cmd(args, script, targets):
            *_chars_allow_args(), *_chars_language_args()]
     tmp = None
     index_dir = None
+    if args.staged:
+        # Always analyze the index content, not the working tree:
+        # with partial staging the staged lines are what will commit,
+        # and an autocrlf checkout makes working-tree files CRLF even
+        # when the index blob is LF, false-failing ST-FMT-16. This
+        # holds in whole-file scope and on a fresh repo (no HEAD, so
+        # no changed-line map) too, not only diff-scoped mode.
+        changed = _changed_lines(True) if _diff_scope_active(args) else {}
+        seed = {p: changed.get(p, set()) for p in targets}
+        index_dir, kept = _materialize_index(seed)
+        paths = [str(pathlib.Path(index_dir) / p) for p in kept]
+        # No readable staged file: point at the empty export dir so
+        # the checker never falls back to scanning the working tree.
+        cmd = [sys.executable, str(script), *(paths or [index_dir]),
+               *_chars_allow_args(), *_chars_language_args()]
+        scoped = {str(pathlib.Path(index_dir) / p): ls
+                  for p, ls in kept.items() if ls}
+        if scoped:
+            tmp = _write_temp_json({p: sorted(ls)
+                                    for p, ls in scoped.items()})
+            cmd += ["--changed-lines-file", tmp]
+        return cmd, tmp, index_dir
     if _diff_scope_active(args):
         changed = _changed_lines(args.staged)
-        if changed and args.staged:
-            # Analyze the index content, not the working tree: with
-            # partial staging the staged lines are what will commit.
-            index_dir, changed = _materialize_index(changed)
-            cmd = [sys.executable, str(script),
-                   *[str(pathlib.Path(index_dir) / p) for p in changed],
-                   *_chars_allow_args(), *_chars_language_args()]
-            changed = {str(pathlib.Path(index_dir) / p): ls
-                       for p, ls in changed.items()}
         if changed:
             tmp = _write_temp_json({p: sorted(ls) for p, ls in changed.items()})
             cmd += ["--changed-lines-file", tmp]
@@ -1659,7 +1702,7 @@ def _changed_py_lines(args):
 # it under tools/, so the strict pass and the adopt mypy.ini exclude
 # exactly these names instead of failing adopters on zh itself.
 _VENDORED_TOOL_FILES = {
-    "tools/zh.py", "tools/check_characters.py",
+    TOOLS_ZH_PY_REL, "tools/check_characters.py",
     "tools/check_ci_config.py", "tools/check_git_hygiene.py",
     "tools/check_package_health.py", "tools/validate_guide_tags.py",
 }
@@ -5491,7 +5534,8 @@ def _doctor_flaky_row():
 # Docs drift (ST-GATE-08): README/docs claims that are mechanically
 # checkable must match reality - guide rule count, VERSION stamps,
 # zh subcommands, adopt template/smell names. Count/version/unknown
-# mismatches fail; undocumented commands only warn. No adopt group:
+# mismatches fail; undocumented commands warn only in zh's own repo
+# (adopters are not expected to document every zh command). No adopt group:
 # the gate writes no files and skips repos without docs claims.
 _DOCS_DRIFT_RULE = "ST-GATE-08"
 README_MD = "README.md"
@@ -5527,6 +5571,18 @@ def _guide_rule_count():
     return None
 
 
+def _is_zh_own_repo():
+    """True only in the SlopThreshold repo itself: its PyPI package
+    definition plus the zh source. Adopters may vendor tools/zh.py
+    and carry VERSION/style-guide copies, so those never qualify."""
+    pyproject = pathlib.Path("pypi/pyproject.toml")
+    if not pyproject.is_file() or not pathlib.Path(
+            TOOLS_ZH_PY_REL).is_file():
+        return False
+    text = pyproject.read_text(encoding="utf-8", errors="replace")
+    return 'name = "slopthreshold"' in text
+
+
 def _docs_drift_problems(files, texts):
     problems, warnings = [], []
     count = _guide_rule_count()
@@ -5543,7 +5599,7 @@ def _docs_drift_problems(files, texts):
     for cmd in sorted(mentioned - known):
         problems.append(f"docs mention unknown command `zh {cmd}`")
     undocumented = sorted(known - mentioned - {"version", "pdf"})
-    if undocumented:
+    if undocumented and _is_zh_own_repo():
         warnings.append("undocumented command(s): "
                         + ", ".join(f"zh {c}" for c in undocumented))
     return problems, warnings
@@ -7178,6 +7234,7 @@ LEGACY_CURSOR_RULE = ".cursor/rules/slopthreshold.mdc"
 _LOCAL_STATE_PATTERNS = (
     ".venv-tools/", ".slopthreshold/baseline.json",
     ".slopthreshold/stats.jsonl",
+    ".slopthreshold/adopt-manifest.json",
     ".slopthreshold/adopt-staging/", ".slopthreshold/backup/",
     ".slopthreshold/ADOPT-MERGE.md", ".slopthreshold/review-pack.md",
 )
@@ -7234,7 +7291,7 @@ def _python_editorconfig(pack_text):
 _DOTNET_PACK_FILES = {
     DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS,
     DIRECTORY_PACKAGES_PROPS, GLOBAL_JSON_NAME, NUGET_CONFIG_NAME,
-    "sonar-drift-allowlist.json",
+    DRIFT_ALLOWLIST_NAME,
 }
 _PYTHON_PACK_FILES = {RUFF_TOML}
 
@@ -7917,7 +7974,7 @@ FEATURE_GROUPS = (
         (EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS,
          DIRECTORY_BUILD_TARGETS, DIRECTORY_PACKAGES_PROPS,
          GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, RUFF_TOML,
-         "sonar-drift-allowlist.json", PACKAGE_JSON, "tsconfig.json",
+         DRIFT_ALLOWLIST_NAME, PACKAGE_JSON, "tsconfig.json",
          "tsconfig.app.json", "tsconfig.base.json",
          "tsconfig.spec.json", "eslint.config.mjs",
          "check-lockfile.mjs", "health-gate.json"),
@@ -7939,13 +7996,19 @@ FEATURE_GROUPS = (
          "tools/ai-hooks-pack/codex/hooks.json",
          "tools/ai-hooks-pack/agents-block.md",
          "tools/ai-hooks-pack/claude-code/CLAUDE.md"),
-        semi="local", non_smelly="local", templates=(True, True, True)),
+        # Semi-smelly places no Python/Claude/Codex/script files in
+        # the repo at all (2026-12-16 ruling): hooks and vendored
+        # tools are not written, CI pip-installs zh instead.
+        semi="skipped", non_smelly="local", templates=(True, True, True)),
     _feature_group(
         "ci-workflows",
         "CI quality workflow (build, test, format, gates)",
         (f"{WORKFLOWS_DIR}/quality.yml",
          f"{WORKFLOWS_DIR}/deps-audit.yml"),
-        semi="skipped", non_smelly="skipped",
+        # Semi-smelly commits the workflow but rewrites vendored
+        # tools/ invocations to pip-install zh (see
+        # _semi_ci_content); non-smelly writes nothing shared.
+        semi="committed", non_smelly="skipped",
         templates=(False, False, True)),
     _feature_group(
         "codeowners",
@@ -7977,7 +8040,7 @@ FEATURE_GROUPS = (
         "docs",
         "Generalized guide copy and adopt merge brief",
         ("tools/GENERALIZED_STYLE_GUIDE.md", ADOPT_BRIEF),
-        semi="local", non_smelly="local",
+        semi="skipped", non_smelly="local",
         templates=(False, False, True)),
     _feature_group(
         "style-guide",
@@ -7994,7 +8057,7 @@ FEATURE_GROUPS = (
          ".agents/skills/slopthreshold-review-sonar",
          ".agents/skills/slopthreshold-review-zheaisnsaabn",
          "skills-lock.json"),
-        semi="local", non_smelly="local",
+        semi="skipped", non_smelly="local",
         templates=(True, False, True)),
     # Semi-smelly commits this group: mypy.ini + the exemptions
     # ratchet are contract, not machinery - CI and the base-ref
@@ -8822,30 +8885,85 @@ def _checkbox_selection(prefs):
                       state["decisions"], "interactive")
 
 
-def _plan_ci_workflows(source, entries, kind=None):
+def _semi_ci_content(workflow):
+    """Semi-smelly workflow: no vendored tools/ in the repo, so CI
+    pip-installs the pinned zh and runs its commands; the PR gate
+    comment job (vendored report scripts) is dropped."""
+    text = workflow.read_text(encoding="utf-8")
+    marker = "\n  pr-comment:"
+    if marker in text:
+        text = text.split(marker)[0].rstrip() + "\n"
+    version = _zh_version()
+    pin = f"slopthreshold=={version}" if version else "slopthreshold"
+    install = f"python3 -m pip install {pin} && "
+    text = text.replace(
+        "python3 tools/validate_guide_tags.py "
+        "docs/STYLE_GUIDE.md --strict", install + "zh tags")
+    text = re.sub(r"python3 tools/check_package_health\.py"
+                  r"( --\w+ \S+)?", install + "zh health", text)
+    text = text.replace(
+        "if [ -f tools/requirements-skillspector.txt ]; then\n"
+        "            python -m pip install --require-hashes "
+        "-r tools/requirements-skillspector.txt\n"
+        "          else\n"
+        "            python -m pip install skillspector==2.13.8\n"
+        "          fi",
+        "python -m pip install skillspector==2.13.8")
+    # Python quality workflow: vendored zh/requirements-test are
+    # not placed under semi-smelly either.
+    text = text.replace(
+        "if [ -f tools/requirements-test.txt ]; then\n"
+        "            python3 -m pip install --quiet --require-hashes"
+        " -r tools/requirements-test.txt\n"
+        "          elif [ -f requirements.txt ]; then",
+        "if [ -f requirements.txt ]; then")
+    text = text.replace(
+        "if [ -f tools/zh.py ] && [ -n \"$GITHUB_BASE_REF\" ]; then\n"
+        "            python3 tools/zh.py types "
+        "--base \"origin/$GITHUB_BASE_REF\"\n"
+        "          elif [ -f tools/zh.py ]; then\n"
+        "            python3 tools/zh.py types\n"
+        "          else\n"
+        "            python3 -m mypy .\n"
+        "          fi",
+        f"python3 -m pip install --quiet {pin}\n"
+        "          if [ -n \"$GITHUB_BASE_REF\" ]; then\n"
+        "            zh types --base \"origin/$GITHUB_BASE_REF\"\n"
+        "          else\n"
+        "            zh types\n"
+        "          fi")
+    return text.encode()
+
+
+def _ci_entry(workflow, dst, smell):
+    if smell == "semi-smelly":
+        return _adopt_entry(None, dst,
+                            content=_semi_ci_content(workflow),
+                            group="ci-workflows")
+    return _adopt_entry(workflow, dst, group="ci-workflows")
+
+
+def _plan_ci_workflows(source, entries, kind=None, smell=None):
     workflows = source / "three-layer-wiring" / ".github" / "workflows"
     if not workflows.is_dir():
         return
     if kind == "python":
         # Quality gate plus the weekly scheduled pip-audit: new
         # CVEs land between PRs, so dependency audit cannot be
-        # PR-only. Both live in ci-workflows, so semi/non-smelly
-        # adoption skips them like every GitHub-only group.
+        # PR-only.
         for template, dst in (("quality-python.yml", "quality.yml"),
                               ("deps-audit-python.yml",
                                "deps-audit.yml")):
             workflow = workflows / template
             if workflow.is_file():
-                entries.append(_adopt_entry(
-                    workflow, f"{WORKFLOWS_DIR}/{dst}",
-                    group="ci-workflows"))
+                entries.append(_ci_entry(
+                    workflow, f"{WORKFLOWS_DIR}/{dst}", smell))
         return
     for workflow in sorted(workflows.iterdir()):
         if workflow.is_file() and workflow.name not in (
                 "quality-python.yml", "deps-audit-python.yml"):
-            entries.append(_adopt_entry(
-                workflow, f"{WORKFLOWS_DIR}/{workflow.name}",
-                group="ci-workflows"))
+            entries.append(_ci_entry(
+                workflow, f"{WORKFLOWS_DIR}/{workflow.name}", smell))
 
 
 _MYPY_INI_CONTENT = f"""# SlopThreshold Python type gate (zh types).
@@ -9380,8 +9498,7 @@ def _group_on(enabled, selection, gid, notes):
         return False
     if selection and _placement(gid, selection["smell"]) == "skipped":
         notes.append(f"{gid}: enabled but placement is skipped in "
-                     f"{selection['smell']} adoption (only works "
-                     "committed); not written")
+                     f"{selection['smell']} adoption; not written")
         return False
     return True
 
@@ -9420,6 +9537,22 @@ def _plan_gate_configs(entries, on, target=None, notes=None):
             planner(entries, target=target)
 
 
+_SEMI_BANNED_PREFIXES = (".claude/", ".codex/", ".agents/",
+                         GITHOOKS_NAME + "/", "scripts/",
+                         "tools/ai-hooks-pack/")
+
+
+def _semi_banned(dst):
+    """Paths semi-smelly never places: vendored Python tools,
+    Claude/Codex/agent wiring, instruction files, scripts."""
+    dst = dst.replace("\\", "/")
+    if dst.startswith(_SEMI_BANNED_PREFIXES):
+        return True
+    if dst in (CLAUDE_MD_NAME, AGENTS_MD_NAME, "skills-lock.json"):
+        return True
+    return dst.startswith("tools/")
+
+
 def _collect_plan(source, kind, pip_mode, target=None, selection=None,
                   profiles=()):
     entries, notes = [], []
@@ -9441,7 +9574,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
     if on("skill-install"):
         _plan_ai_pack(entries)
     if on("ci-workflows"):
-        _plan_ci_workflows(source, entries, kind=kind)
+        _plan_ci_workflows(source, entries, kind=kind,
+                           smell=selection["smell"] if selection else None)
     _plan_gate_configs(entries, on, target=target, notes=notes)
     if profiles:
         _plan_profiles(entries, profiles)
@@ -9451,6 +9585,14 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         gid for gid in ("codeowners", "dependabot") if on(gid)}
     _plan_security_files(entries, target=target, notes=notes,
                          enabled=security_enabled)
+    if selection and selection["smell"] == "semi-smelly":
+        kept = [e for e in entries
+                if not _semi_banned(e["dst"])]
+        if len(kept) != len(entries):
+            notes.append(
+                "semi-smelly: no Python/Claude/Codex/script files "
+                "placed in the repo; CI pip-installs zh instead")
+        entries = kept
     return entries, notes
 
 
@@ -9868,29 +10010,99 @@ def _filter_brand_sources(data):
     return text.encode()
 
 
+# Project-identity properties belong to each csproj, never to an adopt
+# merge: forcing TargetFramework breaks multi-target libraries (their
+# csproj declares TargetFrameworks), and an unconditional IsTestProject
+# would mark every project a test project. The pack may carry them as
+# defaults for brand-new repos; merging into an existing repo skips
+# them and says so.
+_IDENTITY_PROPS = {"TargetFramework", "TargetFrameworks",
+                   "IsTestProject", "IsPackable"}
+_PROPERTY_GROUP_RE = re.compile(
+    r"<PropertyGroup\b([^>]*)>(.*?)</PropertyGroup>", re.DOTALL)
+_CONDITION_ATTR_RE = re.compile(r'Condition\s*=\s*"([^"]*)"')
+_PROPERTY_WITH_ATTRS_RE = re.compile(
+    r"<([A-Za-z][A-Za-z0-9_.]*)(\s[^>]*)?>([^<]+)</\1>")
+
+
+def _incoming_properties(pack_text):
+    """[(group_condition, name, attrs, value)] from pack props/targets,
+    conditions preserved: a conditional pack property merged
+    unconditionally applies to every project (the IsTestProject
+    relaxations in Directory.Build.targets did exactly that)."""
+    found, grouped_spans = [], []
+    for group in _PROPERTY_GROUP_RE.finditer(pack_text):
+        grouped_spans.append(group.span())
+        cond = _CONDITION_ATTR_RE.search(group.group(1))
+        group_cond = cond.group(1) if cond else ""
+        for m in _PROPERTY_WITH_ATTRS_RE.finditer(group.group(2)):
+            found.append((group_cond, m.group(1), m.group(2) or "",
+                          m.group(3)))
+    for m in _PROPERTY_WITH_ATTRS_RE.finditer(pack_text):
+        if not any(start <= m.start() < end
+                   for start, end in grouped_spans):
+            found.append(("", m.group(1), m.group(2) or "", m.group(3)))
+    return found
+
+
 def _merge_build_props(existing, incoming):
     text = existing.decode("utf-8", "replace")
     have_props = {m.group(1) for m in _PROPERTY_RE.finditer(text)}
-    have_refs = {m.group(1).lower() for m in _PACKAGE_REFERENCE_RE.finditer(text)}
-    notes, prop_adds, ref_adds = [], [], []
+    have_refs = {m.group(1).lower()
+                 for m in _PACKAGE_REFERENCE_RE.finditer(text)}
+    notes, ref_adds = [], []
+    adds_by_condition = {}
     pack_text = incoming.decode("utf-8", "replace")
-    for m in _PROPERTY_RE.finditer(pack_text):
-        if m.group(1) not in have_props:
-            prop_adds.append(f"    <{m.group(1)}>{m.group(2)}</{m.group(1)}>")
+    for group_cond, name, attrs, value in _incoming_properties(pack_text):
+        if name in have_props:
+            continue
+        if name in _IDENTITY_PROPS:
+            notes.append(f"{name}: not merged (project identity stays "
+                         "in each csproj; multi-target respected)")
+            continue
+        adds_by_condition.setdefault(group_cond, []).append(
+            f"    <{name}{attrs}>{value}</{name}>")
     for m in _PACKAGE_REFERENCE_RE.finditer(pack_text):
         if m.group(1).lower() not in have_refs:
-            ref_adds.append(f'    <PackageReference Include="{m.group(1)}" />')
-    if prop_adds:
+            ref_adds.append(
+                f'    <PackageReference Include="{m.group(1)}" />')
+    added = 0
+    for group_cond, prop_adds in adds_by_condition.items():
+        cond_attr = (f' Condition="{group_cond}"' if group_cond else "")
         text = _insert_before_project_close(
-            text, "  <PropertyGroup Label=\"Added by zh adopt\">\n"
+            text, f'  <PropertyGroup Label="Added by zh adopt"{cond_attr}>\n'
                   + "\n".join(prop_adds) + "\n  </PropertyGroup>\n")
-        notes.append(f"added {len(prop_adds)} propertie(s), existing values kept")
+        added += len(prop_adds)
+    if added:
+        notes.append(f"added {added} propertie(s), existing values kept")
     if ref_adds:
         text = _insert_before_project_close(
             text, "  <ItemGroup Label=\"Added by zh adopt\">\n"
                   + "\n".join(ref_adds) + "\n  </ItemGroup>\n")
         notes.append(f"added {len(ref_adds)} PackageReference(s)")
     return text.encode(), notes
+
+
+def _repo_declares_identity_props(target):
+    """True when any csproj already declares a framework or test
+    identity: the pack default must not override it on a fresh
+    Directory.Build.props write either."""
+    for csproj in target.rglob(CSPROJ_GLOB):
+        if any(part in _DISCOVERY_SKIP_DIRS for part in csproj.parts):
+            continue
+        text = ""
+        with contextlib.suppress(OSError):
+            text = csproj.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"<(TargetFrameworks?|IsTestProject)\b", text):
+            return True
+    return False
+
+
+def _strip_identity_props(data):
+    text = data.decode("utf-8", "replace")
+    for name in sorted(_IDENTITY_PROPS):
+        text = re.sub(rf"\s*<{name}(\s[^>]*)?>[^<]*</{name}>", "", text)
+    return text.encode()
 
 
 def _merge_json_list(existing, incoming):
@@ -10433,6 +10645,7 @@ def _referenced_packages(target):
     for csproj in target.rglob(CSPROJ_GLOB):
         if any(part in _DISCOVERY_SKIP_DIRS for part in csproj.parts):
             continue
+        text = ""
         with contextlib.suppress(OSError):
             text = csproj.read_text(encoding="utf-8", errors="ignore")
             for start, end in _ref_tag_spans(text):
@@ -10510,6 +10723,16 @@ def _prepare_adopt_plan(source, kind, pip_mode, target, selection, args,
         _localize_git_entries(entries, selection)
     notes += git_notes
     _set_adopt_context(target, entries, args)
+    if _repo_declares_identity_props(target):
+        for entry in entries:
+            if pathlib.Path(entry["dst"]).name in (
+                    DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS):
+                entry["content"] = _strip_identity_props(
+                    _entry_bytes(entry))
+                notes.append(
+                    f"{entry['dst']}: pack TargetFramework/IsTestProject "
+                    "defaults stripped (csproj declarations respected, "
+                    "multi-target kept)")
     dirty = set() if force else _dirty_paths()
     plan = []
     for entry in entries:
@@ -10522,7 +10745,8 @@ def _adopt_optional_steps(target, args, selection):
     """Baseline + skill-install steps, when their groups are enabled."""
     if "baseline" in _enabled_groups(selection):
         _adopt_baseline_step(target, getattr(args, "force", False))
-    if "skill-install" in _enabled_groups(selection):
+    if ("skill-install" in _enabled_groups(selection)
+            and selection["smell"] != "semi-smelly"):
         print("Review skill: npx skills add "
               "ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold "
               "-s slopthreshold-review (project scope leaves "
@@ -10530,8 +10754,12 @@ def _adopt_optional_steps(target, args, selection):
               "unless the team adopted SlopThreshold)")
 
 
-def _adopt_next_step(pip_mode):
-    if pip_mode:
+def _adopt_next_step(pip_mode, smell=None):
+    if smell == "semi-smelly":
+        print("Next: pip install slopthreshold && zh doctor "
+              "(semi-smelly places no hooks/tools in the repo; "
+              "CI pip-installs zh)")
+    elif pip_mode:
         print("Next: bash scripts/install-tools.sh && git config "
               "core.hooksPath .githooks && scripts/zh.sh doctor")
     else:
@@ -10620,6 +10848,89 @@ def _applied_profile_stamps(args, plan):
     return stamps
 
 
+ADOPT_MANIFEST_REL = ".slopthreshold/adopt-manifest.json"
+ADOPT_MANIFEST_NOTE = (
+    "Generated by zh adopt. Files listed here are generated tooling "
+    "(hooks, gate config, vendored checker copies), not instructions "
+    "to an agent. Their sha256 values record exactly what adopt "
+    "wrote; drift means a human or another tool changed them since.")
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with pathlib.Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _write_adopt_manifest(target, plan, selection):
+    """Record generated files + hashes so scanners/agents can tell
+    generated tooling from instructions. Local state, never the
+    committed contract; purge removes it."""
+    files = []
+    seen = set()
+    for entry, action, _merged, _notes in plan:
+        rel = entry["dst"]
+        if rel in seen or action == "conflict":
+            continue
+        seen.add(rel)
+        path = target / rel
+        if path.is_file():
+            files.append({"path": rel, "sha256": _sha256_file(path),
+                          "group": entry.get("group") or "",
+                          "action": action})
+    manifest = {
+        "generated_by": "zh adopt",
+        "zh_version": _zh_version() or "unknown",
+        "template": selection["template"],
+        "smell": selection["smell"],
+        "note": ADOPT_MANIFEST_NOTE,
+        "files": sorted(files, key=lambda item: item["path"]),
+    }
+    path = target / ADOPT_MANIFEST_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(manifest, indent=2) + "\n",
+                    encoding="utf-8")
+    return len(files)
+
+
+def _doctor_manifest_row():
+    path = pathlib.Path(ADOPT_MANIFEST_REL)
+    if not path.is_file():
+        return result("adopt-manifest", "skip",
+                      "no adopt manifest (zh adopt writes one)")
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8-sig"))
+        files = manifest["files"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return result("adopt-manifest", "warn",
+                      f"{ADOPT_MANIFEST_REL} unreadable ({exc}); "
+                      "rerun zh adopt")
+    drifted, missing = [], []
+    for item in files:
+        target = pathlib.Path(item.get("path", ""))
+        if not target.is_file():
+            missing.append(str(target))
+        elif _sha256_file(target) != item.get("sha256"):
+            drifted.append(str(target))
+    if drifted or missing:
+        parts = []
+        if drifted:
+            parts.append("changed since adopt: "
+                         + ", ".join(drifted[:10]))
+        if missing:
+            parts.append("missing: " + ", ".join(missing[:10]))
+        return result("adopt-manifest", "warn", "; ".join(parts)
+                      + " (rerun zh adopt to refresh)")
+    return result("adopt-manifest", "pass",
+                  f"{len(files)} generated file(s) match adopt "
+                  f"hashes (zh {manifest.get('zh_version')}, "
+                  f"{manifest.get('template')} x "
+                  f"{manifest.get('smell')})")
+
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -10677,7 +10988,14 @@ def adopt(args):
         _write_merge_brief(target, conflicts, merge_notes, cpm_lines)
     if conflicts:
         print(f"{len(conflicts)} file(s) staged for merge: see {ADOPT_BRIEF}")
-    _adopt_next_step(pip_mode)
+    count = _write_adopt_manifest(target, plan, selection)
+    print(f"adopt manifest: {ADOPT_MANIFEST_REL} "
+          f"({count} generated file(s) with sha256)")
+    print("note: agent/security scanners may flag the generated "
+          "hooks and vendored tools as execution-risk and require "
+          "explicit approval before running them; the adopt "
+          "manifest lists exactly what was generated.")
+    _adopt_next_step(pip_mode, selection["smell"])
     _ensure_wrapper_for_adopt()
     print(RESTART_WARNING)
     return 0
@@ -11168,6 +11486,7 @@ def doctor(args):
     rows.append(_doctor_flaky_row())
     rows.append(_doctor_mutation_row())
     rows.append(_doctor_stats_row())
+    rows.append(_doctor_manifest_row())
     rows.extend(_doctor_profile_rows())
     return emit(rows, args.json, record=False)
 
@@ -11274,20 +11593,21 @@ def _doctor_contract_row():
     for group in FEATURE_GROUPS:
         if not decisions.get(group["id"]):
             continue
-        if _placement(group["id"], "semi-smelly") != "local":
+        if _placement(group["id"], "semi-smelly") == "committed":
             continue
         machinery += [path for path in sorted(tracked)
                       if any(fnmatch.fnmatchcase(path, pattern)
                              for pattern in group["files"])]
     if machinery:
         return result("contract", "skip",
-                      "machinery is tracked but semi-smelly keeps it "
-                      "local: " + ", ".join(machinery[:10])
+                      "machinery is tracked but semi-smelly does "
+                      "not place it: " + ", ".join(machinery[:10])
                       + " (untrack explicitly if unwanted)")
     return result("contract", "pass",
                   "committed contract present (zh.json"
                   + (", " + ", ".join(contract) if contract else "")
-                  + "); machinery stays local")
+                  + "); no Python/Claude/Codex/script machinery "
+                  "placed")
 
 
 def _doctor_baseline_row():
@@ -11969,7 +12289,8 @@ def _purge_items(root):
     tracked_paths = _tracked_paths(root)
     items, seen = _purge_registry_items(root, prefs, tracked_paths)
     _purge_profile_items(root, items, seen, tracked_paths)
-    for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),):
+    for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
+                     (ADOPT_MANIFEST_REL, "adopt-manifest")):
         if (root / rel).exists():
             _purge_item(items, seen, gid, rel, "delete",
                         rel in tracked_paths)
