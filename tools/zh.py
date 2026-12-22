@@ -906,24 +906,31 @@ def check_ci(args):
         return result("ci", "skip",
                       "no workflow/pipeline file staged (whole-repo "
                       "zh check still grades CI config)")
-    base = check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT])
+    base = check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT],
+                        findings=True)
     if _is_python_repo():
         py_status, py_detail = _python_ci_detail()
         if py_status == "fail":
-            return result("ci", "fail", py_detail)
+            # Never replace the per-file findings with the python
+            # verdict: both are why the gate failed.
+            return result("ci", "fail",
+                          _detail_note(base["detail"], py_detail))
         if base["status"] == "pass":
             base = result("ci", py_status,
-                          (base["detail"] + "; " + py_detail).strip("; "))
+                          _detail_note(base["detail"], py_detail))
     zizmor = _zizmor_result()
     if zizmor is None:
         detail = base["detail"]
         if base["status"] == "pass":
             note = _not_checked_detail("zizmor", "zizmor", "workflow lint")
-            detail = (detail + "; " + note).strip("; ")
+            detail = _detail_note(detail, note)
         return result("ci", base["status"], detail)
     if zizmor[1] != 0:
-        return result("ci", "fail", "zizmor findings (see above)")
-    return result("ci", base["status"], (base["detail"] + "; zizmor clean").strip("; "))
+        return result("ci", "fail",
+                      _detail_note(base["detail"],
+                                   "zizmor findings (see above)"))
+    return result("ci", base["status"],
+                  _detail_note(base["detail"], "zizmor clean"))
 
 
 def _drift_editorconfig(script, drift_args):
@@ -993,12 +1000,42 @@ def check_drift(args):
     return result("drift", "pass" if code == 0 else "fail", detail)
 
 
-def check_script(name, candidates, extra=None):
+_FINDINGS_CAP = 50
+
+
+def _detail_note(detail, note):
+    """Append a note to the summary (first) line of a detail that may
+    carry indented per-file finding lines below it."""
+    head, sep, rest = detail.partition("\n")
+    head = (head + "; " + note).strip("; ")
+    return head + sep + rest
+
+
+def _findings_detail(out):
+    """Summary line plus the checker's per-file ERROR/WARN lines,
+    indented under it. A bare "2 error(s), 4 warning(s)" row is
+    undiagnosable - the findings are the actionable part."""
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    summary, findings = lines[-1], lines[:-1]
+    shown = findings[:_FINDINGS_CAP]
+    detail = [summary] + ["  " + ln for ln in shown]
+    if len(findings) > len(shown):
+        detail.append(f"  ... and {len(findings) - len(shown)} more "
+                      "finding(s); run the checker directly for all")
+    return "\n".join(detail)
+
+
+def check_script(name, candidates, extra=None, findings=False):
     script = find_tool(*candidates)
     if not script:
         return result(name, "skip", f"{name} tool not installed yet")
     code, out = run([sys.executable, str(script), *(extra or [])])
-    return result(name, "pass" if code == 0 else "fail", out.splitlines()[-1] if out else "")
+    detail = out.splitlines()[-1] if out else ""
+    if findings:
+        detail = _findings_detail(out)
+    return result(name, "pass" if code == 0 else "fail", detail)
 
 
 def _unquote_git_path(raw):
