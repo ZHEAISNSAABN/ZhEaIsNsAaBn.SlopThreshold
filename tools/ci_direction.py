@@ -22,9 +22,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.request
+from pathlib import Path
 
 RANKS = {"Dev": 0, "UAT": 1, "Prod": 2}
 REQUIRED_CHECKS = (
@@ -80,21 +82,30 @@ def required_checks_green(check_runs, current_run_id=""):
 
 
 def _git_ok(*args):
-    return subprocess.run(["git", *args], capture_output=True).returncode == 0
+    git = shutil.which("git")
+    if not git:
+        return False
+    return subprocess.run([git, *args], capture_output=True).returncode == 0
 
 
 def _fetch_check_runs(repo, sha, token):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ValueError(f"unexpected repository name: {repo}")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError(f"unexpected commit sha: {sha}")
     runs = []
     page = 1
     while page <= 5:
         url = (f"https://api.github.com/repos/{repo}/commits/{sha}"
                f"/check-runs?per_page=100&page={page}")
-        request = urllib.request.Request(url, headers={
+        # URL is built only from the validated repo and sha above.
+        request = urllib.request.Request(url, headers={  # noqa: S310
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {token}",
             "X-GitHub-Api-Version": "2022-11-28",
         })
-        with urllib.request.urlopen(request, timeout=20) as response:
+        # Fixed https://api.github.com host, validated path parts.
+        with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310
             payload = json.load(response)
         batch = payload.get("check_runs", [])
         runs.extend(batch)
@@ -135,12 +146,12 @@ def main():
     print(f"CI direction: mode={mode} ({reason})")
     output = env.get("GITHUB_OUTPUT")
     if output:
-        with open(output, "a", encoding="utf-8") as handle:
+        with Path(output).open("a", encoding="utf-8") as handle:
             handle.write(f"mode={mode}\nreason={reason}\n")
             handle.write(f"sonar_runner={runner}\n")
     summary = env.get("GITHUB_STEP_SUMMARY")
     if summary:
-        with open(summary, "a", encoding="utf-8") as handle:
+        with Path(summary).open("a", encoding="utf-8") as handle:
             handle.write(f"CI direction: **{mode}** - {reason}\n")
     return 0
 
