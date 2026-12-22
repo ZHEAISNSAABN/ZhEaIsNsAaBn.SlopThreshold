@@ -497,12 +497,17 @@ class DoctorRowTests(unittest.TestCase):
     def test_contract_row_passes_with_contract_present(self):
         self._write_prefs("minimal", "semi-smelly",
                           zh._template_decisions("minimal"))
-        (self.root / "docs").mkdir()
-        (self.root / "docs" / "STYLE_GUIDE.md").write_text(
-            "# Guide\n", encoding="utf-8")
-        (self.root / ".editorconfig").write_text("root = true\n",
-                                                 encoding="utf-8")
-        row = zh._doctor_contract_row()
+        contract = ["docs/STYLE_GUIDE.md", ".editorconfig",
+                    zh.LICENSES_REL, zh.API_DIFF_REL, zh.DEADCODE_REL,
+                    zh.PACKAGING_REL, zh.COMPLEXITY_REL,
+                    zh.MUTATION_REL, zh.FLAKY_REL]
+        for rel in contract:
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}\n", encoding="utf-8")
+        with mock.patch.object(zh, "_tracked_paths",
+                               return_value=set(contract)):
+            row = zh._doctor_contract_row()
         self.assertEqual(row["status"], "pass")
 
 
