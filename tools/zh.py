@@ -1717,10 +1717,7 @@ def _ruff_targets():
 
 
 def _lint_ruff(args, staged):
-    targets = _ruff_targets()
-    if not targets and not args.staged:
-        return None
-    files = _lint_files(args, staged, (".py",), targets)
+    files = _lint_files(args, staged, (".py",), _ruff_targets())
     if not files:
         return None
     if not (shutil.which("ruff") or _module_available("ruff")):
