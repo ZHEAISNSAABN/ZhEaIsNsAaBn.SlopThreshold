@@ -20,7 +20,7 @@ PKG = ROOT / "pypi" / "src" / "slopthreshold"
 BUNDLED_TOOLS = ["validate_guide_tags.py", "check_package_health.py",
                  "check_sonar_drift.py", "mine_sonar_metrics.py", "check_characters.py", "check_ci_config.py",
                  "codeql_report.py", "http_util.py", "safe_paths.py"]
-ROOT_HELPERS = ["safe_paths.py"]
+ROOT_HELPERS = ["safe_paths.py", "http_util.py"]
 
 
 def copy_tree(src: pathlib.Path, dst: pathlib.Path) -> None:

@@ -610,3 +610,12 @@ presented as independent.
 
 Using SonarQube? See [SonarQube](sonar.md). Something failing?
 [Troubleshooting](troubleshooting.md).
+
+Small-item truths: punctuation of a declared language (the Arabic
+comma in an Arabic string) is language, not a typographic finding;
+a missing scanner (gitleaks, actionlint, hadolint) skips with its
+install hint, never silently; `zh lint` targets Python roots that
+exist; generated-code exemptions ignore folder casing (`Migrations/`
+counts); stealth-local ignored agent files are excluded from
+`zh agent-config`; generated CI never runs `zh doctor` (doctor
+grades local wiring, CI runs the gates).

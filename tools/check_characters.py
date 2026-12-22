@@ -279,8 +279,12 @@ def _scan_line(ctx, lineno, line, has_conflict_side=False):
             _note(result, "homoglyph", lineno, col, f"mixed-script token {token!r}")
             result["errors"].append((str(path), lineno, col,
                                      f"mixed-script token {token!r} (ST-FMT-13)"))
+    line_scripts = {script_of(c) for c in line
+                    if ord(c) > 0x7E
+                    and unicodedata.category(c).startswith("L")}
     for col, ch in enumerate(line, 1):
-        _scan_char(ctx, lineno, col, ch)
+        _scan_char({**ctx, "line_scripts": line_scripts},
+                   lineno, col, ch)
 
 
 def _scan_line_endings(ctx, lineno, line, has_conflict_side,
@@ -333,10 +337,22 @@ def _scan_char(ctx, lineno, col, ch):
         return
     if bucket == "language":
         _scan_language(ctx, lineno, col, ch)
+    elif bucket == "typographic" and _is_language_punctuation(ctx, ch):
+        # Punctuation of a script whose letters share the line (the
+        # Arabic comma in an Arabic string) is language, not slop.
+        _scan_language(ctx, lineno, col, ch)
     elif bucket == "typographic":
         _scan_typographic(ctx, lineno, col, ch)
     elif bucket == "symbol" and kind == "code":
         _note(result, "symbol", lineno, col, _describe(ch))
+
+
+def _is_language_punctuation(ctx, ch):
+    if not unicodedata.category(ch).startswith("P"):
+        return False
+    script = script_of(ch)
+    return script in ctx.get("line_scripts", set()) \
+        or script in ctx.get("declared", set())
 
 
 def _scan_language(ctx, lineno, col, ch):
