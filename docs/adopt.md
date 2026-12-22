@@ -240,6 +240,18 @@ grandfathered and whole-repo checks fail only when the count grows
 Baseline entries carry a `"reasons"` record: counts may shrink
 freely, but growth without a recorded reason fails `zh suppressions`
 (ST-GATE-07).
+If dotnet is missing or its SDK cannot load the solution (for
+example a net10.0 project under an older runner SDK), adopt warns
+loudly that no format baseline was recorded instead of silently
+skipping; `zh format` likewise warns when dotnet is absent and
+names the SDK mismatch, and a format failure prints the actual
+dotnet-format diagnostics (capped), never a bare summary.
+Repos whose house whitespace style differs from stock
+dotnet-format declare it in `zh.json`:
+`"format": {"house_style": ["paren-spacing", "column-alignment"]}`
+for `( x )` spacing and aligned declarations. WHITESPACE
+diagnostics on lines matching a declared style are counted as
+house style, not format debt; everything else still blocks.
 Declared dependencies also face a licence allow-list gate,
 `zh licenses` (ST-DEP-13, in `check`/`pr`/`release` once agreed):
 Python (`pyproject.toml`/`requirements*.txt`), npm (`package.json`)

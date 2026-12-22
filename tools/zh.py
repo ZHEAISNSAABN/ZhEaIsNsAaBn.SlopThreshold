@@ -298,9 +298,32 @@ def _zh_config_shape_error(config):
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
+    format_error = _format_shape_error(config.get("format"))
+    if format_error:
+        return format_error
     return _stats_shape_error(config.get("stats")) or \
         _profiles_shape_error(config.get("profiles")) or \
         _adopt_prefs_shape_error(config.get("adopt"))
+
+
+HOUSE_FORMAT_STYLES = ("paren-spacing", "column-alignment")
+
+
+def _format_shape_error(fmt):
+    """zh.json format.house_style: declared house whitespace styles
+    (paren-spacing for "( x )", column-alignment for aligned
+    declarations) that dotnet format must not grade as errors."""
+    if fmt is None:
+        return ""
+    if not isinstance(fmt, dict):
+        return 'zh.json format must be {"house_style": [...]}'
+    styles = fmt.get("house_style")
+    if styles is not None and not (
+            isinstance(styles, list) and all(
+                style in HOUSE_FORMAT_STYLES for style in styles)):
+        return ("zh.json format.house_style must list only "
+                + ", ".join(HOUSE_FORMAT_STYLES))
+    return ""
 
 
 def _stats_shape_error(stats):
@@ -1329,8 +1352,57 @@ def _pass_fail_result(name, ran):
     return result(name, "pass", "clean")
 
 
-def _has_dotnet_project():
-    return bool(list(pathlib.Path().glob(SLN_GLOB)) + list(pathlib.Path().glob(CSPROJ_GLOB)))
+def _has_dotnet_project(root="."):
+    base = pathlib.Path(root)
+    return bool(list(base.glob(SLN_GLOB)) + list(base.glob(CSPROJ_GLOB)))
+
+
+def _required_dotnet_major(root="."):
+    """Highest .NET major the repo needs: global.json sdk.version
+    and TargetFramework net<major>.0 across root csproj files."""
+    base = pathlib.Path(root)
+    majors = []
+    global_json = base / GLOBAL_JSON_NAME
+    if global_json.is_file():
+        try:
+            sdk = json.loads(global_json.read_text(
+                encoding="utf-8-sig")).get("sdk") or {}
+            version = str(sdk.get("version") or "")
+            if version.split(".")[0].isdigit():
+                majors.append(int(version.split(".")[0]))
+        except (OSError, ValueError, AttributeError):
+            pass
+    for csproj in base.glob(CSPROJ_GLOB):
+        try:
+            text = csproj.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        majors.extend(int(m) for m in re.findall(
+            r"<TargetFrameworks?>[^<]*\bnet(\d+)\.0\b", text))
+    return max(majors) if majors else None
+
+
+def _installed_dotnet_majors():
+    code, out = run(["dotnet", "--list-sdks"])
+    if code != 0:
+        return []
+    return [int(m) for m in re.findall(r"^(\d+)\.\d+\.\d+", out,
+                                       re.MULTILINE)]
+
+
+def _dotnet_sdk_mismatch(root="."):
+    """Detail string when the installed SDK cannot load the repo
+    (net10 solution under an older runner SDK), else ""."""
+    required = _required_dotnet_major(root)
+    if required is None:
+        return ""
+    installed = _installed_dotnet_majors()
+    if installed and max(installed) >= required:
+        return ""
+    have = ", ".join(str(m) for m in sorted(set(installed))) or "none"
+    return (f"project needs .NET {required} SDK, installed majors: "
+            f"{have}; pin setup-dotnet {required}.x in the zh CI job "
+            "or install the SDK locally")
 
 
 def _dotnet_format_cmd(args):
@@ -1380,26 +1452,106 @@ def _classify_format_diagnostics(out, changed):
     return blocking + unparsed_errors, pre_existing
 
 
+def _house_format_styles():
+    fmt = ZH_CONFIG.get("format") or {}
+    styles = fmt.get("house_style") or []
+    return {s for s in styles if s in HOUSE_FORMAT_STYLES}
+
+
+def _house_style_line(line, styles):
+    if "paren-spacing" in styles and re.search(
+            r"\(\s+\S|\S\s+\)", line):
+        return True
+    return "column-alignment" in styles and bool(
+        re.search(r"\S {2,}\S", line.strip()))
+
+
+def _house_format_count(out):
+    """WHITESPACE diagnostics whose source line matches a declared
+    house style; those are the repo style, not format debt."""
+    styles = _house_format_styles()
+    if not styles:
+        return 0
+    cache = {}
+    count = 0
+    for line in out.splitlines():
+        match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+        if not match or "WHITESPACE" not in line:
+            continue
+        path = match.group(1)
+        if path not in cache:
+            try:
+                cache[path] = pathlib.Path(path).read_text(
+                    encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                cache[path] = []
+        lines = cache[path]
+        lineno = int(match.group(2))
+        if 1 <= lineno <= len(lines) and _house_style_line(
+                lines[lineno - 1], styles):
+            count += 1
+    return count
+
+
+def _print_format_diagnostics(out, label):
+    """Failure detail must be visible: capped diagnostic lines,
+    never a bare summary (the zh ci detail lesson)."""
+    lines = [line.strip() for line in out.splitlines()
+             if re.search(r"\(\d+,\d+\):|\berror\b", line,
+                          re.IGNORECASE)]
+    for line in lines[:50]:
+        print(f"  {label}: {line}")
+    if len(lines) > 50:
+        print(f"  {label}: and {len(lines) - 50} more diagnostic(s)")
+
+
+def _format_failure_excused(args, out, house):
+    """True when a failing dotnet-format run is excused: diff mode
+    with only pre-existing/house diagnostics, house-only, or
+    at/under the adopt-time baseline."""
+    if _diff_scope_active(args):
+        changed = _changed_lines(args.staged)
+        blocking, pre_existing = _classify_format_diagnostics(
+            out, changed)
+        blocking -= min(house, blocking)
+        if blocking == 0 and (blocking + pre_existing) > 0:
+            print(f"format: {pre_existing} pre-existing and "
+                  f"{house} house-style diagnostic(s) counted, "
+                  "not blocking")
+            return True
+        return False
+    blocking, pre_existing = _classify_format_diagnostics(out, {})
+    count = blocking + pre_existing - house
+    if house and count <= 0:
+        print(f"format: {house} house-style diagnostic(s) "
+              "match the declared zh.json format.house_style, "
+              "not blocking")
+        return True
+    if count > 0 and _baseline_covers("format", count):
+        print(f"format: {count} diagnostic(s) at/under the "
+              f"adopt-time baseline ({BASELINE_REL}), not blocking")
+        return True
+    return False
+
+
 def _format_dotnet(args):
-    if not shutil.which("dotnet"):
-        return None
     if not _has_dotnet_project():
         return None
+    if not shutil.which("dotnet"):
+        print("format: dotnet is not installed, so the .NET format "
+              "gate did not run; CI will grade it - install the "
+              "SDK to see the verdict locally")
+        return ("dotnet-format-not-installed", 0)
+    mismatch = _dotnet_sdk_mismatch()
+    if mismatch:
+        print(f"format: SDK mismatch - {mismatch}")
+        return ("dotnet-format-sdk-mismatch", 1)
     code, out = run(_dotnet_format_cmd(args))
-    if code != 0 and not args.fix and not _diff_scope_active(args):
-        blocking, pre_existing = _classify_format_diagnostics(out, {})
-        count = blocking + pre_existing
-        if count and _baseline_covers("format", count):
-            print(f"format: {count} diagnostic(s) at/under the "
-                  f"adopt-time baseline ({BASELINE_REL}), not blocking")
-            return ("dotnet-format", 0)
-    if code != 0 and not args.fix and _diff_scope_active(args):
-        changed = _changed_lines(args.staged)
-        blocking, pre_existing = _classify_format_diagnostics(out, changed)
-        if blocking == 0 and (blocking + pre_existing) > 0:
-            print(f"format: {pre_existing} pre-existing diagnostic(s) "
-                  "on unchanged lines counted, not blocking")
-            return ("dotnet-format", 0)
+    if code == 0 or args.fix:
+        return ("dotnet-format", code)
+    if _format_failure_excused(args, out, _house_format_count(out)):
+        return ("dotnet-format", 0)
+    _print_format_diagnostics(out, "dotnet-format")
     return ("dotnet-format", code)
 
 
@@ -1420,7 +1572,10 @@ def _format_prettier(args):
         cmd = _prettier_cmd(args, root)
         if cmd is None:
             continue
-        code, _ = run(cmd, cwd=root)
+        code, out = run(cmd, cwd=root)
+        if code != 0 and out:
+            _print_format_diagnostics(
+                out, _root_label("prettier", root))
         entries.append((_root_label("prettier", root), code))
     return entries
 
@@ -1459,7 +1614,15 @@ def _check_format(args):
     entries.extend(_format_prettier(args))
     if not entries:
         return result("format", "skip", "no formatters apply")
-    return _pass_fail_result("format", entries)
+    failed = [n for n, c in entries if c != 0]
+    if failed:
+        return result("format", "fail", ", ".join(failed))
+    warned = [n for n, _c in entries if n.endswith("-not-installed")]
+    if warned:
+        return result("format", "warn",
+                      "dotnet not installed; format gate did not run "
+                      "locally, CI grades it")
+    return result("format", "pass", "clean")
 
 
 def _node_linter_ready(config_glob, root="."):
@@ -11425,11 +11588,24 @@ def _adopt_baseline_step(target, force):
                           *_chars_allow_args(),
                           *_chars_language_args()], cwd=target)
         counts["chars"] = _chars_error_count(out)
-    if shutil.which("dotnet") and _has_dotnet_project():
-        _code, out = run(["dotnet", "format", "--verify-no-changes"],
-                         cwd=target)
-        blocking, pre_existing = _classify_format_diagnostics(out, {})
-        counts["format"] = blocking + pre_existing
+    if _has_dotnet_project(target) and not shutil.which("dotnet"):
+        print("baseline: WARNING dotnet is not installed, so no "
+              "format baseline was recorded; the format gate first "
+              "runs in CI and may fail there - install the SDK and "
+              "re-run zh adopt --force to grandfather format debt")
+    elif _has_dotnet_project(target):
+        mismatch = _dotnet_sdk_mismatch(target)
+        if mismatch:
+            print(f"baseline: WARNING SDK mismatch - {mismatch}; "
+                  "no format baseline recorded")
+        else:
+            _code, out = run(
+                ["dotnet", "format", "--verify-no-changes"],
+                cwd=target)
+            blocking, pre_existing = _classify_format_diagnostics(
+                out, {})
+            counts["format"] = max(
+                0, blocking + pre_existing - _house_format_count(out))
     health_script = find_tool(CHECK_PACKAGE_HEALTH_PY,
                               HEALTH_GATE_CHECKER_SCRIPT)
     if health_script:
