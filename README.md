@@ -15,13 +15,12 @@ the rest with an AI skill that reports only judgment calls.
 
 Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
 
-> **Status:** 2.6.1 is in preparation on Dev/UAT; 2.6.0 is still
-> the live release on PyPI until 2.6.1 publishes. The adoption
-> fixes (adopt manifest, semi-smelly placement, props merge,
-> health metadata, drift allowlist, docs-drift adopter scope,
-> Azure persist-credentials marker, staged chars index bytes)
-> ship in 2.6.1 and are not in the 2.6.0 package; where this
-> README describes them, it describes the upcoming release.
+> **Status:** 2.7.0 is in preparation on Dev/UAT; 2.6.1 is still
+> the live release on PyPI until 2.7.0 publishes. The whole-fixes
+> release (stealth integrity, diff truth, format house style,
+> semi-smelly coherence, small gate items) ships in 2.7.0 and is
+> not in the 2.6.1 package; where this README describes it, it
+> describes the upcoming release.
 
 ## Start here
 
@@ -43,7 +42,7 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    Swap `-s slopthreshold-review` for your edition.
 3. **Run your first review:** open your AI tool in the repo and ask
    "Review this pull request with SlopThreshold."
-4. **Install the `zh` CLI** (2.6.1). Bootstrap once, then plain
+4. **Install the `zh` CLI** (2.7.0). Bootstrap once, then plain
    `zh` works anywhere:
 
    ```bash
