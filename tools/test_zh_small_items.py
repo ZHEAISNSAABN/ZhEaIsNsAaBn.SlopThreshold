@@ -143,3 +143,55 @@ class ShimHelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CoverageBranchTests(unittest.TestCase):
+    def test_lint_warns_on_missing_actionlint(self):
+        root = _repo({".github/workflows/ci.yml": "name: ci\n"})
+        args = types.SimpleNamespace(staged=False, fix=False)
+        with _Cwd(root), mock.patch.object(
+                zh.shutil, "which", return_value=None), \
+                mock.patch.object(zh, "_module_available",
+                                  return_value=False):
+            result = zh.check_lint(args)
+        self.assertEqual(result["status"], "warn")
+        self.assertIn("actionlint", result["detail"])
+
+    def test_ruff_targets_root_python(self):
+        root = _repo({"app.py": "x = 1\n"})
+        with _Cwd(root):
+            self.assertEqual(zh._ruff_targets(), ["."])
+
+    def test_install_hint_with_workflow_step(self):
+        with mock.patch.object(zh, "_workflow_mentions",
+                               return_value=True):
+            detail = zh._not_checked_detail(
+                "gitleaks", "gitleaks", "secrets")
+        self.assertIn("CI result decides", detail)
+        self.assertIn("install", detail)
+
+    def test_stealth_local_empty_and_tracked_kept(self):
+        self.assertEqual(zh._stealth_local_files([]), set())
+        with mock.patch.object(
+                zh, "run",
+                return_value=(0, "AGENTS.md\n")):
+            self.assertEqual(
+                zh._stealth_local_files(["AGENTS.md"]), set())
+
+
+class MoreBranchTests(unittest.TestCase):
+    def test_hadolint_missing_warns(self):
+        root = _repo({"Dockerfile": "FROM python\n"})
+        with _Cwd(root), mock.patch.object(
+                zh.shutil, "which", return_value=None):
+            self.assertEqual(zh._lint_hadolint(),
+                             ("hadolint-not-installed", 0))
+
+    def test_msg_without_safe_paths_sibling(self):
+        root = _repo({"msg.txt": "fix: thing\n"})
+        args = types.SimpleNamespace(msg_file="../escape.txt")
+        with _Cwd(root), mock.patch.dict(
+                sys.modules, {"safe_paths": None}):
+            result = zh.check_msg(args)
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("escapes", result["detail"])
