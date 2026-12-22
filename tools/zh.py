@@ -1032,8 +1032,9 @@ def check_script(name, candidates, extra=None, findings=False):
     if not script:
         return result(name, "skip", f"{name} tool not installed yet")
     code, out = run([sys.executable, str(script), *(extra or [])])
-    detail = (_findings_detail(out) if findings
-              else out.splitlines()[-1] if out else "")
+    detail = out.splitlines()[-1] if out else ""
+    if findings:
+        detail = _findings_detail(out)
     return result(name, "pass" if code == 0 else "fail", detail)
 
 
