@@ -879,10 +879,22 @@ def _workflow_mentions(needle):
     return False
 
 
+_INSTALL_HINTS = {
+    "gitleaks": "install: https://github.com/gitleaks/gitleaks#installing",
+    "zizmor": "install: pip install zizmor",
+    "actionlint": "install: https://github.com/rhysd/actionlint#installation",
+    "hadolint": "install: https://github.com/hadolint/hadolint#install",
+}
+
+
 def _not_checked_detail(tool, workflow_needle, what):
+    hint = _INSTALL_HINTS.get(tool, "")
+    suffix = f"; {hint}" if hint else ""
     if _workflow_mentions(workflow_needle):
-        return f"{tool} not installed locally; a workflow step runs it - the CI result decides"
-    return f"{tool} not installed and no workflow step found - {what} not checked"
+        return (f"{tool} not installed locally; a workflow step "
+                f"runs it - the CI result decides{suffix}")
+    return (f"{tool} not installed and no workflow step found - "
+            f"{what} not checked{suffix}")
 
 
 _CI_RELEVANT_SUFFIXES = (".yml", YAML_SUFFIX)
@@ -1674,26 +1686,41 @@ def _lint_stylelint(args, staged):
 
 
 def _lint_actionlint():
-    if not shutil.which("actionlint"):
-        return None
     if not pathlib.Path(WORKFLOWS_DIR).is_dir():
         return None
+    if not shutil.which("actionlint"):
+        return ("actionlint-not-installed", 0)
     code, _ = run(["actionlint"])
     return ("actionlint", code)
 
 
 def _lint_hadolint():
-    if not shutil.which("hadolint"):
-        return None
     dockerfiles = [str(p) for p in pathlib.Path().rglob("Dockerfile*") if "node_modules" not in str(p)]
     if not dockerfiles:
         return None
+    if not shutil.which("hadolint"):
+        return ("hadolint-not-installed", 0)
     code, _ = run(["hadolint", "--config", ".hadolint.yaml", *dockerfiles])
     return ("hadolint", code)
 
 
+def _ruff_targets():
+    """Existing Python roots; never a nonexistent default path."""
+    roots = [d for d in ("tools", "src", "tests", "test")
+             if pathlib.Path(d).is_dir()
+             and any(pathlib.Path(d).rglob("*.py"))]
+    if roots:
+        return roots
+    if any(pathlib.Path().glob("*.py")):
+        return ["."]
+    return []
+
+
 def _lint_ruff(args, staged):
-    files = _lint_files(args, staged, (".py",), ["tools"])
+    targets = _ruff_targets()
+    if not targets and not args.staged:
+        return None
+    files = _lint_files(args, staged, (".py",), targets)
     if not files:
         return None
     if not (shutil.which("ruff") or _module_available("ruff")):
@@ -1726,7 +1753,17 @@ def check_lint(args):
             ran.append(entry)
     if not ran:
         return result("lint", "skip", _lint_skip_hint())
-    return _pass_fail_result("lint", ran)
+    failed = [n for n, c in ran if c != 0]
+    if failed:
+        return result("lint", "fail", ", ".join(failed))
+    missing = [n.removesuffix("-not-installed") for n, _c in ran
+               if n.endswith("-not-installed")]
+    if missing:
+        details = "; ".join(
+            _not_checked_detail(tool, tool, f"{tool} lint")
+            for tool in missing)
+        return result("lint", "warn", details)
+    return result("lint", "pass", "clean")
 
 
 def check_secrets(args):
@@ -3102,7 +3139,21 @@ def check_msg(args):
     if not path:
         return result("msg", "skip", "no commit message file")
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-    from safe_paths import resolve_under
+    try:
+        from safe_paths import resolve_under
+    except ImportError:
+        # Vendored zh.py without its sibling helper (shim layout):
+        # same resolve-under-root rule, inline, never a crash.
+        def resolve_under(candidate, root):
+            root_resolved = pathlib.Path(root).resolve()
+            cand = pathlib.Path(candidate)
+            resolved = cand.resolve() if cand.is_absolute() \
+                else (root_resolved / cand).resolve()
+            if resolved != root_resolved and not \
+                    resolved.is_relative_to(root_resolved):
+                raise ValueError(
+                    f"path escapes its allowed root: {candidate}")
+            return resolved
     try:
         msg_path = resolve_under(path, pathlib.Path.cwd())
     except ValueError:
@@ -3560,10 +3611,24 @@ def _agent_relevant(name):
                 and name.endswith("/SKILL.md")))
 
 
+def _stealth_local_files(files):
+    """Git-ignored, untracked agent files: stealth-local machinery
+    that exists only on this machine, never committed code."""
+    if not files:
+        return set()
+    code, out = run(["git", "ls-files", "--", *files])
+    tracked = set(out.splitlines()) if code == 0 else set()
+    code, out = run(["git", "check-ignore", "--", *files])
+    ignored = set(out.splitlines()) if code in (0, 1) else set()
+    return ignored - tracked
+
+
 def check_agent_config(args):
     """Agent-config security: hidden instructions fail; execution-
     surface changes vs the base ref warn by name for owner review."""
-    files = _agent_config_files()
+    all_files = _agent_config_files()
+    stealth = _stealth_local_files(all_files)
+    files = [f for f in all_files if f not in stealth]
     if not files:
         return result("agent-config", "skip",
                       "no agent config present (no AGENTS.md, "
@@ -3591,6 +3656,9 @@ def check_agent_config(args):
     warnings = (_mcp_diff_warnings(base) + _hook_diff_warnings(base)
                 + _permission_diff_warnings(base))
     scope = f"{len(files)} agent-config file(s) scanned"
+    if stealth:
+        scope += (f"; {len(stealth)} stealth-local ignored "
+                  "file(s) excluded")
     if degraded:
         scope += (f"; no base ref beyond {base}, diff warnings "
                   "cover uncommitted changes only")
@@ -4759,6 +4827,9 @@ _DEADCODE_SUFFIXES = _SUPPRESSION_SUFFIXES
 _DEADCODE_SKIP_DIRS = _DISCOVERY_SKIP_DIRS | {
     SLOPTHRESHOLD_DIR, ".agents", ".claude", ".codex", "skills",
     "site-packages", "migrations"}
+# Generated-code folders keep their generator's casing (EF Core
+# writes Migrations/); the exemption must not depend on it.
+_DEADCODE_SKIP_DIRS_LOWER = {d.lower() for d in _DEADCODE_SKIP_DIRS}
 _DEADCODE_TRIVIAL = {"{", "}", "(", ")", "[", "]", "};", ");", "],",
                      "else:", "try:", "finally:", "pass", "return",
                      "break", "continue"}
@@ -4853,7 +4924,7 @@ def _deadcode_source_files():
     found = []
     for dirpath, dirnames, filenames in os.walk("."):
         dirnames[:] = [d for d in dirnames
-                       if d not in _DEADCODE_SKIP_DIRS]
+                       if d.lower() not in _DEADCODE_SKIP_DIRS_LOWER]
         for name in filenames:
             rel = (pathlib.Path(dirpath) / name).as_posix()
             rel = rel[2:] if rel.startswith("./") else rel
@@ -5677,7 +5748,7 @@ def _flaky_test_files():
     found = []
     for dirpath, dirnames, filenames in os.walk("."):
         dirnames[:] = [d for d in dirnames
-                       if d not in _DEADCODE_SKIP_DIRS]
+                       if d.lower() not in _DEADCODE_SKIP_DIRS_LOWER]
         for name in filenames:
             rel = (pathlib.Path(dirpath) / name).as_posix()
             rel = rel[2:] if rel.startswith("./") else rel
