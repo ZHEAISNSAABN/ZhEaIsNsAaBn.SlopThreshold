@@ -240,6 +240,18 @@ grandfathered and whole-repo checks fail only when the count grows
 Baseline entries carry a `"reasons"` record: counts may shrink
 freely, but growth without a recorded reason fails `zh suppressions`
 (ST-GATE-07).
+If dotnet is missing or its SDK cannot load the solution (for
+example a net10.0 project under an older runner SDK), adopt warns
+loudly that no format baseline was recorded instead of silently
+skipping; `zh format` likewise warns when dotnet is absent and
+names the SDK mismatch, and a format failure prints the actual
+dotnet-format diagnostics (capped), never a bare summary.
+Repos whose house whitespace style differs from stock
+dotnet-format declare it in `zh.json`:
+`"format": {"house_style": ["paren-spacing", "column-alignment"]}`
+for `( x )` spacing and aligned declarations. WHITESPACE
+diagnostics on lines matching a declared style are counted as
+house style, not format debt; everything else still blocks.
 Declared dependencies also face a licence allow-list gate,
 `zh licenses` (ST-DEP-13, in `check`/`pr`/`release` once agreed):
 Python (`pyproject.toml`/`requirements*.txt`), npm (`package.json`)
@@ -409,7 +421,30 @@ choices decide what adopt writes and where it lives:
   set. `non-smelly` commits nothing and touches nothing shared:
   ignore patterns go to `.git/info/exclude`, attributes to
   `.git/info/attributes`, and even `zh.json` stays local (employer
-  and client repos).
+  and client repos). Stealth defaults the editorconfig and
+skill-install groups off, and non-smelly adoption refuses build
+inputs (`Directory.Build.*`, `Directory.Packages.props`,
+`global.json`, `nuget.config`, `.editorconfig`, lock files) and
+edits to tracked files outright: an untracked build input still
+changes the local build. `--skip-group <id>` (repeatable,
+comma-separated) turns any group off non-interactively. The whole
+`.slopthreshold/` state folder is excluded locally in non-smelly
+repos, cache included.
+
+Semi-smelly coherence: gate-required files (`mypy.ini`, type
+exemptions, profile copies, gate configs under `.slopthreshold/`)
+are contract — committed, never excluded. Adopt removes stale
+`.git/info/exclude` lines hiding them, and `zh doctor`'s contract
+row fails the drift check when an enabled group's file is present
+but untracked (passes locally, fails CI): commit it or turn the
+group off with `--skip-group`. The rest of the editorconfig pack
+(build props, `global.json`, feeds) stays local in semi-smelly, so
+adopt and doctor warn about parity: a local `Directory.Build.props`
+injects analyzers CI does not have, and local build proof is not
+CI proof. `zh update --local` moves the local pin and every baked
+CI workflow pin (`pip install slopthreshold==X` in
+`.github/workflows/` or `azure-pipelines*.yml`) together, so CI
+never grades with the old version after a release.
 
 In a terminal, `zh adopt` opens a checkbox editor: templates
 pre-select the groups, you adjust with arrow keys and space, `t`
@@ -421,6 +456,7 @@ zh adopt app --template stealth --smell non-smelly   # employer repo
 zh adopt app --template minimal --smell semi-smelly  # team contract
 zh adopt app --template full --smell smelly          # your own repo
 zh adopt app --plan                                  # groups + files, writes nothing
+zh adopt app --template full --smell non-smelly --skip-group editorconfig,skill-install
 ```
 
 Decisions are stored in `zh.json` under `adopt` (template, smell,
@@ -461,7 +497,10 @@ affected tracked path has uncommitted edits, naming the paths, so it
 cannot eat work it cannot tell apart from its own deletions. Every
 purge delete and write first proves the resolved target is inside
 the repo root and refuses anything outside it, symlinks included.
-In a
+Purge also removes untracked leftovers from older adopts (build
+inputs, agent wiring, `.slopthreshold/` cache) and unsets a
+`core.hooksPath` pointing at `.githooks`; tracked build inputs
+belong to the team and are never purge targets. In a
 non-smelly repo `zh purge --yes` returns the repo to its
 pre-adoption state with a clean `git status`. The global wrapper is
 a separate, per-user thing: `zh self-uninstall [--purge]`.
@@ -571,3 +610,12 @@ presented as independent.
 
 Using SonarQube? See [SonarQube](sonar.md). Something failing?
 [Troubleshooting](troubleshooting.md).
+
+Small-item truths: punctuation of a declared language (the Arabic
+comma in an Arabic string) is language, not a typographic finding;
+a missing scanner (gitleaks, actionlint, hadolint) skips with its
+install hint, never silently; `zh lint` targets Python roots that
+exist; generated-code exemptions ignore folder casing (`Migrations/`
+counts); stealth-local ignored agent files are excluded from
+`zh agent-config`; generated CI never runs `zh doctor` (doctor
+grades local wiring, CI runs the gates).

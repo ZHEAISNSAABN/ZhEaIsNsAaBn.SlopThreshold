@@ -149,6 +149,9 @@ VENV_TOOLS_DIR = ".venv-tools"
 VENV_DIR = ".venv"
 GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
+PACKAGES_LOCK_JSON = "packages.lock.json"
+PACKAGE_LOCK_JSON = "package-lock.json"
+SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
@@ -295,9 +298,32 @@ def _zh_config_shape_error(config):
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
+    format_error = _format_shape_error(config.get("format"))
+    if format_error:
+        return format_error
     return _stats_shape_error(config.get("stats")) or \
         _profiles_shape_error(config.get("profiles")) or \
         _adopt_prefs_shape_error(config.get("adopt"))
+
+
+HOUSE_FORMAT_STYLES = ("paren-spacing", "column-alignment")
+
+
+def _format_shape_error(fmt):
+    """zh.json format.house_style: declared house whitespace styles
+    (paren-spacing for "( x )", column-alignment for aligned
+    declarations) that dotnet format must not grade as errors."""
+    if fmt is None:
+        return ""
+    if not isinstance(fmt, dict):
+        return 'zh.json format must be {"house_style": [...]}'
+    styles = fmt.get("house_style")
+    if styles is not None and not (
+            isinstance(styles, list) and all(
+                style in HOUSE_FORMAT_STYLES for style in styles)):
+        return ("zh.json format.house_style must list only "
+                + ", ".join(HOUSE_FORMAT_STYLES))
+    return ""
 
 
 def _stats_shape_error(stats):
@@ -417,7 +443,7 @@ def _pin_applies(filename, staged_mode, staged):
 _DISCOVERY_SKIP_DIRS = {
     ".git", "node_modules", "bin", "obj", "dist", ".angular", ".next",
     VENV_DIR, VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
-    "TestResults", ".vs",
+    "TestResults", ".vs", SLOPTHRESHOLD_DIR,
 }
 _DISCOVERY_MAX_DEPTH = 3
 
@@ -607,6 +633,9 @@ def _check_health(args):
     if args.staged:
         return _health_staged(script, staged_files())
     if not getattr(args, "full", False):
+        outcome = _health_bootstrapped(script)
+        if outcome is not None:
+            return outcome
         outcome = _health_vs_base(script, args)
         if outcome is not None:
             return outcome
@@ -850,10 +879,22 @@ def _workflow_mentions(needle):
     return False
 
 
+_INSTALL_HINTS = {
+    "gitleaks": "install: https://github.com/gitleaks/gitleaks#installing",
+    "zizmor": "install: pip install zizmor",
+    "actionlint": "install: https://github.com/rhysd/actionlint#installation",
+    "hadolint": "install: https://github.com/hadolint/hadolint#install",
+}
+
+
 def _not_checked_detail(tool, workflow_needle, what):
+    hint = _INSTALL_HINTS.get(tool, "")
+    suffix = f"; {hint}" if hint else ""
     if _workflow_mentions(workflow_needle):
-        return f"{tool} not installed locally; a workflow step runs it - the CI result decides"
-    return f"{tool} not installed and no workflow step found - {what} not checked"
+        return (f"{tool} not installed locally; a workflow step "
+                f"runs it - the CI result decides{suffix}")
+    return (f"{tool} not installed and no workflow step found - "
+            f"{what} not checked{suffix}")
 
 
 _CI_RELEVANT_SUFFIXES = (".yml", YAML_SUFFIX)
@@ -1190,11 +1231,39 @@ def _chars_cmd(args, script, targets):
     return cmd, tmp, index_dir
 
 
+_TRACKED_ARTIFACT_PARTS = {"TestResults", "bin", "obj"}
+_TRACKED_ARTIFACT_NAMES = ("testresult.xml",)
+
+
+def _is_tracked_artifact(name):
+    """Build/test output that must never be tracked: baseline debt
+    cannot grandfather it, because hiding it locally lets CI find
+    it later (stray tracked TestResult.xml with BOM case)."""
+    parts = pathlib.PurePosixPath(name.replace("\\", "/")).parts
+    if any(part in _TRACKED_ARTIFACT_PARTS for part in parts[:-1]):
+        return True
+    lower = parts[-1].lower() if parts else ""
+    return lower in _TRACKED_ARTIFACT_NAMES or lower.endswith(".trx")
+
+
+def _tracked_artifacts():
+    code, out = run(["git", "-c", GIT_QUOTEPATH, "ls-files"])
+    if code != 0:
+        return []
+    return [name for name in out.splitlines()
+            if name and _is_tracked_artifact(name)]
+
+
 def _chars_verdict(args, code, out):
     detail = _chars_detail(out)
     if code != 0 and not _diff_scope_active(args):
         count = _chars_error_count(out)
-        if count and _baseline_covers("chars", count):
+        artifacts = _tracked_artifacts()
+        if artifacts:
+            detail += ("; tracked build/test artifact(s) are never "
+                       "baseline-grandfathered, untrack them: "
+                       + ", ".join(artifacts[:5]))
+        elif count and _baseline_covers("chars", count):
             print(f"chars: {count} error(s) at/under the adopt-time "
                   f"baseline ({BASELINE_REL}), not blocking")
             return result("chars", "pass",
@@ -1295,8 +1364,57 @@ def _pass_fail_result(name, ran):
     return result(name, "pass", "clean")
 
 
-def _has_dotnet_project():
-    return bool(list(pathlib.Path().glob(SLN_GLOB)) + list(pathlib.Path().glob(CSPROJ_GLOB)))
+def _has_dotnet_project(root="."):
+    base = pathlib.Path(root)
+    return bool(list(base.glob(SLN_GLOB)) + list(base.glob(CSPROJ_GLOB)))
+
+
+def _required_dotnet_major(root="."):
+    """Highest .NET major the repo needs: global.json sdk.version
+    and TargetFramework net<major>.0 across root csproj files."""
+    base = pathlib.Path(root)
+    majors = []
+    global_json = base / GLOBAL_JSON_NAME
+    if global_json.is_file():
+        try:
+            sdk = json.loads(global_json.read_text(
+                encoding="utf-8-sig")).get("sdk") or {}
+            version = str(sdk.get("version") or "")
+            if version.split(".")[0].isdigit():
+                majors.append(int(version.split(".")[0]))
+        except (OSError, ValueError, AttributeError):
+            pass
+    for csproj in base.glob(CSPROJ_GLOB):
+        try:
+            text = csproj.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        majors.extend(int(m) for m in re.findall(
+            r"<TargetFrameworks?>[^<]*\bnet(\d+)\.0\b", text))
+    return max(majors) if majors else None
+
+
+def _installed_dotnet_majors():
+    code, out = run(["dotnet", "--list-sdks"])
+    if code != 0:
+        return []
+    return [int(m) for m in re.findall(r"^(\d+)\.\d+\.\d+", out,
+                                       re.MULTILINE)]
+
+
+def _dotnet_sdk_mismatch(root="."):
+    """Detail string when the installed SDK cannot load the repo
+    (net10 solution under an older runner SDK), else ""."""
+    required = _required_dotnet_major(root)
+    if required is None:
+        return ""
+    installed = _installed_dotnet_majors()
+    if installed and max(installed) >= required:
+        return ""
+    have = ", ".join(str(m) for m in sorted(set(installed))) or "none"
+    return (f"project needs .NET {required} SDK, installed majors: "
+            f"{have}; pin setup-dotnet {required}.x in the zh CI job "
+            "or install the SDK locally")
 
 
 def _dotnet_format_cmd(args):
@@ -1346,26 +1464,106 @@ def _classify_format_diagnostics(out, changed):
     return blocking + unparsed_errors, pre_existing
 
 
+def _house_format_styles():
+    fmt = ZH_CONFIG.get("format") or {}
+    styles = fmt.get("house_style") or []
+    return {s for s in styles if s in HOUSE_FORMAT_STYLES}
+
+
+def _house_style_line(line, styles):
+    if "paren-spacing" in styles and re.search(
+            r"\(\s+\S|\S\s+\)", line):
+        return True
+    return "column-alignment" in styles and bool(
+        re.search(r"\S {2,}\S", line.strip()))
+
+
+def _house_format_count(out):
+    """WHITESPACE diagnostics whose source line matches a declared
+    house style; those are the repo style, not format debt."""
+    styles = _house_format_styles()
+    if not styles:
+        return 0
+    cache = {}
+    count = 0
+    for line in out.splitlines():
+        match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+        if not match or "WHITESPACE" not in line:
+            continue
+        path = match.group(1)
+        if path not in cache:
+            try:
+                cache[path] = pathlib.Path(path).read_text(
+                    encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                cache[path] = []
+        lines = cache[path]
+        lineno = int(match.group(2))
+        if 1 <= lineno <= len(lines) and _house_style_line(
+                lines[lineno - 1], styles):
+            count += 1
+    return count
+
+
+def _print_format_diagnostics(out, label):
+    """Failure detail must be visible: capped diagnostic lines,
+    never a bare summary (the zh ci detail lesson)."""
+    lines = [line.strip() for line in out.splitlines()
+             if re.search(r"\(\d+,\d+\):|\berror\b", line,
+                          re.IGNORECASE)]
+    for line in lines[:50]:
+        print(f"  {label}: {line}")
+    if len(lines) > 50:
+        print(f"  {label}: and {len(lines) - 50} more diagnostic(s)")
+
+
+def _format_failure_excused(args, out, house):
+    """True when a failing dotnet-format run is excused: diff mode
+    with only pre-existing/house diagnostics, house-only, or
+    at/under the adopt-time baseline."""
+    if _diff_scope_active(args):
+        changed = _changed_lines(args.staged)
+        blocking, pre_existing = _classify_format_diagnostics(
+            out, changed)
+        blocking -= min(house, blocking)
+        if blocking == 0 and (blocking + pre_existing) > 0:
+            print(f"format: {pre_existing} pre-existing and "
+                  f"{house} house-style diagnostic(s) counted, "
+                  "not blocking")
+            return True
+        return False
+    blocking, pre_existing = _classify_format_diagnostics(out, {})
+    count = blocking + pre_existing - house
+    if house and count <= 0:
+        print(f"format: {house} house-style diagnostic(s) "
+              "match the declared zh.json format.house_style, "
+              "not blocking")
+        return True
+    if count > 0 and _baseline_covers("format", count):
+        print(f"format: {count} diagnostic(s) at/under the "
+              f"adopt-time baseline ({BASELINE_REL}), not blocking")
+        return True
+    return False
+
+
 def _format_dotnet(args):
-    if not shutil.which("dotnet"):
-        return None
     if not _has_dotnet_project():
         return None
+    if not shutil.which("dotnet"):
+        print("format: dotnet is not installed, so the .NET format "
+              "gate did not run; CI will grade it - install the "
+              "SDK to see the verdict locally")
+        return ("dotnet-format-not-installed", 0)
+    mismatch = _dotnet_sdk_mismatch()
+    if mismatch:
+        print(f"format: SDK mismatch - {mismatch}")
+        return ("dotnet-format-sdk-mismatch", 1)
     code, out = run(_dotnet_format_cmd(args))
-    if code != 0 and not args.fix and not _diff_scope_active(args):
-        blocking, pre_existing = _classify_format_diagnostics(out, {})
-        count = blocking + pre_existing
-        if count and _baseline_covers("format", count):
-            print(f"format: {count} diagnostic(s) at/under the "
-                  f"adopt-time baseline ({BASELINE_REL}), not blocking")
-            return ("dotnet-format", 0)
-    if code != 0 and not args.fix and _diff_scope_active(args):
-        changed = _changed_lines(args.staged)
-        blocking, pre_existing = _classify_format_diagnostics(out, changed)
-        if blocking == 0 and (blocking + pre_existing) > 0:
-            print(f"format: {pre_existing} pre-existing diagnostic(s) "
-                  "on unchanged lines counted, not blocking")
-            return ("dotnet-format", 0)
+    if code == 0 or args.fix:
+        return ("dotnet-format", code)
+    if _format_failure_excused(args, out, _house_format_count(out)):
+        return ("dotnet-format", 0)
+    _print_format_diagnostics(out, "dotnet-format")
     return ("dotnet-format", code)
 
 
@@ -1386,7 +1584,10 @@ def _format_prettier(args):
         cmd = _prettier_cmd(args, root)
         if cmd is None:
             continue
-        code, _ = run(cmd, cwd=root)
+        code, out = run(cmd, cwd=root)
+        if code != 0 and out:
+            _print_format_diagnostics(
+                out, _root_label("prettier", root))
         entries.append((_root_label("prettier", root), code))
     return entries
 
@@ -1425,7 +1626,15 @@ def _check_format(args):
     entries.extend(_format_prettier(args))
     if not entries:
         return result("format", "skip", "no formatters apply")
-    return _pass_fail_result("format", entries)
+    failed = [n for n, c in entries if c != 0]
+    if failed:
+        return result("format", "fail", ", ".join(failed))
+    warned = [n for n, _c in entries if n.endswith("-not-installed")]
+    if warned:
+        return result("format", "warn",
+                      "dotnet not installed; format gate did not run "
+                      "locally, CI grades it")
+    return result("format", "pass", "clean")
 
 
 def _node_linter_ready(config_glob, root="."):
@@ -1477,26 +1686,38 @@ def _lint_stylelint(args, staged):
 
 
 def _lint_actionlint():
-    if not shutil.which("actionlint"):
-        return None
     if not pathlib.Path(WORKFLOWS_DIR).is_dir():
         return None
+    if not shutil.which("actionlint"):
+        return ("actionlint-not-installed", 0)
     code, _ = run(["actionlint"])
     return ("actionlint", code)
 
 
 def _lint_hadolint():
-    if not shutil.which("hadolint"):
-        return None
     dockerfiles = [str(p) for p in pathlib.Path().rglob("Dockerfile*") if "node_modules" not in str(p)]
     if not dockerfiles:
         return None
+    if not shutil.which("hadolint"):
+        return ("hadolint-not-installed", 0)
     code, _ = run(["hadolint", "--config", ".hadolint.yaml", *dockerfiles])
     return ("hadolint", code)
 
 
+def _ruff_targets():
+    """Existing Python roots; never a nonexistent default path."""
+    roots = [d for d in ("tools", "src", "tests", "test")
+             if pathlib.Path(d).is_dir()
+             and any(pathlib.Path(d).rglob("*.py"))]
+    if roots:
+        return roots
+    if any(pathlib.Path().glob("*.py")):
+        return ["."]
+    return []
+
+
 def _lint_ruff(args, staged):
-    files = _lint_files(args, staged, (".py",), ["tools"])
+    files = _lint_files(args, staged, (".py",), _ruff_targets())
     if not files:
         return None
     if not (shutil.which("ruff") or _module_available("ruff")):
@@ -1529,7 +1750,17 @@ def check_lint(args):
             ran.append(entry)
     if not ran:
         return result("lint", "skip", _lint_skip_hint())
-    return _pass_fail_result("lint", ran)
+    failed = [n for n, c in ran if c != 0]
+    if failed:
+        return result("lint", "fail", ", ".join(failed))
+    missing = [n.removesuffix("-not-installed") for n, _c in ran
+               if n.endswith("-not-installed")]
+    if missing:
+        details = "; ".join(
+            _not_checked_detail(tool, tool, f"{tool} lint")
+            for tool in missing)
+        return result("lint", "warn", details)
+    return result("lint", "pass", "clean")
 
 
 def check_secrets(args):
@@ -2905,7 +3136,21 @@ def check_msg(args):
     if not path:
         return result("msg", "skip", "no commit message file")
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-    from safe_paths import resolve_under
+    try:
+        from safe_paths import resolve_under
+    except ImportError:
+        # Vendored zh.py without its sibling helper (shim layout):
+        # same resolve-under-root rule, inline, never a crash.
+        def resolve_under(candidate, root):
+            root_resolved = pathlib.Path(root).resolve()
+            cand = pathlib.Path(candidate)
+            resolved = cand.resolve() if cand.is_absolute() \
+                else (root_resolved / cand).resolve()
+            if resolved != root_resolved and not \
+                    resolved.is_relative_to(root_resolved):
+                raise ValueError(
+                    f"path escapes its allowed root: {candidate}")
+            return resolved
     try:
         msg_path = resolve_under(path, pathlib.Path.cwd())
     except ValueError:
@@ -3363,10 +3608,24 @@ def _agent_relevant(name):
                 and name.endswith("/SKILL.md")))
 
 
+def _stealth_local_files(files):
+    """Git-ignored, untracked agent files: stealth-local machinery
+    that exists only on this machine, never committed code."""
+    if not files:
+        return set()
+    code, out = run(["git", "ls-files", "--", *files])
+    tracked = set(out.splitlines()) if code == 0 else set()
+    code, out = run(["git", "check-ignore", "--", *files])
+    ignored = set(out.splitlines()) if code in (0, 1) else set()
+    return ignored - tracked
+
+
 def check_agent_config(args):
     """Agent-config security: hidden instructions fail; execution-
     surface changes vs the base ref warn by name for owner review."""
-    files = _agent_config_files()
+    all_files = _agent_config_files()
+    stealth = _stealth_local_files(all_files)
+    files = [f for f in all_files if f not in stealth]
     if not files:
         return result("agent-config", "skip",
                       "no agent config present (no AGENTS.md, "
@@ -3394,6 +3653,9 @@ def check_agent_config(args):
     warnings = (_mcp_diff_warnings(base) + _hook_diff_warnings(base)
                 + _permission_diff_warnings(base))
     scope = f"{len(files)} agent-config file(s) scanned"
+    if stealth:
+        scope += (f"; {len(stealth)} stealth-local ignored "
+                  "file(s) excluded")
     if degraded:
         scope += (f"; no base ref beyond {base}, diff warnings "
                   "cover uncommitted changes only")
@@ -3911,14 +4173,104 @@ def _doctor_suppressions_row():
                   f"({_SUPPRESSION_RULE})")
 
 
+def _all_nuget_pins():
+    """{package_id: version} across discovered pin files.
+    .slopthreshold/backup is discovery-skipped, so saved adopt
+    backups never create false drift."""
+    pins = {}
+    names = _discover_files(DIRECTORY_PACKAGES_PROPS)
+    names += [str(path) for path in pathlib.Path().rglob(CSPROJ_GLOB)
+              if not any(part in _DISCOVERY_SKIP_DIRS
+                         for part in path.parts)]
+    props = {}
+    for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
+        with contextlib.suppress(OSError):
+            props.update(_msbuild_properties(
+                pathlib.Path(props_name).read_text(encoding="utf-8")))
+    for name in names:
+        with contextlib.suppress(OSError, ValueError):
+            pins.update(_resolve_pin_versions(
+                _pins_in_text(
+                    name,
+                    pathlib.Path(name).read_text(encoding="utf-8")),
+                props))
+    return pins
+
+
+def _baseline_bootstrap_health(args):
+    """zh baseline bootstrap-health --reason "...": record current
+    pins as grandfathered health debt, so health grades only pins
+    added or moved after bootstrap instead of every legacy pin."""
+    if not _is_reason(str(getattr(args, "reason", "") or "")):
+        return result(
+            "baseline", "fail",
+            "usage: zh baseline bootstrap-health --reason "
+            "\"why these pins are grandfathered\"")
+    pins = _all_nuget_pins()
+    if not pins:
+        return result("baseline", "skip",
+                      "no NuGet pins found to bootstrap")
+    data = _load_baseline_data()
+    data.setdefault("version", 1)
+    data["health_pins"] = dict(sorted(pins.items()))
+    reasons = data.get("reasons")
+    if not isinstance(reasons, dict):
+        reasons = {}
+    reasons["health"] = args.reason
+    data["reasons"] = reasons
+    root = pathlib.Path.cwd().resolve()
+    path = (root / BASELINE_REL).resolve()
+    if root not in path.parents:
+        return result("baseline", "fail",
+                      "baseline path escapes the repo root")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n",
+                    encoding="utf-8")
+    return result(
+        "baseline", "pass",
+        f"bootstrapped {len(pins)} health pin(s) in {BASELINE_REL}; "
+        "health now grades only pins added or moved after bootstrap "
+        "(zh health --full still grades all)")
+
+
+def _health_bootstrapped(script):
+    """Health vs bootstrapped pins, or None when no bootstrap."""
+    boot = _load_baseline_data().get("health_pins")
+    if not isinstance(boot, dict) or not boot:
+        return None
+    pins = _all_nuget_pins()
+    changed = [(pid, version) for pid, version in sorted(pins.items())
+               if boot.get(pid) != version]
+    if not changed:
+        return result(
+            "health", "skip",
+            f"pins unchanged vs bootstrapped baseline "
+            f"({len(boot)} pin(s) grandfathered in {BASELINE_REL}; "
+            "zh health --full grades all)")
+    worst, details = _health_results(script, _package_targets(changed))
+    details.append(
+        f"{len(changed)} pin(s) added/moved since bootstrap graded; "
+        f"{len(pins) - len(changed)} bootstrapped pin(s) not graded")
+    return result("health", worst, "; ".join(details))
+
+
 def check_baseline(args):
     """zh baseline: show counts + per-file/per-rule entries and
     validate shape; zh baseline add <check> <file> <rule>
     <count> --reason "..." records one entry."""
     if getattr(args, "kind", None) == "add":
         return _baseline_add(args)
+    if getattr(args, "kind", None) == "bootstrap-health":
+        return _baseline_bootstrap_health(args)
     data = _load_baseline_data()
+    artifacts = _tracked_artifacts()
     if not data:
+        if artifacts:
+            return result(
+                "baseline", "fail",
+                "tracked build/test artifact(s) are never "
+                "baseline-grandfathered, untrack them: "
+                + ", ".join(artifacts[:5]))
         return result("baseline", "skip",
                       f"no {BASELINE_REL} recorded (zh adopt "
                       "records one)")
@@ -3928,7 +4280,15 @@ def check_baseline(args):
     problems = _baseline_entry_problems(
         entries, entries,
         reasons if isinstance(reasons, dict) else {})
+    if artifacts:
+        problems.append(
+            "tracked build/test artifact(s) are never "
+            "baseline-grandfathered, untrack them: "
+            + ", ".join(artifacts[:5]))
     parts = []
+    health_pins = data.get("health_pins")
+    if isinstance(health_pins, dict) and health_pins:
+        parts.append(f"{len(health_pins)} bootstrapped health pin(s)")
     if counts:
         parts.append("counts " + ", ".join(
             f"{k} {v}" for k, v in sorted(counts.items())))
@@ -3957,6 +4317,11 @@ def _baseline_add(args):
             "<count> --reason \"why this debt is "
             "grandfathered\"")
     check, file, rule = str(rest[0]), str(rest[1]), str(rest[2])
+    if _is_tracked_artifact(file):
+        return result(
+            "baseline", "fail",
+            f"{file} is a build/test artifact; baseline never "
+            "grandfathers tracked artifacts - untrack it instead")
     try:
         count = int(rest[3])
     except (TypeError, ValueError):
@@ -4459,6 +4824,9 @@ _DEADCODE_SUFFIXES = _SUPPRESSION_SUFFIXES
 _DEADCODE_SKIP_DIRS = _DISCOVERY_SKIP_DIRS | {
     SLOPTHRESHOLD_DIR, ".agents", ".claude", ".codex", "skills",
     "site-packages", "migrations"}
+# Generated-code folders keep their generator's casing (EF Core
+# writes Migrations/); the exemption must not depend on it.
+_DEADCODE_SKIP_DIRS_LOWER = {d.lower() for d in _DEADCODE_SKIP_DIRS}
 _DEADCODE_TRIVIAL = {"{", "}", "(", ")", "[", "]", "};", ");", "],",
                      "else:", "try:", "finally:", "pass", "return",
                      "break", "continue"}
@@ -4553,7 +4921,7 @@ def _deadcode_source_files():
     found = []
     for dirpath, dirnames, filenames in os.walk("."):
         dirnames[:] = [d for d in dirnames
-                       if d not in _DEADCODE_SKIP_DIRS]
+                       if d.lower() not in _DEADCODE_SKIP_DIRS_LOWER]
         for name in filenames:
             rel = (pathlib.Path(dirpath) / name).as_posix()
             rel = rel[2:] if rel.startswith("./") else rel
@@ -5377,7 +5745,7 @@ def _flaky_test_files():
     found = []
     for dirpath, dirnames, filenames in os.walk("."):
         dirnames[:] = [d for d in dirnames
-                       if d not in _DEADCODE_SKIP_DIRS]
+                       if d.lower() not in _DEADCODE_SKIP_DIRS_LOWER]
         for name in filenames:
             rel = (pathlib.Path(dirpath) / name).as_posix()
             rel = rel[2:] if rel.startswith("./") else rel
@@ -7153,6 +7521,80 @@ def _doctor_stats_row():
     return result("stats", "warn" if invalid else "pass", detail)
 
 
+_DIFF_WHOLE_REPO_CHECKS = {
+    "tags", "ci", "git", "drift", "agent-config", "docs-drift",
+    "licenses", "deadcode", "complexity", "flaky", "packaging",
+    "deps", "types", "health",
+}
+
+
+def _changed_file_set(args):
+    if getattr(args, "staged", False):
+        return {name.replace("\\", "/") for name in staged_files()}
+    return set(_changed_lines(False))
+
+
+def _diff_relevant(check, changed):
+    """True when a changed file can change this check's verdict."""
+    names = [name.replace("\\", "/") for name in changed]
+    if check == "ci":
+        return any(_ci_relevant(name) for name in names)
+    if check == "agent-config":
+        return any(_agent_relevant(name) for name in names)
+    if check == "tags":
+        return any(name.endswith(STYLE_GUIDE_MD)
+                   or name.endswith(ZH_JSON_NAME) for name in names)
+    if check in ("health", "licenses", "packaging", "deps"):
+        markers = (DIRECTORY_PACKAGES_PROPS, DIRECTORY_BUILD_PROPS,
+                   PACKAGE_JSON, PYPROJECT_TOML, "requirements")
+        return any(name.endswith(CSPROJ_SUFFIX)
+                   or any(marker in name for marker in markers)
+                   for name in names)
+    if check == "drift":
+        return any(name.endswith(EDITORCONFIG_NAME)
+                   or "sonar" in name.lower() for name in names)
+    if check == "types":
+        return any(name.endswith(".py") for name in names)
+    if check in ("complexity", "deadcode", "flaky"):
+        return any(name.endswith((".cs", ".py", ".ts", ".js"))
+                   for name in names)
+    if check == "docs-drift":
+        return any(name.endswith((".md", ".py"))
+                   for name in names)
+    return bool(names)
+
+
+def _diff_downgrade(results, args):
+    """Diff truth: in --diff/--staged mode a whole-repo check that
+    fails only on untouched files is pre-existing debt, reported
+    as a non-blocking warning section, never FAIL. A relevant
+    changed file keeps the failure blocking. Whole-file hook
+    scope opts back into strict grading."""
+    if not (getattr(args, "diff", False)
+            or getattr(args, "staged", False)):
+        return results
+    if ZH_CONFIG.get("hook_scope") == "whole-file":
+        return results
+    if not any(r["status"] == "fail"
+               and r["check"] in _DIFF_WHOLE_REPO_CHECKS
+               for r in results):
+        return results
+    changed = _changed_file_set(args)
+    out = []
+    for r in results:
+        if (r["status"] == "fail"
+                and r["check"] in _DIFF_WHOLE_REPO_CHECKS
+                and not _diff_relevant(r["check"], changed)):
+            out.append(result(
+                r["check"], "warn",
+                "pre-existing failure in untouched files "
+                "(non-blocking in diff mode; whole-repo zh check "
+                "still fails): " + r["detail"]))
+        else:
+            out.append(r)
+    return out
+
+
 GRANULAR = {
     "tags": check_tags,
     "chars": check_chars,
@@ -7274,6 +7716,7 @@ _LOCAL_STATE_PATTERNS = (
     ".slopthreshold/adopt-manifest.json",
     ".slopthreshold/adopt-staging/", ".slopthreshold/backup/",
     ".slopthreshold/ADOPT-MERGE.md", ".slopthreshold/review-pack.md",
+    ".slopthreshold/health-cache.json",
 )
 ADOPT_STAGING = ".slopthreshold/adopt-staging"
 ADOPT_BACKUP = ".slopthreshold/backup"
@@ -8016,7 +8459,7 @@ FEATURE_GROUPS = (
          "tsconfig.spec.json", "eslint.config.mjs",
          "check-lockfile.mjs", "health-gate.json"),
         semi="committed", non_smelly="local",
-        templates=(True, True, True)),
+        templates=(False, True, True)),
     _feature_group(
         "hooks-wiring",
         "Git hooks, zh scripts and vendored checker tools",
@@ -8070,7 +8513,7 @@ FEATURE_GROUPS = (
         "lockfiles",
         "Tool pin file (requirements-tools.txt); lockfiles stay agreed, "
         "never surprise-written",
-        (REQ_TOOLS_NAME, "packages.lock.json", "package-lock.json"),
+        (REQ_TOOLS_NAME, PACKAGES_LOCK_JSON, PACKAGE_LOCK_JSON),
         semi="local", non_smelly="local",
         templates=(False, True, True)),
     _feature_group(
@@ -8093,9 +8536,9 @@ FEATURE_GROUPS = (
          CLAUDE_MD_NAME, ".agents/skills/slopthreshold-review",
          ".agents/skills/slopthreshold-review-sonar",
          ".agents/skills/slopthreshold-review-zheaisnsaabn",
-         "skills-lock.json"),
+         SKILLS_LOCK_JSON),
         semi="skipped", non_smelly="local",
-        templates=(True, False, True)),
+        templates=(False, False, True)),
     # Semi-smelly commits this group: mypy.ini + the exemptions
     # ratchet are contract, not machinery - CI and the base-ref
     # comparison need them tracked. Non-smelly keeps both local.
@@ -8579,6 +9022,11 @@ def _record_adopt_prefs(target, selection, stamps=()):
     """Merge the selection into zh.json, preserving every other key.
     Returns an error string, or "" on success."""
     path = target / ZH_JSON_NAME
+    if selection["smell"] == "non-smelly" \
+            and ZH_JSON_NAME in _tracked_paths(target):
+        return ("zh.json is tracked and smell is non-smelly; "
+                "decisions were not recorded (nothing shared "
+                "is touched)")
     config = {}
     if path.is_file():
         try:
@@ -8656,6 +9104,62 @@ def _recorded_decisions(prefs):
 
 def _enabled_groups(selection):
     return {gid for gid, on in selection["decisions"].items() if on}
+
+
+def _apply_skip_groups(selection, args):
+    """--skip-group <id>[,<id>] (repeatable): non-interactive off
+    switch for feature groups, recorded like any other decision.
+    Returns an error string for unknown ids."""
+    raw = getattr(args, "skip_group", None) or []
+    skipped = [part.strip() for item in raw
+               for part in str(item).split(",") if part.strip()]
+    unknown = [gid for gid in skipped if gid not in FEATURE_GROUP_IDS]
+    if unknown:
+        return ("unknown --skip-group id(s): " + ", ".join(unknown)
+                + " (known: " + ", ".join(FEATURE_GROUP_IDS) + ")")
+    for gid in skipped:
+        selection["decisions"][gid] = False
+    return ""
+
+
+# Files MSBuild/npm/tsc read from the working tree whether or not
+# git tracks them: writing one locally still changes the build, so
+# non-smelly adoption refuses them outright (stealth integrity).
+_BUILD_INPUT_NAMES = {
+    EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS.lower(),
+    DIRECTORY_BUILD_TARGETS.lower(),
+    DIRECTORY_PACKAGES_PROPS.lower(),
+    GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, PACKAGES_LOCK_JSON,
+    PACKAGE_LOCK_JSON, RUFF_TOML, PACKAGE_JSON,
+    "tsconfig.json", "tsconfig.app.json", "tsconfig.base.json",
+    "tsconfig.spec.json", "eslint.config.mjs",
+    "check-lockfile.mjs", "health-gate.json",
+}
+
+
+def _non_smelly_guard(entries, selection, target):
+    """Non-smelly = nothing tracked edited, nothing build-changing
+    written. Drops build-input entries and entries whose destination
+    is already tracked, with a note per refusal."""
+    if selection["smell"] != "non-smelly":
+        return entries, []
+    tracked = _tracked_paths(target)
+    kept, notes = [], []
+    for entry in entries:
+        dst = entry["dst"].replace("\\", "/")
+        name = pathlib.PurePosixPath(dst).name.lower()
+        if name in _BUILD_INPUT_NAMES:
+            notes.append(
+                f"non-smelly: refusing build input {dst} "
+                "(it would change the local build even untracked; "
+                "use semi-smelly/smelly or agree it with the team)")
+        elif dst in tracked:
+            notes.append(
+                f"non-smelly: refusing to edit tracked {dst} "
+                "(nothing shared is touched)")
+        else:
+            kept.append(entry)
+    return kept, notes
 
 
 def _print_feature_plan(selection, prefs):
@@ -8769,8 +9273,18 @@ def _local_exclude_patterns(entries, selection, target):
             local_dsts.append(entry["dst"])
     if selection["smell"] == "non-smelly":
         local_dsts.append(ZH_JSON_NAME)
+        if ".slopthreshold/" not in patterns:
+            patterns.append(".slopthreshold/")
     tracked = _tracked_paths(target)
     notes = []
+    if (selection["smell"] == "semi-smelly"
+            and DIRECTORY_BUILD_PROPS in local_dsts
+            and DIRECTORY_BUILD_PROPS not in tracked):
+        notes.append(
+            "parity warning: local Directory.Build.props injects "
+            "analyzers CI does not have (semi-smelly keeps it "
+            "untracked); local build proof is not CI proof - set "
+            "it aside for a CI-equivalent build")
     for dst in local_dsts:
         if dst in tracked:
             notes.append(
@@ -9587,7 +10101,7 @@ def _semi_banned(dst):
     dst = dst.replace("\\", "/")
     if dst.startswith(_SEMI_BANNED_PREFIXES):
         return True
-    if dst in (CLAUDE_MD_NAME, AGENTS_MD_NAME, "skills-lock.json"):
+    if dst in (CLAUDE_MD_NAME, AGENTS_MD_NAME, SKILLS_LOCK_JSON):
         return True
     return dst.startswith("tools/")
 
@@ -9901,6 +10415,36 @@ def _write_git_exclude(target, patterns):
     except OSError:
         return []
     return [f".git/info/exclude: appended {', '.join(added)}"]
+
+
+def _prune_git_exclude(target, committed_dsts):
+    """Drop stale exclude lines hiding committed gate files.
+
+    An older adoption may have excluded mypy.ini / type exemptions /
+    profile copies; semi-smelly now commits them, and a leftover
+    exclude line makes them invisible to git (passes locally,
+    fails CI). Only exact-path lines are removed."""
+    info = target / ".git" / "info"
+    exclude = info / "exclude"
+    if not committed_dsts or not exclude.is_file():
+        return []
+    try:
+        lines = exclude.read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    drop = {dst.strip("/") for dst in committed_dsts}
+    kept = [ln for ln in lines if ln.strip().strip("/") not in drop]
+    removed = [ln.strip() for ln in lines
+               if ln.strip().strip("/") in drop]
+    if not removed:
+        return []
+    try:
+        exclude.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    except OSError:
+        return []
+    return [".git/info/exclude: removed stale line(s) hiding "
+            "committed gate file(s): " + ", ".join(removed)]
 
 
 def _merge_requirements(existing, incoming):
@@ -10406,7 +10950,8 @@ def _strip_inline_version(text, package_id):
     return "".join(out)
 
 
-CSPROJ_SKIP_DIRS = {"bin", "obj", ".git", VENV_TOOLS_DIR, "node_modules"}
+CSPROJ_SKIP_DIRS = {"bin", "obj", ".git", VENV_TOOLS_DIR, "node_modules",
+                    SLOPTHRESHOLD_DIR}
 
 
 def _skip_csproj(csproj, root):
@@ -10770,6 +11315,8 @@ def _prepare_adopt_plan(source, kind, pip_mode, target, selection, args,
     entries, notes = _collect_plan(
         source, kind, pip_mode, target=target, selection=selection,
         profiles=getattr(args, "_resolved_profiles", ()))
+    entries, guard_notes = _non_smelly_guard(entries, selection, target)
+    notes += guard_notes
     entries, git_exclude, git_attributes, git_notes = \
         _localize_git_entries(entries, selection)
     notes += git_notes
@@ -10984,6 +11531,15 @@ def _doctor_manifest_row():
 
 
 
+def _adopt_cpm_lines(target, args, selection):
+    if selection["smell"] == "non-smelly" \
+            and getattr(args, "migrate_cpm", False):
+        print("note: --migrate-cpm refused in non-smelly adoption "
+              "(it rewrites tracked project files)")
+        return []
+    return _adopt_cpm_step(target, args)
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -10999,6 +11555,10 @@ def adopt(args):
     selection = _resolve_adopt_selection(args, target)
     if selection is None:
         print("zh adopt: cancelled; nothing written.")
+        return 2
+    skip_error = _apply_skip_groups(selection, args)
+    if skip_error:
+        print(f"zh adopt: {skip_error}", file=sys.stderr)
         return 2
     prefs, _prefs_error = _read_adopt_prefs(target)
     profile_error = _prepare_profiles(args, target, selection, force)
@@ -11023,6 +11583,10 @@ def adopt(args):
     merge_notes += exclude_notes
     merge_notes += _write_git_exclude(
         target, exclude_patterns + git_exclude)
+    if selection["smell"] == "semi-smelly":
+        merge_notes += _prune_git_exclude(target, [
+            entry["dst"] for entry in entries
+            if _entry_placement(entry, "semi-smelly") == "committed"])
     merge_notes += _write_git_info_attributes(target, git_attributes)
     if _ADOPT_CONTEXT.get("neutral"):
         merge_notes += _write_git_exclude(
@@ -11036,7 +11600,7 @@ def adopt(args):
         print(f"note: {note}")
     merge_notes += legacy_notes
     merge_notes += _report_tracked_ignores(target)
-    cpm_lines = _adopt_cpm_step(target, args)
+    cpm_lines = _adopt_cpm_lines(target, args, selection)
     _adopt_language_step(target)
     _adopt_optional_steps(target, args, selection)
     if conflicts or merge_notes or cpm_lines:
@@ -11101,6 +11665,8 @@ def _adopt_language_step(target):
     if not _detect_arabic(target):
         return
     path = target / ZH_JSON_NAME
+    if ZH_JSON_NAME in _tracked_paths(target):
+        return
     config = {}
     if path.is_file():
         try:
@@ -11132,11 +11698,24 @@ def _adopt_baseline_step(target, force):
                           *_chars_allow_args(),
                           *_chars_language_args()], cwd=target)
         counts["chars"] = _chars_error_count(out)
-    if shutil.which("dotnet") and _has_dotnet_project():
-        _code, out = run(["dotnet", "format", "--verify-no-changes"],
-                         cwd=target)
-        blocking, pre_existing = _classify_format_diagnostics(out, {})
-        counts["format"] = blocking + pre_existing
+    if _has_dotnet_project(target) and not shutil.which("dotnet"):
+        print("baseline: WARNING dotnet is not installed, so no "
+              "format baseline was recorded; the format gate first "
+              "runs in CI and may fail there - install the SDK and "
+              "re-run zh adopt --force to grandfather format debt")
+    elif _has_dotnet_project(target):
+        mismatch = _dotnet_sdk_mismatch(target)
+        if mismatch:
+            print(f"baseline: WARNING SDK mismatch - {mismatch}; "
+                  "no format baseline recorded")
+        else:
+            _code, out = run(
+                ["dotnet", "format", "--verify-no-changes"],
+                cwd=target)
+            blocking, pre_existing = _classify_format_diagnostics(
+                out, {})
+            counts["format"] = max(
+                0, blocking + pre_existing - _house_format_count(out))
     health_script = find_tool(CHECK_PACKAGE_HEALTH_PY,
                               HEALTH_GATE_CHECKER_SCRIPT)
     if health_script:
@@ -11629,6 +12208,41 @@ def _doctor_preferences_row():
                   f"{prefs.get('decided_in')}; all feature groups decided")
 
 
+def _semi_contract_files(root, decisions):
+    """Committed contract files for a semi-smelly adoption."""
+    contract = []
+    if decisions.get("style-guide"):
+        contract.append(f"docs/{STYLE_GUIDE_MD}")
+    if decisions.get("editorconfig"):
+        contract.append(EDITORCONFIG_NAME)
+    # Gate-required files are contract, not machinery: an enabled
+    # group whose config exists only locally passes here and fails
+    # CI, so semi-smelly commits them or the group stays off.
+    gate_files = {
+        "licenses": (LICENSES_REL,), "api-diff": (API_DIFF_REL,),
+        "deadcode": (DEADCODE_REL,), "packaging": (PACKAGING_REL,),
+        "complexity": (COMPLEXITY_REL,), "mutation": (MUTATION_REL,),
+        "flaky": (FLAKY_REL,),
+    }
+    for gid, rels in gate_files.items():
+        if decisions.get(gid):
+            contract += [rel for rel in rels if rel not in contract]
+    if decisions.get("python-types"):
+        # mypy.ini may legitimately be absent (existing checker
+        # config respected, or a Python subroot): only files that
+        # exist must be tracked.
+        contract += [rel for rel in (MYPY_INI, TYPE_EXEMPTIONS_REL)
+                     if (root / rel).is_file()
+                     and rel not in contract]
+    if decisions.get("package-profile"):
+        profiles = root / PROFILES_DIR_REL
+        if profiles.is_dir():
+            contract += sorted(
+                path.relative_to(root).as_posix()
+                for path in profiles.rglob("*") if path.is_file())
+    return contract
+
+
 def _doctor_contract_row():
     """Semi-smelly drift: committed contract vs local machinery."""
     root = pathlib.Path.cwd()
@@ -11636,17 +12250,27 @@ def _doctor_contract_row():
     if not prefs or prefs.get("smell") != "semi-smelly":
         return result("contract", "skip", "not a semi-smelly adoption")
     decisions = _recorded_decisions(prefs)
-    contract = []
-    if decisions.get("style-guide"):
-        contract.append(f"docs/{STYLE_GUIDE_MD}")
-    if decisions.get("editorconfig"):
-        contract.append(EDITORCONFIG_NAME)
+    contract = _semi_contract_files(root, decisions)
     missing = [rel for rel in contract if not (root / rel).is_file()]
     if missing:
         return result("contract", "skip",
                       "committed contract incomplete, missing: "
-                      + ", ".join(missing) + " (run zh adopt)")
+                      + ", ".join(missing) + " (run zh adopt, or "
+                      "turn the group off with --skip-group)")
     tracked = _tracked_paths(root)
+    untracked = [rel for rel in contract if rel not in tracked]
+    if untracked:
+        return result("contract", "skip",
+                      "gate-required file(s) present but untracked: "
+                      + ", ".join(untracked[:10]) + " - passes "
+                      "locally, fails CI; commit them or turn the "
+                      "group off with --skip-group")
+    parity = ""
+    if ((root / DIRECTORY_BUILD_PROPS).is_file()
+            and DIRECTORY_BUILD_PROPS not in tracked):
+        parity = ("; parity warning: local Directory.Build.props "
+                  "is untracked, so its analyzers apply locally "
+                  "but not in CI - local proof is not CI proof")
     machinery = []
     for group in FEATURE_GROUPS:
         if not decisions.get(group["id"]):
@@ -11662,10 +12286,10 @@ def _doctor_contract_row():
                       "not place it: " + ", ".join(machinery[:10])
                       + " (untrack explicitly if unwanted)")
     return result("contract", "pass",
-                  "committed contract present (zh.json"
-                  + (", " + ", ".join(contract) if contract else "")
+                  "committed contract present and tracked (zh.json"
+                  + (", " + ", ".join(contract[:6]) if contract else "")
                   + "); no Python/Claude/Codex/script machinery "
-                  "placed")
+                  "placed" + parity)
 
 
 def _doctor_baseline_row():
@@ -12340,6 +12964,48 @@ def _purge_profile_items(root, items, seen, tracked_paths):
                         "delete", tracked)
 
 
+# Untracked leftovers from older adopts whose group decision is now
+# off (e.g. stealth editorconfig/skill-install before they defaulted
+# off): purge still removes them, but only when untracked - a tracked
+# build input belongs to the team, never to purge.
+_PURGE_LEFTOVER_PATTERNS = (
+    EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS,
+    DIRECTORY_PACKAGES_PROPS, GLOBAL_JSON_NAME, NUGET_CONFIG_NAME,
+    RUFF_TOML, PACKAGES_LOCK_JSON, PACKAGE_LOCK_JSON,
+    CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL, AGENTS_MD_NAME,
+    CLAUDE_MD_NAME, SKILLS_LOCK_JSON, ".agents/skills/*",
+    ADOPT_STAGING, ADOPT_BACKUP, ADOPT_BRIEF, BASELINE_REL,
+    ".slopthreshold/health-cache.json",
+)
+
+
+def _purge_leftover_items(root, items, seen, tracked_paths):
+    for pattern in _PURGE_LEFTOVER_PATTERNS:
+        for rel in _purge_expand(root, pattern):
+            tracked = rel in tracked_paths or any(
+                path.startswith(rel + "/") for path in tracked_paths)
+            if not tracked:
+                _purge_registry_file(items, seen, "leftovers", rel,
+                                     tracked_paths)
+
+
+def _hooks_path_is_githooks(root):
+    """core.hooksPath pointing at .githooks, read from .git/config
+    directly (some git wrappers sanitize config on read)."""
+    config = root / ".git" / "config"
+    try:
+        text = config.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("hookspath"):
+            value = stripped.split("=", 1)[-1].strip()
+            return value.replace("\\", "/").rstrip("/") \
+                .endswith(".githooks")
+    return False
+
+
 def _purge_items(root):
     """Every adoption artifact purge may touch, grouped by feature."""
     prefs, _error = _read_adopt_prefs(root)
@@ -12347,6 +13013,10 @@ def _purge_items(root):
     tracked_paths = _tracked_paths(root)
     items, seen = _purge_registry_items(root, prefs, tracked_paths)
     _purge_profile_items(root, items, seen, tracked_paths)
+    _purge_leftover_items(root, items, seen, tracked_paths)
+    if _hooks_path_is_githooks(root):
+        _purge_item(items, seen, "hooks-wiring", ".git/config",
+                    "hooks-path", False)
     for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
                      (ADOPT_MANIFEST_REL, "adopt-manifest")):
         if (root / rel).exists():
@@ -12371,6 +13041,7 @@ _PURGE_VERBS = {
     "pin": "remove slopthreshold pin from",
     "git-info": "remove zh lines from",
     "adopt-key": "remove adopt decisions + profile stamps from",
+    "hooks-path": "unset core.hooksPath (.githooks) in",
 }
 
 
@@ -12576,6 +13247,21 @@ def _purge_adopt_key(root, rel):
     return "modified"
 
 
+def _purge_unset_hooks_path(root):
+    run(["git", "config", "--unset", "core.hooksPath"], cwd=root)
+    config = root / ".git" / "config"
+    try:
+        lines = config.read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return "already gone"
+    kept = [ln for ln in lines
+            if not ln.strip().lower().startswith("hookspath")]
+    if len(kept) != len(lines):
+        config.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    return "unset"
+
+
 def _purge_apply_item(root, item):
     rel = item["path"]
     root_resolved = pathlib.Path(root).resolve()
@@ -12586,6 +13272,8 @@ def _purge_apply_item(root, item):
         raise ValueError(
             f"zh purge: refusing path outside repo root: {rel}")
     action = item["action"]
+    if action == "hooks-path":
+        return _purge_unset_hooks_path(root)
     if not path.exists():
         return "already gone"
     if action == "delete":
@@ -12651,8 +13339,9 @@ def cmd_purge(args):
     local machinery; tracked artifacts need --tracked and are staged,
     never committed, unless --commit "message" is explicit."""
     code, out = run(["git", "rev-parse", "--show-toplevel"])
-    root = pathlib.Path(out.strip()) if code == 0 and out.strip() \
-        else pathlib.Path.cwd()
+    top = out.strip().splitlines()[0].strip() if out.strip() else ""
+    root = pathlib.Path(top) if code == 0 and top \
+        and pathlib.Path(top).is_dir() else pathlib.Path.cwd()
     commit_msg = getattr(args, "commit", None)
     tracked_flag = getattr(args, "tracked", False) or bool(commit_msg)
     execute = getattr(args, "yes", False) or bool(commit_msg)
@@ -12914,35 +13603,97 @@ def _print_no_pin_error(root):
           "zh update --local runs", file=sys.stderr)
 
 
+_CI_PIN_RE = re.compile(r"slopthreshold==\d[\w.!+-]*")
+
+
+def _ci_pin_files(root):
+    """Workflow/pipeline files carrying a baked slopthreshold pin
+    (semi-smelly CI pip-installs zh; the pin lives in YAML)."""
+    candidates = []
+    workflows = root / WORKFLOWS_DIR
+    if workflows.is_dir():
+        candidates += sorted(workflows.glob("*.yml"))
+        candidates += sorted(workflows.glob("*.yaml"))
+    candidates += sorted(root.glob("azure-pipelines*.yml"))
+    candidates += sorted(root.glob("azure-pipelines*.yaml"))
+    return [path for path in candidates
+            if _CI_PIN_RE.search(path.read_text(
+                encoding="utf-8", errors="ignore"))]
+
+
+def _rewrite_ci_pins(root, target):
+    """Move every baked CI slopthreshold pin to target; returns
+    the repo-relative files changed."""
+    changed = []
+    for path in _ci_pin_files(root):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        rewritten = _CI_PIN_RE.sub(f"slopthreshold=={target}", text)
+        if rewritten != text:
+            path.write_text(rewritten, encoding="utf-8", newline="\n")
+            changed.append(path.relative_to(root).as_posix())
+    return changed
+
+
+def _repo_root():
+    code, out = run(["git", "rev-parse", "--show-toplevel"])
+    top = out.strip().splitlines()[0].strip() if out.strip() else ""
+    if code == 0 and top and pathlib.Path(top).is_dir():
+        return pathlib.Path(top)
+    return pathlib.Path.cwd()
+
+
+def _pin_hashes_for(text, target):
+    """(hashes, error) for moving a possibly hash-pinned pin."""
+    if not _pin_is_hashed(text):
+        return None, None
+    hashes = _fetch_pypi_hashes(target)
+    if hashes:
+        return hashes, None
+    return None, (f"zh update --local: {REQ_TOOLS_NAME} is "
+                  f"hash-pinned and hashes for slopthreshold=="
+                  f"{target} could not be fetched from PyPI; "
+                  "stopping rather than writing an unhashed pin")
+
+
+def _update_ci_pins_only(root, target):
+    """Semi-smelly shape: no local pin file, CI YAML carries it."""
+    changed = _rewrite_ci_pins(root, target)
+    if not changed:
+        _print_no_pin_error(root)
+        return 2
+    print(f"CI pin updated to slopthreshold=={target} in: "
+          + ", ".join(changed)
+          + " (no local pin file; commit the workflow diff)")
+    return 0
+
+
 def cmd_update_local(args):
     """Explicit local pin update: never automatic, never from the
-    wrapper/adopt/doctor. Target is --to, else the global version."""
-    code, out = run(["git", "rev-parse", "--show-toplevel"])
-    root = pathlib.Path(out.strip()) if code == 0 and out.strip() \
-        else pathlib.Path.cwd()
+    wrapper/adopt/doctor. Target is --to, else the global version.
+    Semi-smelly CI pins baked into workflow YAML move with it, so
+    CI never grades with the old version after a release."""
+    root = _repo_root()
     req = root / REQ_TOOLS_NAME
-    if not req.is_file():
+    if not req.is_file() and not _ci_pin_files(root):
         _print_no_pin_error(root)
         return 2
     target = _update_local_target(args)
     if target is None:
         return 2
+    if not req.is_file():
+        return _update_ci_pins_only(root, target)
     old = _pinned_zh_version(root)
     if old == target:
-        print(f"local pin already slopthreshold=={target}; "
-              "nothing to do")
+        changed = _rewrite_ci_pins(root, target)
+        detail = ("CI pin updated in: " + ", ".join(changed)
+                  if changed else "nothing to do")
+        print(f"local pin already slopthreshold=={target}; {detail}")
         return 0
     text = req.read_text(encoding="utf-8")
-    hashes = None
-    if _pin_is_hashed(text):
-        hashes = _fetch_pypi_hashes(target)
-        if not hashes:
-            print(f"zh update --local: {REQ_TOOLS_NAME} is "
-                  f"hash-pinned and hashes for slopthreshold=="
-                  f"{target} could not be fetched from PyPI; "
-                  "stopping rather than writing an unhashed pin",
-                  file=sys.stderr)
-            return 2
+    hashes, hash_error = _pin_hashes_for(text, target)
+    if hash_error:
+        print(hash_error, file=sys.stderr)
+        return 2
     rewritten = _rewrite_pin(text, target, hashes)
     if rewritten is None:
         print(f"zh update --local: no slopthreshold line in {req}",
@@ -12958,6 +13709,10 @@ def cmd_update_local(args):
         return 2
     print(f"local pin updated: slopthreshold "
           f"{old or 'unpinned'} -> {target}; .venv-tools reinstalled")
+    changed = _rewrite_ci_pins(root, target)
+    if changed:
+        print("CI pin updated in: " + ", ".join(changed)
+              + " (commit the workflow diff with the pin)")
     _print_pin_visibility(root)
     return 0
 
@@ -13061,9 +13816,38 @@ def _doctor_pin_row():
         if line.startswith(PIN_PREFIX):
             pin = line.split("==", 1)[1].strip()
     installed = _zh_version() or "unknown"
+    suffix = _pin_row_notes(pin)
     if pin and pin == installed:
-        return result("pin", "pass", f"slopthreshold=={pin}")
-    return result("pin", "skip", f"pinned {pin or 'unpinned'}, installed {installed} - run scripts/install-tools.sh")
+        return result("pin", "pass", f"slopthreshold=={pin}{suffix}")
+    return result("pin", "skip", f"pinned {pin or 'unpinned'}, installed {installed} - run scripts/install-tools.sh{suffix}")
+
+
+def _pin_row_notes(pin):
+    """Beta-trap, global-lag and CI-skew notes for the pin row."""
+    notes = []
+    if pin and re.search(r"(dev|rc|a|b)\d+$", pin):
+        notes.append(
+            "prerelease pin: only the exact pin "
+            f"slopthreshold=={pin} installs it - pip --pre and "
+            "the zheaisnsaabn meta-package resolve the latest "
+            "stable instead")
+    global_version = _global_zh_version()
+    if pin and global_version and pin != global_version:
+        notes.append(
+            f"global zh is {global_version}; zh update --local "
+            "moves this pin (and any CI workflow pin) to it")
+    ci_pins = set()
+    for path in _ci_pin_files(pathlib.Path.cwd()):
+        ci_pins.update(_CI_PIN_RE.findall(path.read_text(
+            encoding="utf-8", errors="ignore")))
+    skewed = sorted(p for p in ci_pins
+                    if pin and p != f"slopthreshold=={pin}")
+    if skewed:
+        notes.append(
+            "CI workflow pin(s) " + ", ".join(skewed)
+            + " differ from the local pin - zh update --local "
+            "rewrites them together")
+    return ("; " + "; ".join(notes)) if notes else ""
 
 
 class _HookArgs:
@@ -13085,7 +13869,7 @@ REVIEW_PACK_MAX_BYTES = 60000
 _CODE_SUFFIXES = {".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
                   ".java", ".sql", ".yml", YAML_SUFFIX, JSON_SUFFIX,
                   CSPROJ_SUFFIX, PROPS_SUFFIX, ".targets", ".sh"}
-_LOCKFILE_NAMES = {"package-lock.json", "packages.lock.json", "uv.lock",
+_LOCKFILE_NAMES = {PACKAGE_LOCK_JSON, PACKAGES_LOCK_JSON, "uv.lock",
                    "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock"}
 _SECRET_NAME_RE = re.compile(
     r"(^\.env|\.pem$|\.key$|id_(rsa|ed25519|ecdsa)|credentials|"
@@ -13710,6 +14494,7 @@ def _build_parser():
     ap.add_argument("--template", choices=list(ADOPT_TEMPLATES), help="adopt: feature-group preset (stealth|minimal|full); non-interactive agent path")
     ap.add_argument("--smell", choices=list(ADOPT_SMELLS), help="adopt: where artifacts live (smelly|semi-smelly|non-smelly)")
     ap.add_argument("--interactive", action="store_true", help="adopt: open the checkbox feature editor (TTY)")
+    ap.add_argument("--skip-group", action="append", metavar="GROUP", help="adopt: turn a feature group off non-interactively (repeatable, comma-separated ids allowed)")
     ap.add_argument("--profile", action="append", metavar="NAME", help="adopt: copy this package profile whole (repeatable; project profiles/, then ~/.zh/profiles/, then built-in)")
     ap.add_argument("--update", action="store_true", help="adopt --profile: re-copy the profile from its source (hand-edited copies need --force)")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written); self-install: overwrite a non-wrapper zh on PATH")
@@ -13787,9 +14572,11 @@ def _dispatch(args):
     if args.command == "review-pack":
         return review_pack(args)
     if args.command in GRANULAR:
-        return emit([GRANULAR[args.command](args)], args.json)
+        return emit(_diff_downgrade(
+            [GRANULAR[args.command](args)], args), args.json)
     names = _composite_names(args)
-    return emit([GRANULAR[n](args) for n in names], args.json)
+    return emit(_diff_downgrade(
+        [GRANULAR[n](args) for n in names], args), args.json)
 
 
 def main(argv=None):
