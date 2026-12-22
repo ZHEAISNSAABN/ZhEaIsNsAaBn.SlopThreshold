@@ -64,3 +64,85 @@ class RequiredChecksTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MainTests(unittest.TestCase):
+    def run_main(self, env):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            full_env = dict(env)
+            full_env["GITHUB_OUTPUT"] = str(Path(tmp) / "out")
+            full_env["GITHUB_STEP_SUMMARY"] = str(Path(tmp) / "sum")
+            with mock.patch.dict(os.environ, full_env, clear=True):
+                self.assertEqual(direction.main(), 0)
+            return Path(full_env["GITHUB_OUTPUT"]).read_text(encoding="utf-8")
+
+    def test_push_writes_full_mode(self):
+        out = self.run_main({"GITHUB_EVENT_NAME": "push"})
+        self.assertIn("mode=full", out)
+        self.assertIn('sonar_runner=["self-hosted", "home"]', out)
+
+    def test_proven_sync_writes_sync_mode_and_ubuntu_runner(self):
+        from unittest import mock
+        env = {"GITHUB_EVENT_NAME": "pull_request", "HEAD_REF": "Prod",
+               "BASE_REF": "Dev", "HEAD_SHA": "a" * 40,
+               "BASE_SHA": "b" * 40, "HEAD_REPO": "o/r",
+               "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "x",
+               "GITHUB_RUN_ID": "999"}
+        green = [{"name": name, "conclusion": "success",
+                  "details_url": "https://github.com/o/r/actions/runs/111/job/1"}
+                 for name in direction.REQUIRED_CHECKS]
+        with mock.patch.object(direction, "_git_ok", return_value=True), \
+                mock.patch.object(direction, "_fetch_check_runs",
+                                  return_value=green):
+            out = self.run_main(env)
+        self.assertIn("mode=sync", out)
+        self.assertIn('sonar_runner="ubuntu-latest"', out)
+
+    def test_proof_error_falls_back_to_full(self):
+        from unittest import mock
+        env = {"GITHUB_EVENT_NAME": "pull_request", "HEAD_REF": "Prod",
+               "BASE_REF": "Dev", "HEAD_SHA": "a" * 40,
+               "BASE_SHA": "b" * 40, "HEAD_REPO": "o/r",
+               "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "x"}
+        with mock.patch.object(direction, "_git_ok",
+                               side_effect=RuntimeError("boom")):
+            out = self.run_main(env)
+        self.assertIn("mode=full", out)
+
+
+class HelperTests(unittest.TestCase):
+    def test_fetch_rejects_unvalidated_parts(self):
+        with self.assertRaises(ValueError):
+            direction._fetch_check_runs("o/r;rm", "a" * 40, "x")
+        with self.assertRaises(ValueError):
+            direction._fetch_check_runs("o/r", "not-a-sha", "x")
+
+    def test_git_ok_without_git(self):
+        from unittest import mock
+        with mock.patch.object(direction.shutil, "which", return_value=None):
+            self.assertFalse(direction._git_ok("status"))
+
+    def test_git_ok_reports_exit_code(self):
+        from unittest import mock
+        done = mock.Mock(returncode=0)
+        with mock.patch.object(direction.shutil, "which",
+                               return_value="/usr/bin/git"), \
+                mock.patch.object(direction.subprocess, "run",
+                                  return_value=done):
+            self.assertTrue(direction._git_ok("status"))
+
+
+class FetchTests(unittest.TestCase):
+    def test_fetch_pages_until_short_batch(self):
+        import io
+        import json
+        from unittest import mock
+        payload = json.dumps({"check_runs": [{"name": "x"}]}).encode()
+        with mock.patch.object(direction.urllib.request, "urlopen",
+                               return_value=io.BytesIO(payload)):
+            runs = direction._fetch_check_runs("o/r", "a" * 40, "token")
+        self.assertEqual(runs, [{"name": "x"}])
