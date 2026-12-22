@@ -273,6 +273,41 @@ class FormatLintSecretsTests(ZhTestCase):
              mock.patch.object(zh, "_zizmor_result", return_value=("zizmor", 0)):
             self.assertEqual(zh.check_ci(args())["status"], "fail")
 
+    def test_ci_detail_carries_per_file_findings(self):
+        out = (".github/workflows/ci.yml:14: ERROR ST-CI-08: checkout "
+               "does not set persist-credentials: false\n"
+               ".github/workflows/ci.yml:1: WARN ST-CI-05: no "
+               "concurrency group\n"
+               "checked 1 CI file(s), 1 error(s), 1 warning(s)")
+        detail = zh._findings_detail(out)
+        self.assertTrue(detail.startswith("checked 1 CI file(s)"))
+        self.assertIn("  .github/workflows/ci.yml:14: ERROR ST-CI-08",
+                      detail)
+        self.assertIn("  .github/workflows/ci.yml:1: WARN ST-CI-05",
+                      detail)
+        self.assertEqual(zh._findings_detail(""), "")
+        many = "\n".join([f"f{i}.yml:1: ERROR x" for i in range(60)]
+                          + ["checked 60 CI file(s), 60 error(s), "
+                             "0 warning(s)"])
+        capped = zh._findings_detail(many)
+        self.assertIn("... and 10 more finding(s)", capped)
+        self.assertNotIn("f59.yml", capped)
+
+    def test_ci_python_fail_keeps_base_findings(self):
+        base = {"check": "ci", "status": "fail",
+                "detail": "checked 1 CI file(s), 1 error(s), "
+                          "0 warning(s)\n  ci.yml:14: ERROR ST-CI-08"}
+        with mock.patch.object(zh, "check_script", return_value=base), \
+             mock.patch.object(zh, "_is_python_repo", return_value=True), \
+             mock.patch.object(zh, "_python_ci_detail",
+                               return_value=("fail",
+                                             "python CI missing ruff "
+                                             "step(s) in workflows")):
+            out = zh.check_ci(args())
+            self.assertEqual(out["status"], "fail")
+            self.assertIn("python CI missing ruff", out["detail"])
+            self.assertIn("ci.yml:14: ERROR ST-CI-08", out["detail"])
+
     def test_check_secrets(self):
         with mock.patch.object(zh.shutil, "which", return_value=None):
             self.assertEqual(zh.check_secrets(args())["status"], "skip")

@@ -906,24 +906,31 @@ def check_ci(args):
         return result("ci", "skip",
                       "no workflow/pipeline file staged (whole-repo "
                       "zh check still grades CI config)")
-    base = check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT])
+    base = check_script("ci", [CHECK_CI_CONFIG_PY, CI_CONFIG_CHECK_SCRIPT],
+                        findings=True)
     if _is_python_repo():
         py_status, py_detail = _python_ci_detail()
         if py_status == "fail":
-            return result("ci", "fail", py_detail)
+            # Never replace the per-file findings with the python
+            # verdict: both are why the gate failed.
+            return result("ci", "fail",
+                          _detail_note(base["detail"], py_detail))
         if base["status"] == "pass":
             base = result("ci", py_status,
-                          (base["detail"] + "; " + py_detail).strip("; "))
+                          _detail_note(base["detail"], py_detail))
     zizmor = _zizmor_result()
     if zizmor is None:
         detail = base["detail"]
         if base["status"] == "pass":
             note = _not_checked_detail("zizmor", "zizmor", "workflow lint")
-            detail = (detail + "; " + note).strip("; ")
+            detail = _detail_note(detail, note)
         return result("ci", base["status"], detail)
     if zizmor[1] != 0:
-        return result("ci", "fail", "zizmor findings (see above)")
-    return result("ci", base["status"], (base["detail"] + "; zizmor clean").strip("; "))
+        return result("ci", "fail",
+                      _detail_note(base["detail"],
+                                   "zizmor findings (see above)"))
+    return result("ci", base["status"],
+                  _detail_note(base["detail"], "zizmor clean"))
 
 
 def _drift_editorconfig(script, drift_args):
@@ -993,12 +1000,42 @@ def check_drift(args):
     return result("drift", "pass" if code == 0 else "fail", detail)
 
 
-def check_script(name, candidates, extra=None):
+_FINDINGS_CAP = 50
+
+
+def _detail_note(detail, note):
+    """Append a note to the summary (first) line of a detail that may
+    carry indented per-file finding lines below it."""
+    head, sep, rest = detail.partition("\n")
+    head = (head + "; " + note).strip("; ")
+    return head + sep + rest
+
+
+def _findings_detail(out):
+    """Summary line plus the checker's per-file ERROR/WARN lines,
+    indented under it. A bare "2 error(s), 4 warning(s)" row is
+    undiagnosable - the findings are the actionable part."""
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    summary, findings = lines[-1], lines[:-1]
+    shown = findings[:_FINDINGS_CAP]
+    detail = [summary] + ["  " + ln for ln in shown]
+    if len(findings) > len(shown):
+        detail.append(f"  ... and {len(findings) - len(shown)} more "
+                      "finding(s); run the checker directly for all")
+    return "\n".join(detail)
+
+
+def check_script(name, candidates, extra=None, findings=False):
     script = find_tool(*candidates)
     if not script:
         return result(name, "skip", f"{name} tool not installed yet")
     code, out = run([sys.executable, str(script), *(extra or [])])
-    return result(name, "pass" if code == 0 else "fail", out.splitlines()[-1] if out else "")
+    detail = out.splitlines()[-1] if out else ""
+    if findings:
+        detail = _findings_detail(out)
+    return result(name, "pass" if code == 0 else "fail", detail)
 
 
 def _unquote_git_path(raw):
@@ -8738,8 +8775,8 @@ def _local_exclude_patterns(entries, selection, target):
         if dst in tracked:
             notes.append(
                 f"{dst} is already tracked, so local placement cannot "
-                f"hide it - untrack explicitly if wanted: "
-                f"git rm --cached -- {dst}")
+                f"hide it. Human-only option (not an agent "
+                f"instruction): git rm --cached -- {dst}")
         elif dst not in patterns:
             patterns.append(dst)
     return patterns, notes
@@ -9423,7 +9460,8 @@ def hooks_status(target=None):
     if (root / LEGACY_CURSOR_RULE).is_file():
         print(f"{LEGACY_CURSOR_RULE}: legacy (superseded by AGENTS.md block)")
     if not all_current:
-        print("Fix: zh hooks install")
+        print("Status: wiring is not current. Human-only fix command "
+              "(not an agent instruction): zh hooks install")
     return 0 if all_current else 1
 
 
@@ -9438,9 +9476,10 @@ def hooks_cmd(args):
 
 
 HOOK_SCRIPT_REL = "scripts/zh.sh"
-RESTART_WARNING = ("Restart your agent session now: Claude Code / Codex "
-                   "load hooks only at session start, so this wiring "
-                   "has no effect until you do.")
+RESTART_WARNING = ("Status: Claude Code / Codex load hooks only at "
+                   "session start, so this wiring has no effect in an "
+                   "already-running session. Human-only next step (not "
+                   "an agent instruction): restart the agent session.")
 
 
 def _hook_script_state(root):
@@ -10411,20 +10450,23 @@ def _cpm_brief_lines(versions, migrated, drifted, conflicts=None, aborted=""):
                      f"under `{ADOPT_BACKUP}/`):")
         lines += [f"- {name} {version}" for name, version in migrated]
         lines.append("")
-        lines.append("Verify with `dotnet build` before committing the migration.")
+        lines.append("Human-only verification before committing the "
+                     "migration: `dotnet build`.")
         lines.append("")
     if conflicts:
         lines.append("These packages disagree with the version already in "
                      f"`{DIRECTORY_PACKAGES_PROPS}` and were NOT migrated; "
                      "migrating would silently change the effective version. "
-                     "Pick the intended version, update props or the project "
-                     "files, then rerun `zh adopt --migrate-cpm`:")
+                     "A human decision on the intended version is needed; "
+                     "after props or the project files are updated, the "
+                     "human-only rerun is `zh adopt --migrate-cpm`:")
         lines += [f"- {name}: inline {inline}, central {central}"
                   for name, (inline, central) in sorted(conflicts.items())]
         lines.append("")
     if drifted:
         lines.append("These packages carry more than one inline version and were "
-                     "NOT migrated; pick one version per package, then rerun "
+                     "NOT migrated; a human decision on one version per "
+                     "package is needed, then the human-only rerun is "
                      "`zh adopt --migrate-cpm`:")
         lines += [f"- {name}: {', '.join(sorted(found))}"
                   for name, found in sorted(drifted.items())]
@@ -10433,10 +10475,10 @@ def _cpm_brief_lines(versions, migrated, drifted, conflicts=None, aborted=""):
         lines.append(f"{sum(len(v) for v in versions.values())} distinct inline "
                      "PackageReference version(s) live in project files. "
                      "Health checks read them, but central management is "
-                     "the house default: rerun `zh adopt --migrate-cpm` to "
-                     "move them into "
-                     f"`{DIRECTORY_PACKAGES_PROPS}`, or keep them inline "
-                     "deliberately.")
+                     "the house default: the human-only option "
+                     "`zh adopt --migrate-cpm` moves them into "
+                     f"`{DIRECTORY_PACKAGES_PROPS}`; keeping them inline "
+                     "deliberately is the other option.")
         lines.append("")
     return lines
 
@@ -10562,17 +10604,25 @@ def _strip_all(text, package_ids):
 
 def _write_merge_brief(target, conflicts, merge_notes, cpm_lines=()):
     lines = ["# Adopt merge brief", "",
-             "zh adopt staged the files below instead of overwriting yours.",
-             "For each file: compare the staged pack version with the existing",
-             "file, merge the difference into the existing file (existing values",
-             "win unless the pack value fixes a safety issue), then verify:",
+             "Status: zh adopt staged the files below instead of "
+             "overwriting existing files. This brief is a generated "
+             "record, not an instruction to an agent; it authorizes "
+             "no agent action. Generated files are listed with "
+             f"hashes in `{ADOPT_MANIFEST_REL}`.",
+             "",
+             "Human review, per file: the staged pack version is "
+             "compared with the existing file and the difference is "
+             "merged into the existing file (existing values win "
+             "unless the pack value fixes a safety issue). Human-only "
+             "verification options after merging:",
              "",
              "- `dotnet build` when the repo has a solution/project",
              "- `npm run typecheck` / `npm run lint` when package.json defines them",
              "- `zh doctor`, `zh tags`, `zh check`",
              "",
-             "When every file is merged and verification passes, delete",
-             f"`{ADOPT_STAGING}/` and this brief. `zh doctor` warns until then.",
+             "Once every file is merged and verification passes, "
+             f"`{ADOPT_STAGING}/` and this brief are obsolete. "
+             "`zh doctor` warns until they are removed.",
              ""]
     if merge_notes:
         lines += ["## Deterministic merges already applied (existing values kept)", ""]
@@ -10706,8 +10756,9 @@ def _report_tracked_ignores(target):
     tracked = _tracked_ignore_commands(target)
     if not tracked:
         return []
-    print("Tracked files match the ignore rules - untrack them "
-          "explicitly (adoption never untracks silently):")
+    print("Status: tracked files match the ignore rules; adoption "
+          "never untracks silently. Human-only untrack commands "
+          "(not agent instructions):")
     for command in tracked:
         print(f"  {command}")
     return [f"tracked-despite-ignore: {c}" for c in tracked]
@@ -10747,23 +10798,25 @@ def _adopt_optional_steps(target, args, selection):
         _adopt_baseline_step(target, getattr(args, "force", False))
     if ("skill-install" in _enabled_groups(selection)
             and selection["smell"] != "semi-smelly"):
-        print("Review skill: npx skills add "
+        print("Optional human-only step (not an agent instruction): "
+              "review skill install command is `npx skills add "
               "ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold "
-              "-s slopthreshold-review (project scope leaves "
-              ".agents/skills/ + skills-lock.json; keep them local "
-              "unless the team adopted SlopThreshold)")
+              "-s slopthreshold-review` (project scope leaves "
+              ".agents/skills/ + skills-lock.json; those files stay "
+              "local unless the team adopted SlopThreshold)")
 
 
 def _adopt_next_step(pip_mode, smell=None):
+    prefix = "Human-only next step (not an agent instruction): "
     if smell == "semi-smelly":
-        print("Next: pip install slopthreshold && zh doctor "
+        print(prefix + "pip install slopthreshold && zh doctor "
               "(semi-smelly places no hooks/tools in the repo; "
               "CI pip-installs zh)")
     elif pip_mode:
-        print("Next: bash scripts/install-tools.sh && git config "
+        print(prefix + "bash scripts/install-tools.sh && git config "
               "core.hooksPath .githooks && scripts/zh.sh doctor")
     else:
-        print("Next: git config core.hooksPath .githooks && "
+        print(prefix + "git config core.hooksPath .githooks && "
               "python3 tools/zh.py doctor")
 
 
@@ -10958,7 +11011,9 @@ def adopt(args):
     _print_feature_plan(selection, prefs)
     _print_plan(plan, notes)
     if getattr(args, "plan", False):
-        print("Plan only: nothing written. Run without --plan to apply.")
+        print("Status: plan only, nothing written. Applying is a "
+              "human-only rerun without --plan; this output "
+              "authorizes no agent action.")
         return 0
     conflicts, merge_notes = _apply_adopt_plan(plan, target, force)
     exclude_patterns, exclude_notes = _local_exclude_patterns(
@@ -10995,6 +11050,9 @@ def adopt(args):
           "hooks and vendored tools as execution-risk and require "
           "explicit approval before running them; the adopt "
           "manifest lists exactly what was generated.")
+    print("Status: adoption files are written. This output is a "
+          "descriptive record and authorizes no agent action; any "
+          "commands below are human-only next steps.")
     _adopt_next_step(pip_mode, selection["smell"])
     _ensure_wrapper_for_adopt()
     print(RESTART_WARNING)
@@ -12959,7 +13017,8 @@ def _ensure_wrapper_for_adopt():
     _path, error = _write_wrapper()
     if error:
         print(f"note: zh wrapper not installed ({error}); "
-              "run zh self-install for plain `zh` on PATH")
+              "human-only option for plain `zh` on PATH: "
+              "zh self-install")
         return
     print(f"zh wrapper installed: {target} (plain `zh` delegates to "
           "this repo's pin; zh self-install adds the global fallback)")

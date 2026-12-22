@@ -227,10 +227,11 @@ writing anything:
 - **CONFLICT** files — an existing `global.json`, `nuget.config`,
   project guide, or any file with uncommitted changes — are staged
   under `.slopthreshold/adopt-staging/` with a merge brief at
-  `.slopthreshold/ADOPT-MERGE.md`. Merge them (your AI assistant can
-  work from the brief), verify with `dotnet build` / `zh doctor` /
-  `zh check`, then delete the staging folder; `zh doctor` warns
-  until you do.
+  `.slopthreshold/ADOPT-MERGE.md`. The brief is a generated record
+  for human review, not an instruction to an agent. After a human
+  merges them, human-only verification options are `dotnet build` /
+  `zh doctor` / `zh check`; the staging folder is then obsolete,
+  and `zh doctor` warns until it is removed.
 
 Adopt also records a violation baseline in
 `.slopthreshold/baseline.json`: pre-existing chars/format/health debt is
@@ -365,9 +366,12 @@ file changed or went missing since adopt (rerun adopt to refresh);
 the manifest is local state, excluded like the baseline, and
 `zh purge` removes it.
 
-Restart your agent session after adopting: Claude Code and Codex load
-hooks only at session start, so wiring written mid-session has no
-effect until you do.
+Adopt output is descriptive: it reports what was written and
+labels any follow-up commands as human-only next steps, so an
+agent runtime does not need a security override to finish reading
+it. Claude Code and Codex load hooks only at session start, so
+wiring written mid-session has no effect in an already-running
+session; restarting the session is a human-only next step.
 
 The frontend pack installs only when a Node/Angular app is detected
 (or with `zh adopt frontend`). `--force` restores overwrite behavior

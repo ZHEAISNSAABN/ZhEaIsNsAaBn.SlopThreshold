@@ -1,6 +1,8 @@
 """Adopt manifest: generated files + hashes, doctor drift, purge."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -81,6 +83,44 @@ class AdoptManifestTests(unittest.TestCase):
     def test_manifest_is_local_state(self):
         self.assertIn(zh.ADOPT_MANIFEST_REL,
                       zh._LOCAL_STATE_PATTERNS)
+
+
+    def test_adopt_output_is_descriptive_human_only(self):
+        for pip_mode, smell in ((False, "semi-smelly"),
+                                (True, "smelly"), (False, "smelly")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                zh._adopt_next_step(pip_mode, smell)
+            text = out.getvalue()
+            self.assertIn("Human-only next step", text)
+            self.assertIn("not an agent instruction", text)
+            self.assertNotIn("Next:", text)
+        self.assertIn("Human-only next step", zh.RESTART_WARNING)
+        self.assertNotIn("Restart your agent session now",
+                         zh.RESTART_WARNING)
+
+    def test_merge_brief_is_record_with_manifest_reference(self):
+        zh._write_merge_brief(
+            self.root, [{"dst": "global.json", "notes": []}], [])
+        brief = (self.root / zh.ADOPT_BRIEF).read_text(
+            encoding="utf-8")
+        self.assertIn("generated record", brief)
+        self.assertIn("authorizes", brief)
+        self.assertIn(zh.ADOPT_MANIFEST_REL, brief)
+        self.assertIn("Human review", brief)
+        self.assertNotIn("For each file: compare", brief)
+
+    def test_cpm_brief_wording_is_descriptive(self):
+        lines = zh._cpm_brief_lines(
+            {"Pkg": {"1.0", "2.0"}}, [("Other", "1.0")],
+            {"Pkg": {"1.0", "2.0"}},
+            {"Clash": ("1.0", "2.0")})
+        text = "\n".join(lines)
+        self.assertIn("Human-only verification", text)
+        self.assertIn("human decision", text)
+        self.assertIn("rerun is `zh adopt --migrate-cpm`", text)
+        self.assertNotIn("Verify with", text)
+        self.assertNotIn("Pick the intended", text)
 
 
 if __name__ == "__main__":
