@@ -149,6 +149,9 @@ VENV_TOOLS_DIR = ".venv-tools"
 VENV_DIR = ".venv"
 GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
+PACKAGES_LOCK_JSON = "packages.lock.json"
+PACKAGE_LOCK_JSON = "package-lock.json"
+SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
@@ -8071,7 +8074,7 @@ FEATURE_GROUPS = (
         "lockfiles",
         "Tool pin file (requirements-tools.txt); lockfiles stay agreed, "
         "never surprise-written",
-        (REQ_TOOLS_NAME, "packages.lock.json", "package-lock.json"),
+        (REQ_TOOLS_NAME, PACKAGES_LOCK_JSON, PACKAGE_LOCK_JSON),
         semi="local", non_smelly="local",
         templates=(False, True, True)),
     _feature_group(
@@ -8094,7 +8097,7 @@ FEATURE_GROUPS = (
          CLAUDE_MD_NAME, ".agents/skills/slopthreshold-review",
          ".agents/skills/slopthreshold-review-sonar",
          ".agents/skills/slopthreshold-review-zheaisnsaabn",
-         "skills-lock.json"),
+         SKILLS_LOCK_JSON),
         semi="skipped", non_smelly="local",
         templates=(False, False, True)),
     # Semi-smelly commits this group: mypy.ini + the exemptions
@@ -8684,10 +8687,11 @@ def _apply_skip_groups(selection, args):
 # git tracks them: writing one locally still changes the build, so
 # non-smelly adoption refuses them outright (stealth integrity).
 _BUILD_INPUT_NAMES = {
-    ".editorconfig", "directory.build.props",
-    "directory.build.targets", "directory.packages.props",
-    "global.json", "nuget.config", "packages.lock.json",
-    "package-lock.json", "ruff.toml", "package.json",
+    EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS.lower(),
+    DIRECTORY_BUILD_TARGETS.lower(),
+    DIRECTORY_PACKAGES_PROPS.lower(),
+    GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, PACKAGES_LOCK_JSON,
+    PACKAGE_LOCK_JSON, RUFF_TOML, PACKAGE_JSON,
     "tsconfig.json", "tsconfig.app.json", "tsconfig.base.json",
     "tsconfig.spec.json", "eslint.config.mjs",
     "check-lockfile.mjs", "health-gate.json",
@@ -9650,7 +9654,7 @@ def _semi_banned(dst):
     dst = dst.replace("\\", "/")
     if dst.startswith(_SEMI_BANNED_PREFIXES):
         return True
-    if dst in (CLAUDE_MD_NAME, AGENTS_MD_NAME, "skills-lock.json"):
+    if dst in (CLAUDE_MD_NAME, AGENTS_MD_NAME, SKILLS_LOCK_JSON):
         return True
     return dst.startswith("tools/")
 
@@ -11049,6 +11053,15 @@ def _doctor_manifest_row():
 
 
 
+def _adopt_cpm_lines(target, args, selection):
+    if selection["smell"] == "non-smelly" \
+            and getattr(args, "migrate_cpm", False):
+        print("note: --migrate-cpm refused in non-smelly adoption "
+              "(it rewrites tracked project files)")
+        return []
+    return _adopt_cpm_step(target, args)
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -11105,13 +11118,7 @@ def adopt(args):
         print(f"note: {note}")
     merge_notes += legacy_notes
     merge_notes += _report_tracked_ignores(target)
-    if selection["smell"] == "non-smelly" \
-            and getattr(args, "migrate_cpm", False):
-        print("note: --migrate-cpm refused in non-smelly adoption "
-              "(it rewrites tracked project files)")
-        cpm_lines = []
-    else:
-        cpm_lines = _adopt_cpm_step(target, args)
+    cpm_lines = _adopt_cpm_lines(target, args, selection)
     _adopt_language_step(target)
     _adopt_optional_steps(target, args, selection)
     if conflicts or merge_notes or cpm_lines:
@@ -12424,9 +12431,9 @@ def _purge_profile_items(root, items, seen, tracked_paths):
 _PURGE_LEFTOVER_PATTERNS = (
     EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS,
     DIRECTORY_PACKAGES_PROPS, GLOBAL_JSON_NAME, NUGET_CONFIG_NAME,
-    RUFF_TOML, "packages.lock.json", "package-lock.json",
+    RUFF_TOML, PACKAGES_LOCK_JSON, PACKAGE_LOCK_JSON,
     CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL, AGENTS_MD_NAME,
-    CLAUDE_MD_NAME, "skills-lock.json", ".agents/skills/*",
+    CLAUDE_MD_NAME, SKILLS_LOCK_JSON, ".agents/skills/*",
     ADOPT_STAGING, ADOPT_BACKUP, ADOPT_BRIEF, BASELINE_REL,
     ".slopthreshold/health-cache.json",
 )
@@ -12700,6 +12707,21 @@ def _purge_adopt_key(root, rel):
     return "modified"
 
 
+def _purge_unset_hooks_path(root):
+    run(["git", "config", "--unset", "core.hooksPath"], cwd=root)
+    config = root / ".git" / "config"
+    try:
+        lines = config.read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return "already gone"
+    kept = [ln for ln in lines
+            if not ln.strip().lower().startswith("hookspath")]
+    if len(kept) != len(lines):
+        config.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    return "unset"
+
+
 def _purge_apply_item(root, item):
     rel = item["path"]
     root_resolved = pathlib.Path(root).resolve()
@@ -12711,19 +12733,7 @@ def _purge_apply_item(root, item):
             f"zh purge: refusing path outside repo root: {rel}")
     action = item["action"]
     if action == "hooks-path":
-        run(["git", "config", "--unset", "core.hooksPath"], cwd=root)
-        config = root / ".git" / "config"
-        try:
-            lines = config.read_text(
-                encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return "already gone"
-        kept = [ln for ln in lines
-                if not ln.strip().lower().startswith("hookspath")]
-        if len(kept) != len(lines):
-            config.write_text("\n".join(kept) + "\n",
-                              encoding="utf-8")
-        return "unset"
+        return _purge_unset_hooks_path(root)
     if not path.exists():
         return "already gone"
     if action == "delete":
@@ -13225,7 +13235,7 @@ REVIEW_PACK_MAX_BYTES = 60000
 _CODE_SUFFIXES = {".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
                   ".java", ".sql", ".yml", YAML_SUFFIX, JSON_SUFFIX,
                   CSPROJ_SUFFIX, PROPS_SUFFIX, ".targets", ".sh"}
-_LOCKFILE_NAMES = {"package-lock.json", "packages.lock.json", "uv.lock",
+_LOCKFILE_NAMES = {PACKAGE_LOCK_JSON, PACKAGES_LOCK_JSON, "uv.lock",
                    "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock"}
 _SECRET_NAME_RE = re.compile(
     r"(^\.env|\.pem$|\.key$|id_(rsa|ed25519|ecdsa)|credentials|"
