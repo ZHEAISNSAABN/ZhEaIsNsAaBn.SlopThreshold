@@ -13566,6 +13566,14 @@ def _rewrite_ci_pins(root, target):
     return changed
 
 
+def _repo_root():
+    code, out = run(["git", "rev-parse", "--show-toplevel"])
+    top = out.strip().splitlines()[0].strip() if out.strip() else ""
+    if code == 0 and top and pathlib.Path(top).is_dir():
+        return pathlib.Path(top)
+    return pathlib.Path.cwd()
+
+
 def _pin_hashes_for(text, target):
     """(hashes, error) for moving a possibly hash-pinned pin."""
     if not _pin_is_hashed(text):
@@ -13596,10 +13604,7 @@ def cmd_update_local(args):
     wrapper/adopt/doctor. Target is --to, else the global version.
     Semi-smelly CI pins baked into workflow YAML move with it, so
     CI never grades with the old version after a release."""
-    code, out = run(["git", "rev-parse", "--show-toplevel"])
-    top = out.strip().splitlines()[0].strip() if out.strip() else ""
-    root = pathlib.Path(top) if code == 0 and top \
-        and pathlib.Path(top).is_dir() else pathlib.Path.cwd()
+    root = _repo_root()
     req = root / REQ_TOOLS_NAME
     if not req.is_file() and not _ci_pin_files(root):
         _print_no_pin_error(root)
