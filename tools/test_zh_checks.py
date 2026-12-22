@@ -610,7 +610,7 @@ class AdoptTests(ZhTestCase):
         buf = io.StringIO()
         with mock.patch.object(zh, "pack_source", return_value=root), \
                 contextlib.redirect_stdout(buf):
-            self.assertEqual(zh.adopt(args(kind="app")), 0)
+            self.assertEqual(zh.adopt(args(kind="app", template="full", smell="smelly")), 0)
         self.assertTrue((target / ".editorconfig").is_file())
         self.assertTrue((target / "eslint.config.mjs").is_file())
         self.assertTrue((target / "docs" / zh.STYLE_GUIDE_MD).is_file())
@@ -625,7 +625,7 @@ class AdoptTests(ZhTestCase):
         os.chdir(target)
         with mock.patch.object(zh, "pack_source", return_value=root), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(zh.adopt(args(kind="frontend")), 0)
+            self.assertEqual(zh.adopt(args(kind="frontend", template="full", smell="smelly")), 0)
         self.assertFalse((target / ".editorconfig").exists())
         self.assertTrue((target / "eslint.config.mjs").is_file())
 

@@ -26,3 +26,24 @@ generated from the pinned zh templates and stay out of git:
 `zh hooks install` recreates them after cloning (`scripts/install-tools.sh`
 runs it), `zh hooks status` reports present/missing/stale, and
 `zh doctor` verifies them against the pin.
+
+## Diff truth
+
+In `--diff` and `--staged` mode, whole-repo checks (ci, tags, health,
+agent-config, drift, and friends) grade the change, not repo history:
+a failure that touches only untouched files is reported as a
+non-blocking `WARN` labelled pre-existing, while a failure in a file
+the diff touches still blocks. Whole-repo `zh check` without `--diff`
+still fails on that debt. The pre-push hook runs `zh pr --diff`, so
+pre-existing failures never block a push. Setting
+`"hook_scope": "whole-file"` in zh.json restores strict grading.
+
+Health debt can be bootstrapped without adopt:
+`zh baseline bootstrap-health --reason "why"` records the current
+NuGet pins in `.slopthreshold/baseline.json`; health then grades only
+pins added or moved after bootstrap (`zh health --full` grades all).
+Health never scans `.slopthreshold/backup`, so saved adopt backups
+cannot create false version drift. Tracked build/test artifacts
+(`TestResult.xml`, `*.trx`, anything under `TestResults/`, `bin/`,
+`obj/`) are never baseline-grandfathered: `zh baseline` fails naming
+them until they are untracked.

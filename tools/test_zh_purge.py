@@ -262,6 +262,22 @@ class PurgeRepoTests(unittest.TestCase):
                     data["hooks"]["PostToolUse"] for h in g["hooks"]]
         self.assertEqual(commands, ["my-own-hook"])
 
+    def test_purge_leftovers_and_hooks_path(self):
+        self._prefs("stealth", "non-smelly")
+        self._write("Directory.Build.props", "<Project />\n")
+        self._write("global.json", "{}\n")
+        self._write(".slopthreshold/health-cache.json", "{}\n")
+        _git(self.root, "config", "core.hooksPath", ".githooks")
+        code, _out = self._purge(yes=True)
+        self.assertEqual(code, 0)
+        self.assertFalse((self.root / "Directory.Build.props").exists())
+        self.assertFalse((self.root / "global.json").exists())
+        self.assertFalse(
+            (self.root / ".slopthreshold/health-cache.json").exists())
+        config = (self.root / ".git" / "config").read_text(
+            encoding="utf-8")
+        self.assertNotIn("hooksPath", config)
+
 
 if __name__ == "__main__":
     unittest.main()

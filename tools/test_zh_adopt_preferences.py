@@ -136,7 +136,8 @@ class RegistryTests(unittest.TestCase):
     def test_stealth_template_has_no_visible_machinery_groups(self):
         decisions = zh._template_decisions("stealth")
         for gid in ("ci-workflows", "codeowners", "dependabot",
-                    "lockfiles", "docs"):
+                    "lockfiles", "docs", "editorconfig",
+                    "skill-install"):
             self.assertFalse(decisions[gid])
         self.assertTrue(decisions["hooks-wiring"])
 
@@ -372,7 +373,11 @@ class AdoptIntegrationTests(unittest.TestCase):
         exclude = (target / ".git" / "info" / "exclude").read_text(
             encoding="utf-8")
         self.assertIn("zh.json", exclude)
-        self.assertIn(".claude/settings.json", exclude)
+        self.assertFalse((target / ".claude").exists())
+        self.assertFalse((target / ".editorconfig").exists())
+        self.assertFalse((target / "Directory.Build.props").exists())
+        self.assertFalse((target / "AGENTS.md").exists())
+        self.assertIn(".slopthreshold/", exclude)
         self.assertIn("docs/STYLE_GUIDE.md", exclude)
         prefs, error = zh._read_adopt_prefs(target)
         self.assertEqual(error, "")
@@ -425,6 +430,23 @@ class AdoptIntegrationTests(unittest.TestCase):
         self.assertFalse((target / "zh.json").exists())
         self.assertFalse((target / ".editorconfig").exists())
 
+    def test_skip_group_turns_groups_off(self):
+        selection = zh._selection(
+            "full", "smelly", zh._template_decisions("full"), "flags")
+        args = _args(skip_group=["editorconfig,skill-install"])
+        self.assertEqual(zh._apply_skip_groups(selection, args), "")
+        self.assertFalse(selection["decisions"]["editorconfig"])
+        self.assertFalse(selection["decisions"]["skill-install"])
+        bad = _args(skip_group=["nope"])
+        self.assertIn("unknown", zh._apply_skip_groups(selection, bad))
+
+    def test_non_smelly_guard_refuses_build_and_tracked(self):
+        target = self._adopt(_args(template="full",
+                                   smell="non-smelly"))
+        for name in (".editorconfig", "Directory.Build.props",
+                     "global.json", "nuget.config"):
+            self.assertFalse((target / name).exists(), name)
+
 
 class DoctorRowTests(unittest.TestCase):
     def setUp(self):
@@ -475,12 +497,17 @@ class DoctorRowTests(unittest.TestCase):
     def test_contract_row_passes_with_contract_present(self):
         self._write_prefs("minimal", "semi-smelly",
                           zh._template_decisions("minimal"))
-        (self.root / "docs").mkdir()
-        (self.root / "docs" / "STYLE_GUIDE.md").write_text(
-            "# Guide\n", encoding="utf-8")
-        (self.root / ".editorconfig").write_text("root = true\n",
-                                                 encoding="utf-8")
-        row = zh._doctor_contract_row()
+        contract = ["docs/STYLE_GUIDE.md", ".editorconfig",
+                    zh.LICENSES_REL, zh.API_DIFF_REL, zh.DEADCODE_REL,
+                    zh.PACKAGING_REL, zh.COMPLEXITY_REL,
+                    zh.MUTATION_REL, zh.FLAKY_REL]
+        for rel in contract:
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}\n", encoding="utf-8")
+        with mock.patch.object(zh, "_tracked_paths",
+                               return_value=set(contract)):
+            row = zh._doctor_contract_row()
         self.assertEqual(row["status"], "pass")
 
 

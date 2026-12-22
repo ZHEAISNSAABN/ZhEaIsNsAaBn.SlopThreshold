@@ -51,7 +51,7 @@ front.
 
 The review skill judges code. The `zh` CLI enforces the rules
 automatically. It needs Python 3.11 or newer. Bootstrap it once
-(2.6.1), then plain `zh` works anywhere:
+(2.7.0), then plain `zh` works anywhere:
 
 ```bash
 pipx run slopthreshold self-install
@@ -130,7 +130,20 @@ inside the repo to move its `requirements-tools.txt` pin to the
 global version (`--to X.Y.Z` for an explicit one) and reinstall
 `.venv-tools`; hash-pinned files get fresh PyPI hashes or the
 update stops. In non-smelly repos that stays invisible; otherwise
-commit the pin diff. `zh self-uninstall` removes the wrapper
+commit the pin diff. The same command rewrites baked CI workflow
+pins (`slopthreshold==X` in `.github/workflows/` or
+`azure-pipelines*.yml`, the semi-smelly shape) so local and CI
+never grade with different versions; a repo with only a CI pin and
+no local pin file is updated the same way.
+
+Beta pins are exact or nothing: a prerelease such as
+`2.6.0.dev119` sorts before the stable release, so
+`pip install --pre slopthreshold` and an unpinned
+`zheaisnsaabn` meta-package both resolve the latest stable, not
+the beta. Install a beta with the exact pin
+(`pip install "slopthreshold==2.6.0.dev119"`); `zh doctor`'s pin
+row warns when a prerelease pin or a newer global version makes
+that trap live. `zh self-uninstall` removes the wrapper
 (`--purge` also removes `~/.zh`). `zh adopt` also installs the
 wrapper if missing — it is per-user, never a repo artifact, so
 non-smelly adoption stays invisible in git.
