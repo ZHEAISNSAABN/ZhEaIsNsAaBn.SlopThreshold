@@ -9209,6 +9209,14 @@ def _local_exclude_patterns(entries, selection, target):
             patterns.append(".slopthreshold/")
     tracked = _tracked_paths(target)
     notes = []
+    if (selection["smell"] == "semi-smelly"
+            and DIRECTORY_BUILD_PROPS in local_dsts
+            and DIRECTORY_BUILD_PROPS not in tracked):
+        notes.append(
+            "parity warning: local Directory.Build.props injects "
+            "analyzers CI does not have (semi-smelly keeps it "
+            "untracked); local build proof is not CI proof - set "
+            "it aside for a CI-equivalent build")
     for dst in local_dsts:
         if dst in tracked:
             notes.append(
@@ -10339,6 +10347,36 @@ def _write_git_exclude(target, patterns):
     except OSError:
         return []
     return [f".git/info/exclude: appended {', '.join(added)}"]
+
+
+def _prune_git_exclude(target, committed_dsts):
+    """Drop stale exclude lines hiding committed gate files.
+
+    An older adoption may have excluded mypy.ini / type exemptions /
+    profile copies; semi-smelly now commits them, and a leftover
+    exclude line makes them invisible to git (passes locally,
+    fails CI). Only exact-path lines are removed."""
+    info = target / ".git" / "info"
+    exclude = info / "exclude"
+    if not committed_dsts or not exclude.is_file():
+        return []
+    try:
+        lines = exclude.read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    drop = {dst.strip("/") for dst in committed_dsts}
+    kept = [ln for ln in lines if ln.strip().strip("/") not in drop]
+    removed = [ln.strip() for ln in lines
+               if ln.strip().strip("/") in drop]
+    if not removed:
+        return []
+    try:
+        exclude.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    except OSError:
+        return []
+    return [".git/info/exclude: removed stale line(s) hiding "
+            "committed gate file(s): " + ", ".join(removed)]
 
 
 def _merge_requirements(existing, incoming):
@@ -11477,6 +11515,10 @@ def adopt(args):
     merge_notes += exclude_notes
     merge_notes += _write_git_exclude(
         target, exclude_patterns + git_exclude)
+    if selection["smell"] == "semi-smelly":
+        merge_notes += _prune_git_exclude(target, [
+            entry["dst"] for entry in entries
+            if _entry_placement(entry, "semi-smelly") == "committed"])
     merge_notes += _write_git_info_attributes(target, git_attributes)
     if _ADOPT_CONTEXT.get("neutral"):
         merge_notes += _write_git_exclude(
@@ -12098,6 +12140,41 @@ def _doctor_preferences_row():
                   f"{prefs.get('decided_in')}; all feature groups decided")
 
 
+def _semi_contract_files(root, decisions):
+    """Committed contract files for a semi-smelly adoption."""
+    contract = []
+    if decisions.get("style-guide"):
+        contract.append(f"docs/{STYLE_GUIDE_MD}")
+    if decisions.get("editorconfig"):
+        contract.append(EDITORCONFIG_NAME)
+    # Gate-required files are contract, not machinery: an enabled
+    # group whose config exists only locally passes here and fails
+    # CI, so semi-smelly commits them or the group stays off.
+    gate_files = {
+        "licenses": (LICENSES_REL,), "api-diff": (API_DIFF_REL,),
+        "deadcode": (DEADCODE_REL,), "packaging": (PACKAGING_REL,),
+        "complexity": (COMPLEXITY_REL,), "mutation": (MUTATION_REL,),
+        "flaky": (FLAKY_REL,),
+    }
+    for gid, rels in gate_files.items():
+        if decisions.get(gid):
+            contract += [rel for rel in rels if rel not in contract]
+    if decisions.get("python-types"):
+        # mypy.ini may legitimately be absent (existing checker
+        # config respected, or a Python subroot): only files that
+        # exist must be tracked.
+        contract += [rel for rel in (MYPY_INI, TYPE_EXEMPTIONS_REL)
+                     if (root / rel).is_file()
+                     and rel not in contract]
+    if decisions.get("package-profile"):
+        profiles = root / PROFILES_DIR_REL
+        if profiles.is_dir():
+            contract += sorted(
+                path.relative_to(root).as_posix()
+                for path in profiles.rglob("*") if path.is_file())
+    return contract
+
+
 def _doctor_contract_row():
     """Semi-smelly drift: committed contract vs local machinery."""
     root = pathlib.Path.cwd()
@@ -12105,17 +12182,27 @@ def _doctor_contract_row():
     if not prefs or prefs.get("smell") != "semi-smelly":
         return result("contract", "skip", "not a semi-smelly adoption")
     decisions = _recorded_decisions(prefs)
-    contract = []
-    if decisions.get("style-guide"):
-        contract.append(f"docs/{STYLE_GUIDE_MD}")
-    if decisions.get("editorconfig"):
-        contract.append(EDITORCONFIG_NAME)
+    contract = _semi_contract_files(root, decisions)
     missing = [rel for rel in contract if not (root / rel).is_file()]
     if missing:
         return result("contract", "skip",
                       "committed contract incomplete, missing: "
-                      + ", ".join(missing) + " (run zh adopt)")
+                      + ", ".join(missing) + " (run zh adopt, or "
+                      "turn the group off with --skip-group)")
     tracked = _tracked_paths(root)
+    untracked = [rel for rel in contract if rel not in tracked]
+    if untracked:
+        return result("contract", "skip",
+                      "gate-required file(s) present but untracked: "
+                      + ", ".join(untracked[:10]) + " - passes "
+                      "locally, fails CI; commit them or turn the "
+                      "group off with --skip-group")
+    parity = ""
+    if ((root / DIRECTORY_BUILD_PROPS).is_file()
+            and DIRECTORY_BUILD_PROPS not in tracked):
+        parity = ("; parity warning: local Directory.Build.props "
+                  "is untracked, so its analyzers apply locally "
+                  "but not in CI - local proof is not CI proof")
     machinery = []
     for group in FEATURE_GROUPS:
         if not decisions.get(group["id"]):
@@ -12131,10 +12218,10 @@ def _doctor_contract_row():
                       "not place it: " + ", ".join(machinery[:10])
                       + " (untrack explicitly if unwanted)")
     return result("contract", "pass",
-                  "committed contract present (zh.json"
-                  + (", " + ", ".join(contract) if contract else "")
+                  "committed contract present and tracked (zh.json"
+                  + (", " + ", ".join(contract[:6]) if contract else "")
                   + "); no Python/Claude/Codex/script machinery "
-                  "placed")
+                  "placed" + parity)
 
 
 def _doctor_baseline_row():
@@ -13448,24 +13535,71 @@ def _print_no_pin_error(root):
           "zh update --local runs", file=sys.stderr)
 
 
+_CI_PIN_RE = re.compile(r"slopthreshold==[0-9][\w.!+-]*")
+
+
+def _ci_pin_files(root):
+    """Workflow/pipeline files carrying a baked slopthreshold pin
+    (semi-smelly CI pip-installs zh; the pin lives in YAML)."""
+    candidates = []
+    workflows = root / WORKFLOWS_DIR
+    if workflows.is_dir():
+        candidates += sorted(workflows.glob("*.yml"))
+        candidates += sorted(workflows.glob("*.yaml"))
+    candidates += sorted(root.glob("azure-pipelines*.yml"))
+    candidates += sorted(root.glob("azure-pipelines*.yaml"))
+    return [path for path in candidates
+            if _CI_PIN_RE.search(path.read_text(
+                encoding="utf-8", errors="ignore"))]
+
+
+def _rewrite_ci_pins(root, target):
+    """Move every baked CI slopthreshold pin to target; returns
+    the repo-relative files changed."""
+    changed = []
+    for path in _ci_pin_files(root):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        rewritten = _CI_PIN_RE.sub(f"slopthreshold=={target}", text)
+        if rewritten != text:
+            path.write_text(rewritten, encoding="utf-8", newline="\n")
+            changed.append(path.relative_to(root).as_posix())
+    return changed
+
+
 def cmd_update_local(args):
     """Explicit local pin update: never automatic, never from the
-    wrapper/adopt/doctor. Target is --to, else the global version."""
+    wrapper/adopt/doctor. Target is --to, else the global version.
+    Semi-smelly CI pins baked into workflow YAML move with it, so
+    CI never grades with the old version after a release."""
     code, out = run(["git", "rev-parse", "--show-toplevel"])
     top = out.strip().splitlines()[0].strip() if out.strip() else ""
     root = pathlib.Path(top) if code == 0 and top \
         and pathlib.Path(top).is_dir() else pathlib.Path.cwd()
     req = root / REQ_TOOLS_NAME
-    if not req.is_file():
+    if not req.is_file() and not _ci_pin_files(root):
         _print_no_pin_error(root)
         return 2
     target = _update_local_target(args)
     if target is None:
         return 2
+    if not req.is_file():
+        changed = _rewrite_ci_pins(root, target)
+        if changed:
+            print(f"CI pin updated to slopthreshold=={target} in: "
+                  + ", ".join(changed)
+                  + " (no local pin file; commit the workflow diff)")
+            return 0
+        _print_no_pin_error(root)
+        return 2
     old = _pinned_zh_version(root)
     if old == target:
-        print(f"local pin already slopthreshold=={target}; "
-              "nothing to do")
+        changed = _rewrite_ci_pins(root, target)
+        if changed:
+            print(f"local pin already slopthreshold=={target}; "
+                  "CI pin updated in: " + ", ".join(changed))
+        else:
+            print(f"local pin already slopthreshold=={target}; "
+                  "nothing to do")
         return 0
     text = req.read_text(encoding="utf-8")
     hashes = None
@@ -13493,6 +13627,10 @@ def cmd_update_local(args):
         return 2
     print(f"local pin updated: slopthreshold "
           f"{old or 'unpinned'} -> {target}; .venv-tools reinstalled")
+    changed = _rewrite_ci_pins(root, target)
+    if changed:
+        print("CI pin updated in: " + ", ".join(changed)
+              + " (commit the workflow diff with the pin)")
     _print_pin_visibility(root)
     return 0
 
@@ -13596,9 +13734,33 @@ def _doctor_pin_row():
         if line.startswith(PIN_PREFIX):
             pin = line.split("==", 1)[1].strip()
     installed = _zh_version() or "unknown"
+    notes = []
+    if pin and re.search(r"(dev|rc|a|b)\d+$", pin):
+        notes.append(
+            "prerelease pin: only the exact pin "
+            f"slopthreshold=={pin} installs it - pip --pre and "
+            "the zheaisnsaabn meta-package resolve the latest "
+            "stable instead")
+    global_version = _global_zh_version()
+    if pin and global_version and pin != global_version:
+        notes.append(
+            f"global zh is {global_version}; zh update --local "
+            "moves this pin (and any CI workflow pin) to it")
+    ci_pins = set()
+    for path in _ci_pin_files(pathlib.Path.cwd()):
+        ci_pins.update(_CI_PIN_RE.findall(path.read_text(
+            encoding="utf-8", errors="ignore")))
+    skewed = sorted(p for p in ci_pins
+                    if pin and p != f"slopthreshold=={pin}")
+    if skewed:
+        notes.append(
+            "CI workflow pin(s) " + ", ".join(skewed)
+            + " differ from the local pin - zh update --local "
+            "rewrites them together")
+    suffix = ("; " + "; ".join(notes)) if notes else ""
     if pin and pin == installed:
-        return result("pin", "pass", f"slopthreshold=={pin}")
-    return result("pin", "skip", f"pinned {pin or 'unpinned'}, installed {installed} - run scripts/install-tools.sh")
+        return result("pin", "pass", f"slopthreshold=={pin}{suffix}")
+    return result("pin", "skip", f"pinned {pin or 'unpinned'}, installed {installed} - run scripts/install-tools.sh{suffix}")
 
 
 class _HookArgs:

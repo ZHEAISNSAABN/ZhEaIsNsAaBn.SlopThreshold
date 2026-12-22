@@ -431,6 +431,21 @@ comma-separated) turns any group off non-interactively. The whole
 `.slopthreshold/` state folder is excluded locally in non-smelly
 repos, cache included.
 
+Semi-smelly coherence: gate-required files (`mypy.ini`, type
+exemptions, profile copies, gate configs under `.slopthreshold/`)
+are contract — committed, never excluded. Adopt removes stale
+`.git/info/exclude` lines hiding them, and `zh doctor`'s contract
+row fails the drift check when an enabled group's file is present
+but untracked (passes locally, fails CI): commit it or turn the
+group off with `--skip-group`. The rest of the editorconfig pack
+(build props, `global.json`, feeds) stays local in semi-smelly, so
+adopt and doctor warn about parity: a local `Directory.Build.props`
+injects analyzers CI does not have, and local build proof is not
+CI proof. `zh update --local` moves the local pin and every baked
+CI workflow pin (`pip install slopthreshold==X` in
+`.github/workflows/` or `azure-pipelines*.yml`) together, so CI
+never grades with the old version after a release.
+
 In a terminal, `zh adopt` opens a checkbox editor: templates
 pre-select the groups, you adjust with arrow keys and space, `t`
 cycles the template and `s` cycles the smell. Agents and scripts use
