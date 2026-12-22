@@ -13535,7 +13535,7 @@ def _print_no_pin_error(root):
           "zh update --local runs", file=sys.stderr)
 
 
-_CI_PIN_RE = re.compile(r"slopthreshold==[0-9][\w.!+-]*")
+_CI_PIN_RE = re.compile(r"slopthreshold==\d[\w.!+-]*")
 
 
 def _ci_pin_files(root):
@@ -13566,6 +13566,18 @@ def _rewrite_ci_pins(root, target):
     return changed
 
 
+def _update_ci_pins_only(root, target):
+    """Semi-smelly shape: no local pin file, CI YAML carries it."""
+    changed = _rewrite_ci_pins(root, target)
+    if not changed:
+        _print_no_pin_error(root)
+        return 2
+    print(f"CI pin updated to slopthreshold=={target} in: "
+          + ", ".join(changed)
+          + " (no local pin file; commit the workflow diff)")
+    return 0
+
+
 def cmd_update_local(args):
     """Explicit local pin update: never automatic, never from the
     wrapper/adopt/doctor. Target is --to, else the global version.
@@ -13583,23 +13595,13 @@ def cmd_update_local(args):
     if target is None:
         return 2
     if not req.is_file():
-        changed = _rewrite_ci_pins(root, target)
-        if changed:
-            print(f"CI pin updated to slopthreshold=={target} in: "
-                  + ", ".join(changed)
-                  + " (no local pin file; commit the workflow diff)")
-            return 0
-        _print_no_pin_error(root)
-        return 2
+        return _update_ci_pins_only(root, target)
     old = _pinned_zh_version(root)
     if old == target:
         changed = _rewrite_ci_pins(root, target)
-        if changed:
-            print(f"local pin already slopthreshold=={target}; "
-                  "CI pin updated in: " + ", ".join(changed))
-        else:
-            print(f"local pin already slopthreshold=={target}; "
-                  "nothing to do")
+        detail = ("CI pin updated in: " + ", ".join(changed)
+                  if changed else "nothing to do")
+        print(f"local pin already slopthreshold=={target}; {detail}")
         return 0
     text = req.read_text(encoding="utf-8")
     hashes = None
@@ -13734,6 +13736,14 @@ def _doctor_pin_row():
         if line.startswith(PIN_PREFIX):
             pin = line.split("==", 1)[1].strip()
     installed = _zh_version() or "unknown"
+    suffix = _pin_row_notes(pin)
+    if pin and pin == installed:
+        return result("pin", "pass", f"slopthreshold=={pin}{suffix}")
+    return result("pin", "skip", f"pinned {pin or 'unpinned'}, installed {installed} - run scripts/install-tools.sh{suffix}")
+
+
+def _pin_row_notes(pin):
+    """Beta-trap, global-lag and CI-skew notes for the pin row."""
     notes = []
     if pin and re.search(r"(dev|rc|a|b)\d+$", pin):
         notes.append(
@@ -13757,10 +13767,7 @@ def _doctor_pin_row():
             "CI workflow pin(s) " + ", ".join(skewed)
             + " differ from the local pin - zh update --local "
             "rewrites them together")
-    suffix = ("; " + "; ".join(notes)) if notes else ""
-    if pin and pin == installed:
-        return result("pin", "pass", f"slopthreshold=={pin}{suffix}")
-    return result("pin", "skip", f"pinned {pin or 'unpinned'}, installed {installed} - run scripts/install-tools.sh{suffix}")
+    return ("; " + "; ".join(notes)) if notes else ""
 
 
 class _HookArgs:
