@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Layer 2, push moment: full check + build via zh (tests stay in CI by
-# default; ZH_PREPUSH_TESTS=1 adds them). ZH_HOOKS=off skips.
+# Layer 2, push moment: diff-scoped check + build via zh (pre-existing
+# failures in untouched files warn, never block the push; tests stay in
+# CI by default; ZH_PREPUSH_TESTS=1 adds them). ZH_HOOKS=off skips.
 set -u
 [ "${ZH_HOOKS:-on}" = "off" ] && exit 0
 if [ "${ZH_PREPUSH_TESTS:-0}" = "1" ]; then
-  bash scripts/zh.sh pr
+  bash scripts/zh.sh pr --diff
 else
-  bash scripts/zh.sh pr --skip test
+  bash scripts/zh.sh pr --diff --skip test
 fi
 rc=$?
 if [ "$rc" = "127" ]; then

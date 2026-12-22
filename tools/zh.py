@@ -420,7 +420,7 @@ def _pin_applies(filename, staged_mode, staged):
 _DISCOVERY_SKIP_DIRS = {
     ".git", "node_modules", "bin", "obj", "dist", ".angular", ".next",
     VENV_DIR, VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
-    "TestResults", ".vs",
+    "TestResults", ".vs", SLOPTHRESHOLD_DIR,
 }
 _DISCOVERY_MAX_DEPTH = 3
 
@@ -610,6 +610,9 @@ def _check_health(args):
     if args.staged:
         return _health_staged(script, staged_files())
     if not getattr(args, "full", False):
+        outcome = _health_bootstrapped(script)
+        if outcome is not None:
+            return outcome
         outcome = _health_vs_base(script, args)
         if outcome is not None:
             return outcome
@@ -1193,11 +1196,39 @@ def _chars_cmd(args, script, targets):
     return cmd, tmp, index_dir
 
 
+_TRACKED_ARTIFACT_PARTS = {"TestResults", "bin", "obj"}
+_TRACKED_ARTIFACT_NAMES = ("testresult.xml",)
+
+
+def _is_tracked_artifact(name):
+    """Build/test output that must never be tracked: baseline debt
+    cannot grandfather it, because hiding it locally lets CI find
+    it later (stray tracked TestResult.xml with BOM case)."""
+    parts = pathlib.PurePosixPath(name.replace("\\", "/")).parts
+    if any(part in _TRACKED_ARTIFACT_PARTS for part in parts[:-1]):
+        return True
+    lower = parts[-1].lower() if parts else ""
+    return lower in _TRACKED_ARTIFACT_NAMES or lower.endswith(".trx")
+
+
+def _tracked_artifacts():
+    code, out = run(["git", "-c", GIT_QUOTEPATH, "ls-files"])
+    if code != 0:
+        return []
+    return [name for name in out.splitlines()
+            if name and _is_tracked_artifact(name)]
+
+
 def _chars_verdict(args, code, out):
     detail = _chars_detail(out)
     if code != 0 and not _diff_scope_active(args):
         count = _chars_error_count(out)
-        if count and _baseline_covers("chars", count):
+        artifacts = _tracked_artifacts()
+        if artifacts:
+            detail += ("; tracked build/test artifact(s) are never "
+                       "baseline-grandfathered, untrack them: "
+                       + ", ".join(artifacts[:5]))
+        elif count and _baseline_covers("chars", count):
             print(f"chars: {count} error(s) at/under the adopt-time "
                   f"baseline ({BASELINE_REL}), not blocking")
             return result("chars", "pass",
@@ -3914,14 +3945,104 @@ def _doctor_suppressions_row():
                   f"({_SUPPRESSION_RULE})")
 
 
+def _all_nuget_pins():
+    """{package_id: version} across discovered pin files.
+    .slopthreshold/backup is discovery-skipped, so saved adopt
+    backups never create false drift."""
+    pins = {}
+    names = _discover_files(DIRECTORY_PACKAGES_PROPS)
+    names += [str(path) for path in pathlib.Path().rglob(CSPROJ_GLOB)
+              if not any(part in _DISCOVERY_SKIP_DIRS
+                         for part in path.parts)]
+    props = {}
+    for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
+        with contextlib.suppress(OSError):
+            props.update(_msbuild_properties(
+                pathlib.Path(props_name).read_text(encoding="utf-8")))
+    for name in names:
+        with contextlib.suppress(OSError, ValueError):
+            pins.update(_resolve_pin_versions(
+                _pins_in_text(
+                    name,
+                    pathlib.Path(name).read_text(encoding="utf-8")),
+                props))
+    return pins
+
+
+def _baseline_bootstrap_health(args):
+    """zh baseline bootstrap-health --reason "...": record current
+    pins as grandfathered health debt, so health grades only pins
+    added or moved after bootstrap instead of every legacy pin."""
+    if not _is_reason(str(getattr(args, "reason", "") or "")):
+        return result(
+            "baseline", "fail",
+            "usage: zh baseline bootstrap-health --reason "
+            "\"why these pins are grandfathered\"")
+    pins = _all_nuget_pins()
+    if not pins:
+        return result("baseline", "skip",
+                      "no NuGet pins found to bootstrap")
+    data = _load_baseline_data()
+    data.setdefault("version", 1)
+    data["health_pins"] = dict(sorted(pins.items()))
+    reasons = data.get("reasons")
+    if not isinstance(reasons, dict):
+        reasons = {}
+    reasons["health"] = args.reason
+    data["reasons"] = reasons
+    root = pathlib.Path.cwd().resolve()
+    path = (root / BASELINE_REL).resolve()
+    if root not in path.parents:
+        return result("baseline", "fail",
+                      "baseline path escapes the repo root")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n",
+                    encoding="utf-8")
+    return result(
+        "baseline", "pass",
+        f"bootstrapped {len(pins)} health pin(s) in {BASELINE_REL}; "
+        "health now grades only pins added or moved after bootstrap "
+        "(zh health --full still grades all)")
+
+
+def _health_bootstrapped(script):
+    """Health vs bootstrapped pins, or None when no bootstrap."""
+    boot = _load_baseline_data().get("health_pins")
+    if not isinstance(boot, dict) or not boot:
+        return None
+    pins = _all_nuget_pins()
+    changed = [(pid, version) for pid, version in sorted(pins.items())
+               if boot.get(pid) != version]
+    if not changed:
+        return result(
+            "health", "skip",
+            f"pins unchanged vs bootstrapped baseline "
+            f"({len(boot)} pin(s) grandfathered in {BASELINE_REL}; "
+            "zh health --full grades all)")
+    worst, details = _health_results(script, _package_targets(changed))
+    details.append(
+        f"{len(changed)} pin(s) added/moved since bootstrap graded; "
+        f"{len(pins) - len(changed)} bootstrapped pin(s) not graded")
+    return result("health", worst, "; ".join(details))
+
+
 def check_baseline(args):
     """zh baseline: show counts + per-file/per-rule entries and
     validate shape; zh baseline add <check> <file> <rule>
     <count> --reason "..." records one entry."""
     if getattr(args, "kind", None) == "add":
         return _baseline_add(args)
+    if getattr(args, "kind", None) == "bootstrap-health":
+        return _baseline_bootstrap_health(args)
     data = _load_baseline_data()
+    artifacts = _tracked_artifacts()
     if not data:
+        if artifacts:
+            return result(
+                "baseline", "fail",
+                "tracked build/test artifact(s) are never "
+                "baseline-grandfathered, untrack them: "
+                + ", ".join(artifacts[:5]))
         return result("baseline", "skip",
                       f"no {BASELINE_REL} recorded (zh adopt "
                       "records one)")
@@ -3931,7 +4052,15 @@ def check_baseline(args):
     problems = _baseline_entry_problems(
         entries, entries,
         reasons if isinstance(reasons, dict) else {})
+    if artifacts:
+        problems.append(
+            "tracked build/test artifact(s) are never "
+            "baseline-grandfathered, untrack them: "
+            + ", ".join(artifacts[:5]))
     parts = []
+    health_pins = data.get("health_pins")
+    if isinstance(health_pins, dict) and health_pins:
+        parts.append(f"{len(health_pins)} bootstrapped health pin(s)")
     if counts:
         parts.append("counts " + ", ".join(
             f"{k} {v}" for k, v in sorted(counts.items())))
@@ -3960,6 +4089,11 @@ def _baseline_add(args):
             "<count> --reason \"why this debt is "
             "grandfathered\"")
     check, file, rule = str(rest[0]), str(rest[1]), str(rest[2])
+    if _is_tracked_artifact(file):
+        return result(
+            "baseline", "fail",
+            f"{file} is a build/test artifact; baseline never "
+            "grandfathers tracked artifacts - untrack it instead")
     try:
         count = int(rest[3])
     except (TypeError, ValueError):
@@ -7154,6 +7288,80 @@ def _doctor_stats_row():
     if invalid:
         detail += f"; {invalid} invalid line(s)"
     return result("stats", "warn" if invalid else "pass", detail)
+
+
+_DIFF_WHOLE_REPO_CHECKS = {
+    "tags", "ci", "git", "drift", "agent-config", "docs-drift",
+    "licenses", "deadcode", "complexity", "flaky", "packaging",
+    "deps", "types", "health",
+}
+
+
+def _changed_file_set(args):
+    if getattr(args, "staged", False):
+        return {name.replace("\\", "/") for name in staged_files()}
+    return set(_changed_lines(False))
+
+
+def _diff_relevant(check, changed):
+    """True when a changed file can change this check's verdict."""
+    names = [name.replace("\\", "/") for name in changed]
+    if check == "ci":
+        return any(_ci_relevant(name) for name in names)
+    if check == "agent-config":
+        return any(_agent_relevant(name) for name in names)
+    if check == "tags":
+        return any(name.endswith(STYLE_GUIDE_MD)
+                   or name.endswith(ZH_JSON_NAME) for name in names)
+    if check in ("health", "licenses", "packaging", "deps"):
+        markers = (DIRECTORY_PACKAGES_PROPS, DIRECTORY_BUILD_PROPS,
+                   PACKAGE_JSON, PYPROJECT_TOML, "requirements")
+        return any(name.endswith(CSPROJ_SUFFIX)
+                   or any(marker in name for marker in markers)
+                   for name in names)
+    if check == "drift":
+        return any(name.endswith(EDITORCONFIG_NAME)
+                   or "sonar" in name.lower() for name in names)
+    if check == "types":
+        return any(name.endswith(".py") for name in names)
+    if check in ("complexity", "deadcode", "flaky"):
+        return any(name.endswith((".cs", ".py", ".ts", ".js"))
+                   for name in names)
+    if check == "docs-drift":
+        return any(name.endswith((".md", ".py"))
+                   for name in names)
+    return bool(names)
+
+
+def _diff_downgrade(results, args):
+    """Diff truth: in --diff/--staged mode a whole-repo check that
+    fails only on untouched files is pre-existing debt, reported
+    as a non-blocking warning section, never FAIL. A relevant
+    changed file keeps the failure blocking. Whole-file hook
+    scope opts back into strict grading."""
+    if not (getattr(args, "diff", False)
+            or getattr(args, "staged", False)):
+        return results
+    if ZH_CONFIG.get("hook_scope") == "whole-file":
+        return results
+    if not any(r["status"] == "fail"
+               and r["check"] in _DIFF_WHOLE_REPO_CHECKS
+               for r in results):
+        return results
+    changed = _changed_file_set(args)
+    out = []
+    for r in results:
+        if (r["status"] == "fail"
+                and r["check"] in _DIFF_WHOLE_REPO_CHECKS
+                and not _diff_relevant(r["check"], changed)):
+            out.append(result(
+                r["check"], "warn",
+                "pre-existing failure in untouched files "
+                "(non-blocking in diff mode; whole-repo zh check "
+                "still fails): " + r["detail"]))
+        else:
+            out.append(r)
+    return out
 
 
 GRANULAR = {
@@ -10473,7 +10681,8 @@ def _strip_inline_version(text, package_id):
     return "".join(out)
 
 
-CSPROJ_SKIP_DIRS = {"bin", "obj", ".git", VENV_TOOLS_DIR, "node_modules"}
+CSPROJ_SKIP_DIRS = {"bin", "obj", ".git", VENV_TOOLS_DIR, "node_modules",
+                    SLOPTHRESHOLD_DIR}
 
 
 def _skip_csproj(csproj, root):
@@ -13938,9 +14147,11 @@ def _dispatch(args):
     if args.command == "review-pack":
         return review_pack(args)
     if args.command in GRANULAR:
-        return emit([GRANULAR[args.command](args)], args.json)
+        return emit(_diff_downgrade(
+            [GRANULAR[args.command](args)], args), args.json)
     names = _composite_names(args)
-    return emit([GRANULAR[n](args) for n in names], args.json)
+    return emit(_diff_downgrade(
+        [GRANULAR[n](args) for n in names], args), args.json)
 
 
 def main(argv=None):
