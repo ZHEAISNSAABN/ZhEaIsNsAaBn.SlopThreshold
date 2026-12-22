@@ -399,7 +399,9 @@ class DepsAdoptAndDoctorTests(unittest.TestCase):
         self.assertIn("cron:", text)
         self.assertIn(zh.PIP_AUDIT_PIN, text)
 
-    def test_adopt_plan_semi_smelly_skips_ci_workflows(self):
+    def test_adopt_plan_semi_smelly_ci_pip_installs_zh(self):
+        # Semi-smelly commits CI but places no vendored tools/:
+        # the workflow pip-installs zh instead (2026-12-16).
         target = _repo({"pyproject.toml": "[project]\n",
                         "app.py": "x = 1\n"})
         selection = zh._selection(
@@ -409,9 +411,18 @@ class DepsAdoptAndDoctorTests(unittest.TestCase):
             ROOT / "packs", "python", pip_mode=False, target=target,
             selection=selection)
         dsts = [e["dst"] for e in entries]
-        self.assertNotIn(".github/workflows/deps-audit.yml", dsts)
-        self.assertNotIn(".github/workflows/quality.yml", dsts)
-        self.assertTrue(any("ci-workflows" in n for n in notes))
+        self.assertIn(".github/workflows/deps-audit.yml", dsts)
+        self.assertIn(".github/workflows/quality.yml", dsts)
+        for entry in entries:
+            if entry["dst"].startswith(".github/workflows/"):
+                text = zh._entry_bytes(entry).decode()
+                self.assertNotIn("tools/", text, entry["dst"])
+        quality = next(
+            e for e in entries
+            if e["dst"] == ".github/workflows/quality.yml")
+        self.assertIn("pip install slopthreshold",
+                      zh._entry_bytes(quality).decode())
+        self.assertTrue(any("semi-smelly" in n for n in notes))
 
     def test_dotnet_plan_gets_no_python_audit_workflow(self):
         entries = []

@@ -273,6 +273,41 @@ class FormatLintSecretsTests(ZhTestCase):
              mock.patch.object(zh, "_zizmor_result", return_value=("zizmor", 0)):
             self.assertEqual(zh.check_ci(args())["status"], "fail")
 
+    def test_ci_detail_carries_per_file_findings(self):
+        out = (".github/workflows/ci.yml:14: ERROR ST-CI-08: checkout "
+               "does not set persist-credentials: false\n"
+               ".github/workflows/ci.yml:1: WARN ST-CI-05: no "
+               "concurrency group\n"
+               "checked 1 CI file(s), 1 error(s), 1 warning(s)")
+        detail = zh._findings_detail(out)
+        self.assertTrue(detail.startswith("checked 1 CI file(s)"))
+        self.assertIn("  .github/workflows/ci.yml:14: ERROR ST-CI-08",
+                      detail)
+        self.assertIn("  .github/workflows/ci.yml:1: WARN ST-CI-05",
+                      detail)
+        self.assertEqual(zh._findings_detail(""), "")
+        many = "\n".join([f"f{i}.yml:1: ERROR x" for i in range(60)]
+                          + ["checked 60 CI file(s), 60 error(s), "
+                             "0 warning(s)"])
+        capped = zh._findings_detail(many)
+        self.assertIn("... and 10 more finding(s)", capped)
+        self.assertNotIn("f59.yml", capped)
+
+    def test_ci_python_fail_keeps_base_findings(self):
+        base = {"check": "ci", "status": "fail",
+                "detail": "checked 1 CI file(s), 1 error(s), "
+                          "0 warning(s)\n  ci.yml:14: ERROR ST-CI-08"}
+        with mock.patch.object(zh, "check_script", return_value=base), \
+             mock.patch.object(zh, "_is_python_repo", return_value=True), \
+             mock.patch.object(zh, "_python_ci_detail",
+                               return_value=("fail",
+                                             "python CI missing ruff "
+                                             "step(s) in workflows")):
+            out = zh.check_ci(args())
+            self.assertEqual(out["status"], "fail")
+            self.assertIn("python CI missing ruff", out["detail"])
+            self.assertIn("ci.yml:14: ERROR ST-CI-08", out["detail"])
+
     def test_check_secrets(self):
         with mock.patch.object(zh.shutil, "which", return_value=None):
             self.assertEqual(zh.check_secrets(args())["status"], "skip")
@@ -847,6 +882,86 @@ class DiffScopeTests(ZhTestCase):
             outcome = zh.check_chars(args(staged=True))
         self.assertEqual(outcome["status"], "pass")
         self.assertIn("--changed-lines-file", seen["cmd"])
+
+    def test_materialize_index_ignores_autocrlf(self):
+        seen = {}
+
+        def fake_proc(cmd, **kw):
+            seen["cmd"] = cmd
+            return mock.Mock(returncode=0, stdout=b"one\ntwo\n")
+
+        with mock.patch.object(zh.subprocess, "run",
+                               side_effect=fake_proc):
+            root, kept = zh._materialize_index({"a.cs": {1}})
+        self.assertIn("core.autocrlf=false", seen["cmd"])
+        self.assertIn("core.eol=lf", seen["cmd"])
+        self.assertEqual(seen["cmd"][-2:], ["show", ":a.cs"])
+        self.assertEqual(
+            (pathlib.Path(root) / "a.cs").read_bytes(), b"one\ntwo\n")
+        self.assertEqual(kept, {"a.cs": {1}})
+
+    def test_check_chars_staged_whole_file_uses_index(self):
+        # Whole-file scope must still export the index byte-exact:
+        # working-tree targets carry CRLF under autocrlf checkout
+        # even when the staged blob is LF (false ST-FMT-16).
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            return 0, "chars: ok"
+
+        with mock.patch.object(zh, "staged_files", return_value=["a.cs"]), \
+                mock.patch.object(zh, "_diff_scope_active",
+                                  return_value=False), \
+                mock.patch.object(zh, "_materialize_index",
+                                  return_value=(self.tmp, {"a.cs": set()})), \
+                mock.patch.object(zh, "run", side_effect=fake_run):
+            outcome = zh.check_chars(args(staged=True))
+        self.assertEqual(outcome["status"], "pass")
+        self.assertIn(str(pathlib.Path(self.tmp) / "a.cs"), seen["cmd"])
+        self.assertNotIn("a.cs", seen["cmd"])
+        self.assertNotIn("--changed-lines-file", seen["cmd"])
+
+    def test_check_chars_staged_no_head_uses_index(self):
+        # Fresh repo: no changed-line map, but staged content still
+        # comes from the index, checked whole-file.
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            return 0, "chars: ok"
+
+        with mock.patch.object(zh, "staged_files", return_value=["a.cs"]), \
+                mock.patch.object(zh, "_diff_scope_active",
+                                  return_value=True), \
+                mock.patch.object(zh, "_changed_lines", return_value={}), \
+                mock.patch.object(zh, "_materialize_index",
+                                  return_value=(self.tmp, {"a.cs": set()})), \
+                mock.patch.object(zh, "run", side_effect=fake_run):
+            outcome = zh.check_chars(args(staged=True))
+        self.assertEqual(outcome["status"], "pass")
+        self.assertIn(str(pathlib.Path(self.tmp) / "a.cs"), seen["cmd"])
+        self.assertNotIn("--changed-lines-file", seen["cmd"])
+
+    def test_materialize_index_real_git_autocrlf(self):
+        # Real git: CRLF working tree, LF index blob under
+        # core.autocrlf=true; the export must be the LF blob bytes.
+        import subprocess
+        git_exe = zh.shutil.which("git")
+        if not git_exe:
+            self.skipTest("git not available")
+
+        def git(*argv):
+            subprocess.run([git_exe, *argv], cwd=self.tmp, check=True,
+                           capture_output=True)
+
+        git("init", "-q")
+        (pathlib.Path(self.tmp) / "a.cs").write_bytes(b"one\r\ntwo\r\n")
+        git("-c", "core.autocrlf=true", "add", "a.cs")
+        root, kept = zh._materialize_index({"a.cs": {1, 2}})
+        self.assertEqual(kept, {"a.cs": {1, 2}})
+        self.assertEqual(
+            (pathlib.Path(root) / "a.cs").read_bytes(), b"one\ntwo\n")
 
 
 class HealthVsBaseTests(ZhTestCase):

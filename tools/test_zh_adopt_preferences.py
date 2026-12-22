@@ -51,8 +51,15 @@ def _fake_pack_source(root):
                                               encoding="utf-8")
     workflows = root / "three-layer-wiring" / ".github" / "workflows"
     workflows.mkdir(parents=True)
-    (workflows / "quality.yml").write_text("name: quality\n",
-                                           encoding="utf-8")
+    (workflows / "quality.yml").write_text(
+        "name: quality\njobs:\n  backend:\n    steps:\n"
+        "      - run: python3 tools/validate_guide_tags.py "
+        "docs/STYLE_GUIDE.md --strict\n"
+        "      - run: python3 tools/check_package_health.py "
+        "--props Directory.Packages.props\n"
+        "  pr-comment:\n    steps:\n"
+        "      - run: python3 tools/pr_comment.py\n",
+        encoding="utf-8")
     starters = root / "project-guide-starters"
     starters.mkdir(parents=True)
     (starters / "library-STYLE_GUIDE.md").write_text("# Guide\n",
@@ -94,16 +101,37 @@ class RegistryTests(unittest.TestCase):
         # python-types commits too: mypy.ini + the exemptions
         # ratchet are contract CI/base-ref comparison needs tracked.
         self.assertEqual(committed, {"editorconfig", "style-guide",
-                                     "python-types", "package-profile",
+                                     "ci-workflows", "python-types",
+                                     "package-profile",
                                      "licenses", "deadcode", "api-diff",
                                      "packaging", "complexity", "mutation",
                                      "flaky"})
 
     def test_github_only_groups_skip_when_not_smelly(self):
-        for gid in ("ci-workflows", "codeowners", "dependabot"):
+        for gid in ("codeowners", "dependabot"):
             self.assertEqual(zh._placement(gid, "smelly"), "committed")
             self.assertEqual(zh._placement(gid, "semi-smelly"), "skipped")
             self.assertEqual(zh._placement(gid, "non-smelly"), "skipped")
+        # CI commits under semi-smelly; the workflow pip-installs
+        # zh instead of calling vendored tools/.
+        self.assertEqual(zh._placement("ci-workflows", "semi-smelly"),
+                         "committed")
+        self.assertEqual(zh._placement("ci-workflows", "non-smelly"),
+                         "skipped")
+
+    def test_semi_smelly_places_no_machinery_groups(self):
+        for gid in ("hooks-wiring", "skill-install", "docs"):
+            self.assertEqual(zh._placement(gid, "semi-smelly"),
+                             "skipped")
+        for dst in ("tools/zh.py", "tools/check_characters.py",
+                    ".claude/settings.json", ".codex/hooks.json",
+                    "CLAUDE.md", "AGENTS.md", "scripts/zh.sh",
+                    ".githooks/pre-commit", ".agents/skills/x",
+                    "skills-lock.json"):
+            self.assertTrue(zh._semi_banned(dst), dst)
+        for dst in ("zh.json", ".editorconfig", "docs/STYLE_GUIDE.md",
+                    ".github/workflows/quality.yml"):
+            self.assertFalse(zh._semi_banned(dst), dst)
 
     def test_stealth_template_has_no_visible_machinery_groups(self):
         decisions = zh._template_decisions("stealth")
@@ -357,7 +385,10 @@ class AdoptIntegrationTests(unittest.TestCase):
         exclude = (target / ".git" / "info" / "exclude").read_text(
             encoding="utf-8")
         self.assertIn("Directory.Build.props", exclude)
-        self.assertIn("scripts/zh.sh", exclude)
+        self.assertNotIn("scripts/zh.sh", exclude)
+        for banned in ("tools", "scripts", ".claude", ".codex",
+                       ".githooks", "CLAUDE.md", "AGENTS.md"):
+            self.assertFalse((target / banned).exists(), banned)
         self.assertNotIn("\n.editorconfig\n", exclude)
         self.assertNotIn("docs/STYLE_GUIDE.md", exclude)
         self.assertNotIn("\nzh.json\n", exclude)
@@ -373,6 +404,20 @@ class AdoptIntegrationTests(unittest.TestCase):
         self.assertTrue(
             (target / ".github" / "workflows" / "quality.yml").is_file())
         self.assertTrue((target / "requirements-tools.txt").is_file())
+
+    def test_full_semi_ci_pip_installs_zh_no_vendored_tools(self):
+        target = self._adopt(_args(template="full",
+                                   smell="semi-smelly"))
+        workflow = (target / ".github" / "workflows"
+                    / "quality.yml").read_text(encoding="utf-8")
+        self.assertIn("pip install slopthreshold", workflow)
+        self.assertIn("zh tags", workflow)
+        self.assertNotIn("tools/", workflow)
+        self.assertNotIn("pr-comment:", workflow)
+        for banned in ("tools", "scripts", ".claude", ".codex",
+                       ".githooks", ".agents", "CLAUDE.md",
+                       "AGENTS.md", "skills-lock.json"):
+            self.assertFalse((target / banned).exists(), banned)
 
     def test_plan_writes_nothing(self):
         target = self._adopt(_args(template="stealth",

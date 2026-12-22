@@ -184,7 +184,7 @@ Every repo also gets the docs-drift gate, `zh docs-drift` (in
 checkable README/docs claims - guide rule count, `VERSION` stamps
 and install pins, `zh` subcommand names, adopt `--template`/`--smell`
 values - must match reality (ST-GATE-08). Count/version/unknown
-mismatches fail; an undocumented command only warns.
+mismatches fail; an undocumented command warns only in the zh repository itself, never for adopters.
 
 The adopted `ruff.toml` pins an **explicit rule selection** (E/F
 basics, complexity caps, B, SIM, S, ASYNC, DTZ, PTH, TC, PT, UP,
@@ -227,10 +227,11 @@ writing anything:
 - **CONFLICT** files — an existing `global.json`, `nuget.config`,
   project guide, or any file with uncommitted changes — are staged
   under `.slopthreshold/adopt-staging/` with a merge brief at
-  `.slopthreshold/ADOPT-MERGE.md`. Merge them (your AI assistant can
-  work from the brief), verify with `dotnet build` / `zh doctor` /
-  `zh check`, then delete the staging folder; `zh doctor` warns
-  until you do.
+  `.slopthreshold/ADOPT-MERGE.md`. The brief is a generated record
+  for human review, not an instruction to an agent. After a human
+  merges them, human-only verification options are `dotnet build` /
+  `zh doctor` / `zh check`; the staging folder is then obsolete,
+  and `zh doctor` warns until it is removed.
 
 Adopt also records a violation baseline in
 `.slopthreshold/baseline.json`: pre-existing chars/format/health debt is
@@ -352,9 +353,25 @@ do not block. If the repo already contains Arabic text, adopt
 declares `"languages": ["ar"]` in `zh.json` so ST-FMT-15 stops
 warning on Arabic strings; an existing declaration is never touched.
 
-Restart your agent session after adopting: Claude Code and Codex load
-hooks only at session start, so wiring written mid-session has no
-effect until you do.
+Adopt also writes `.slopthreshold/adopt-manifest.json`: every
+generated file with its sha256, the zh version, and the template x
+smell used. Generated hooks and vendored tools are tooling, not
+instructions to an agent - the manifest says so and records exactly
+what adopt wrote, so a scanner or reviewer can tell generated files
+from hand-written ones. Agent/security scanners may still flag the
+generated wiring as execution-risk and require explicit approval
+before running it; that approval is the repo owner's call, and the
+manifest is the evidence to check. `zh doctor` warns when a listed
+file changed or went missing since adopt (rerun adopt to refresh);
+the manifest is local state, excluded like the baseline, and
+`zh purge` removes it.
+
+Adopt output is descriptive: it reports what was written and
+labels any follow-up commands as human-only next steps, so an
+agent runtime does not need a security override to finish reading
+it. Claude Code and Codex load hooks only at session start, so
+wiring written mid-session has no effect in an already-running
+session; restarting the session is a human-only next step.
 
 The frontend pack installs only when a Node/Angular app is detected
 (or with `zh adopt frontend`). `--force` restores overwrite behavior
@@ -380,9 +397,14 @@ choices decide what adopt writes and where it lives:
   (minimal/full: API breaking-change config, ST-API-10).
 - **Smelliness** — where the artifacts live. `smelly` commits
   everything (your own repos). `semi-smelly` commits only the
-  contract — `zh.json`, the project style guide and `.editorconfig` —
-  and keeps the machinery (hooks, baseline, tool pin, agent wiring)
-  local; the committed `zh.json` is the onboarding path, because a
+  contract — `zh.json`, the project style guide, `.editorconfig`,
+  gate configs and the CI workflow — and places **no**
+  Python/Claude/Codex/script files in the repo at all: no vendored
+  `tools/*.py`, no `.claude`/`.codex`, no `CLAUDE.md`/`AGENTS.md`,
+  no `scripts/` or `.githooks/`; the committed workflow
+  pip-installs the pinned `zh` and runs its commands. Baseline and
+  the tool pin stay local. The committed `zh.json` is the
+  onboarding path, because a
   teammate's `zh adopt` reads it and reproduces your exact feature
   set. `non-smelly` commits nothing and touches nothing shared:
   ignore patterns go to `.git/info/exclude`, attributes to
