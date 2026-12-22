@@ -31,6 +31,41 @@ permissions:
   contents: read
 
 jobs:
+  # Direction gate (tools/ci_direction.py): forward merges
+  # (Dev->UAT->Prod), pushes and manual runs get full heavy CI. A
+  # backward sync (Prod->UAT, Prod->Dev, UAT->Dev) skips the heavy
+  # steps only with identical-tree proof: base is an ancestor of
+  # head (merged tree == head tree), head is reachable from the
+  # protected source branch, and every required check already has a
+  # successful run on that exact head commit. Heavy jobs still run
+  # and report success with a notice step, so the ruleset required
+  # checks are satisfied by real green checks, never skipped jobs.
+  direction:
+    name: CI direction
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      mode: ${{ steps.direction.outputs.mode }}
+      reason: ${{ steps.direction.outputs.reason }}
+      sonar_runner: ${{ steps.direction.outputs.sonar_runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide full or backward-sync CI
+        id: direction
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: python3 tools/ci_direction.py
   # NVIDIA SkillSpector (static stage) scans every shipped Agent Skill
   # edition and fails on any finding or incomplete analysis. The scan
   # JSON feeds the BuildReports SkillSpector card and badge (the build
@@ -38,17 +73,25 @@ jobs:
   # without a skills/ directory skip cleanly.
   skillspector:
     name: SkillSpector skill security scan
+    needs: direction
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       security-events: write
     steps:
+      - name: Backward sync - heavy steps skipped (identical tree)
+        if: needs.direction.outputs.mode == 'sync'
+        env:
+          REASON: ${{ needs.direction.outputs.reason }}
+        run: echo "Skipped heavy steps. $REASON"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.direction.outputs.mode != 'sync'
         with:
           persist-credentials: false
 
       - name: Detect shipped skills
+        if: needs.direction.outputs.mode != 'sync'
         id: detect
         shell: bash
         run: |
@@ -62,17 +105,17 @@ jobs:
           fi
 
       - name: Set up Python 3.13
-        if: steps.detect.outputs.present == 'true'
+        if: needs.direction.outputs.mode != 'sync' && (steps.detect.outputs.present == 'true')
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
 
       - name: Install SkillSpector (hash-pinned)
-        if: steps.detect.outputs.present == 'true'
+        if: needs.direction.outputs.mode != 'sync' && (steps.detect.outputs.present == 'true')
         run: python -m pip install --require-hashes -r tools/requirements-skillspector.txt
 
       - name: Scan shipped skills (fail on any finding)
-        if: steps.detect.outputs.present == 'true'
+        if: needs.direction.outputs.mode != 'sync' && (steps.detect.outputs.present == 'true')
         shell: bash
         run: |
           fail=0
@@ -90,28 +133,28 @@ jobs:
       # SARIF uploads need a writable token; fork PRs get a read-only one,
       # so uploads run on same-repo events only (the scan still gates).
       - name: Upload SkillSpector SARIF (slopthreshold-review)
-        if: always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: needs.direction.outputs.mode != 'sync' && (always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: artifacts/skillspector-sarif/slopthreshold-review.sarif
           category: skillspector/slopthreshold-review
 
       - name: Upload SkillSpector SARIF (slopthreshold-review-sonar)
-        if: always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: needs.direction.outputs.mode != 'sync' && (always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: artifacts/skillspector-sarif/slopthreshold-review-sonar.sarif
           category: skillspector/slopthreshold-review-sonar
 
       - name: Upload SkillSpector SARIF (slopthreshold-review-zheaisnsaabn)
-        if: always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: needs.direction.outputs.mode != 'sync' && (always() && steps.detect.outputs.present == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: artifacts/skillspector-sarif/slopthreshold-review-zheaisnsaabn.sarif
           category: skillspector/slopthreshold-review-zheaisnsaabn
 
       - name: Upload scan JSON for the reports build
-        if: always()
+        if: needs.direction.outputs.mode != 'sync' && (always())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skillspector-json
@@ -123,7 +166,7 @@ jobs:
     # The reports manifest carries the SkillSpector card and badge, so the
     # build waits for the scan; !cancelled() keeps docs/reports publishing
     # (with a red SkillSpector card) even when the scan gate fails.
-    needs: skillspector
+    needs: [skillspector, direction]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -136,19 +179,26 @@ jobs:
       docs_version_branch: ${{ steps.version.outputs.docs_version_branch }}
       reports_version_branch: ${{ steps.version.outputs.reports_version_branch }}
     steps:
+      - name: Backward sync - heavy steps skipped (identical tree)
+        if: needs.direction.outputs.mode == 'sync'
+        env:
+          REASON: ${{ needs.direction.outputs.reason }}
+        run: echo "Skipped heavy steps. $REASON"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.direction.outputs.mode != 'sync'
         with:
           persist-credentials: false
 
       # Dependency review needs the repo Dependency Graph feature; it
       # activates when the owner enables it and sets the variable.
       - name: Dependency review (ST-CI-10)
-        if: github.event_name == 'pull_request' && vars.DEPENDENCY_REVIEW_ENABLED == 'true'
+        if: needs.direction.outputs.mode != 'sync' && (github.event_name == 'pull_request' && vars.DEPENDENCY_REVIEW_ENABLED == 'true')
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
 
       - name: Version facts
+        if: needs.direction.outputs.mode != 'sync'
         id: version
         shell: bash
         run: |
@@ -158,12 +208,14 @@ jobs:
           echo "reports_version_branch=v-$(echo "$VERSION" | tr '.' '-')" >> "$GITHUB_OUTPUT"
 
       - name: Tool unit tests
+        if: needs.direction.outputs.mode != 'sync'
         shell: bash
         run: |
           cd tools
           python3 -m unittest discover -p 'test_*.py' -v
 
       - name: Starters validate against the guide
+        if: needs.direction.outputs.mode != 'sync'
         shell: bash
         run: |
           for kind in app library frontend python; do
@@ -171,6 +223,7 @@ jobs:
           done
 
       - name: Skill variants rebuild cleanly
+        if: needs.direction.outputs.mode != 'sync'
         shell: bash
         run: |
           python3 skill/slopthreshold_review/build_variants.py
@@ -179,20 +232,24 @@ jobs:
           git diff --exit-code -- skill/slopthreshold_review/dist skills
 
       - name: zh smoke test
+        if: needs.direction.outputs.mode != 'sync'
         shell: bash
         run: |
           python3 tools/zh.py hooks install
           python3 tools/zh.py doctor
 
       - name: CI config check (ST-SEC-15, ST-CI-01..05/08/09, ST-DEP-06)
+        if: needs.direction.outputs.mode != 'sync'
         run: python3 tools/check_ci_config.py . --verify-pins
 
       - name: Workflow security lint (zizmor, ST-CI-12)
+        if: needs.direction.outputs.mode != 'sync'
         run: |
           python3 -m pip install --require-hashes -r tools/requirements-test.txt
           zizmor --offline --format plain .github/workflows packs/*/.github/workflows
 
       - name: Stage downloadable files into the site
+        if: needs.direction.outputs.mode != 'sync'
         shell: bash
         run: |
           mkdir -p docs/files
@@ -204,6 +261,7 @@ jobs:
       # copied as assets and their .md pages are rendered, so the
       # files/... links in the docs keep working.
       - name: Build documentation
+        if: needs.direction.outputs.mode != 'sync'
         id: docs
         uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-docs@654a5872ee977c9665de209061b8d807163509ae
         with:
@@ -221,14 +279,14 @@ jobs:
       # raw downloads (.editorconfig, starter guides, pack files) keep
       # working exactly as they did when DocFX copied them as resources.
       - name: Overlay downloadable files verbatim
-        if: ${{ !cancelled() && steps.docs.outcome == 'success' }}
+        if: ${{ needs.direction.outputs.mode != 'sync' && (!cancelled() && steps.docs.outcome == 'success') }}
         shell: bash
         run: |
           mkdir -p artifacts/docs-site/files
           cp -a docs/files/. artifacts/docs-site/files/
 
       - name: Upload docs site
-        if: ${{ !cancelled() && steps.docs.outcome == 'success' }}
+        if: ${{ needs.direction.outputs.mode != 'sync' && (!cancelled() && steps.docs.outcome == 'success') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-site
@@ -239,11 +297,13 @@ jobs:
       # tools/build_reports_site.py writes the manifest; the shared publisher
       # renders the site (coverage, Allure, static SonarQube summary, badges).
       - name: Ruff (layer 1 Python lint)
+        if: needs.direction.outputs.mode != 'sync'
         run: |
           python3 -m pip install --quiet --require-hashes -r tools/requirements-test.txt
           python3 -m ruff check tools/ skill/slopthreshold_review/build_variants.py
 
       - name: Test coverage and Allure results
+        if: needs.direction.outputs.mode != 'sync'
         id: coverage
         run: |
           python3 -m pip install --quiet --require-hashes -r tools/requirements-test.txt
@@ -253,7 +313,7 @@ jobs:
           python3 -m coverage html -d artifacts/reports-input/coverage
 
       - name: Upload coverage for the Sonar job
-        if: ${{ !cancelled() }}
+        if: ${{ needs.direction.outputs.mode != 'sync' && (!cancelled()) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sonar-inputs
@@ -263,7 +323,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Download SkillSpector scan JSON
-        if: ${{ !cancelled() }}
+        if: ${{ needs.direction.outputs.mode != 'sync' && (!cancelled()) }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: skillspector-json
@@ -271,7 +331,7 @@ jobs:
 
       - name: Build reports manifest
         id: manifest
-        if: ${{ !cancelled() }}
+        if: ${{ needs.direction.outputs.mode != 'sync' && (!cancelled()) }}
         shell: bash
         run: python3 tools/build_reports_site.py
 
@@ -281,7 +341,7 @@ jobs:
       # runs without results still publish their reports site.
       - name: Allure results present
         id: allure
-        if: ${{ !cancelled() }}
+        if: ${{ needs.direction.outputs.mode != 'sync' && (!cancelled()) }}
         shell: bash
         run: |
           if [ -d artifacts/allure-results ] && [ -n "$(ls -A artifacts/allure-results)" ]; then
@@ -292,7 +352,7 @@ jobs:
 
       - name: Build reports site
         id: reports
-        if: ${{ !cancelled() }}
+        if: ${{ needs.direction.outputs.mode != 'sync' && (!cancelled()) }}
         uses: ZHEAISNSAABN/ZhEaIsNsAaBn.BuildReports/.github/actions/build-reports@654a5872ee977c9665de209061b8d807163509ae
         with:
           manifest: artifacts/reports-input/manifest.json
@@ -307,7 +367,7 @@ jobs:
           sonar-badge-token: ${{ secrets.SONAR_BADGE_TOKEN }}
 
       - name: Upload reports manifest for the PR gate comment
-        if: github.event_name == 'pull_request'
+        if: needs.direction.outputs.mode != 'sync' && (github.event_name == 'pull_request')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reports-input
@@ -315,7 +375,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload reports site
-        if: ${{ !cancelled() && steps.reports.outcome == 'success' }}
+        if: ${{ needs.direction.outputs.mode != 'sync' && (!cancelled() && steps.reports.outcome == 'success') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reports-site
@@ -372,7 +432,7 @@ jobs:
 
   sonar:
     name: SonarQube scan (home runner)
-    needs: build
+    needs: [build, direction]
     # The scanner downloads its plugins from the Sonar server; through the
     # Cloudflare tunnel those downloads reset (RST_STREAM) or crawl, so the
     # scan runs on the home runner beside the server. Same-repo events only:
@@ -380,17 +440,24 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, home]
+    runs-on: ${{ fromJSON(needs.direction.outputs.sonar_runner) }}
     timeout-minutes: 20
     permissions:
       contents: read
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     steps:
+      - name: Backward sync - heavy steps skipped (identical tree)
+        if: needs.direction.outputs.mode == 'sync'
+        env:
+          REASON: ${{ needs.direction.outputs.reason }}
+        run: echo "Skipped heavy steps. $REASON"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.direction.outputs.mode != 'sync'
         with:
           persist-credentials: false
       - name: Download coverage from the build job
+        if: needs.direction.outputs.mode != 'sync'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sonar-inputs
@@ -401,13 +468,13 @@ jobs:
       # save step for minutes after a passed scan (2026-12-22, PR #157),
       # and restoring it back is equally pointless on the same machine.
       - name: Set up Java for the Sonar scanner
-        if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
+        if: needs.direction.outputs.mode != 'sync' && (env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != '')
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
       - name: SonarQube scan (Python)
-        if: env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != ''
+        if: needs.direction.outputs.mode != 'sync' && (env.SONAR_TOKEN != '' && vars.SONAR_PROJECT_KEY != '')
         env:
           # From the home runner the public name hairpins through the tunnel
           # and 502s; SONAR_HOST_URL_LAN (repo variable) points straight at
@@ -422,11 +489,14 @@ jobs:
 
   codeql:
     name: CodeQL security scan (ST-SEC-16)
-    # Promotion gate: PRs to UAT/Prod and manual dispatch only.
+    needs: direction
+    # Promotion gate: forward PRs to UAT/Prod and manual dispatch
+    # only; a proven backward sync skips it.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      needs.direction.outputs.mode != 'sync' &&
+      (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' &&
-       (github.base_ref == 'UAT' || github.base_ref == 'Prod'))
+       (github.base_ref == 'UAT' || github.base_ref == 'Prod')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -461,8 +531,9 @@ jobs:
   # the home Sonar runner never executes fork code.
   pr-comment:
     name: PR gate comment
-    needs: build
+    needs: [build, direction]
     if: >-
+      needs.direction.outputs.mode != 'sync' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository
     permissions:
@@ -485,26 +556,36 @@ jobs:
   # so the real engine path is exercised on every PR.
   live-proofs:
     name: Live proofs (real mutmut)
+    needs: direction
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
+      - name: Backward sync - heavy steps skipped (identical tree)
+        if: needs.direction.outputs.mode == 'sync'
+        env:
+          REASON: ${{ needs.direction.outputs.reason }}
+        run: echo "Skipped heavy steps. $REASON"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.direction.outputs.mode != 'sync'
         with:
           persist-credentials: false
 
       # Python 3.12: the hash-pinned mutmut dependency set is
       # resolved and verified on 3.12 (floor is 3.11).
       - name: Set up Python 3.12
+        if: needs.direction.outputs.mode != 'sync'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Install mutmut (hash-pinned)
+        if: needs.direction.outputs.mode != 'sync'
         run: python -m pip install --require-hashes -r tools/requirements-live-proofs.txt
 
       - name: Live proof tests
+        if: needs.direction.outputs.mode != 'sync'
         shell: bash
         run: |
           cd tools
