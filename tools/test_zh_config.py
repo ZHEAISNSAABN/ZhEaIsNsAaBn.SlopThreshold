@@ -612,7 +612,8 @@ class CoverageGapTests(unittest.TestCase):
         self.assertIn("Migrated 1 inline version", text)
         self.assertIn("Drifty: 1.0.0, 2.0.0", text)
         lines = zh._cpm_brief_lines(versions, [], {})
-        self.assertIn("rerun `zh adopt --migrate-cpm`", "\n".join(lines))
+        self.assertIn("human-only option `zh adopt --migrate-cpm`",
+                      "\n".join(lines))
 
     def test_adopt_cpm_step_without_flag(self):
         root = self._repo()
