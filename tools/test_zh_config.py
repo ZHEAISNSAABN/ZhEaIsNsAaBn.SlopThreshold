@@ -315,7 +315,8 @@ class AdoptPlanTests(unittest.TestCase):
         return root
 
     def _adopt(self, **kw):
-        args = types.SimpleNamespace(kind="app", pip=True, plan=False, force=False)
+        args = types.SimpleNamespace(kind="app", pip=True, plan=False, force=False,
+                                     template="full", smell="smelly")
         for key, value in kw.items():
             setattr(args, key, value)
         return zh.adopt(args)
