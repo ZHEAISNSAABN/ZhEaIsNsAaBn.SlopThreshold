@@ -126,5 +126,76 @@ class HealthBootstrapTests(unittest.TestCase):
         self.assertEqual(res["status"], "fail")
 
 
+class CoverageTests(unittest.TestCase):
+    def test_relevance_more(self):
+        self.assertTrue(zh._diff_relevant("docs-drift", {"a.md"}))
+        self.assertTrue(zh._diff_relevant("types", {"a.py"}))
+        self.assertTrue(zh._diff_relevant("drift", {".editorconfig"}))
+        self.assertTrue(zh._diff_relevant("tags", {"STYLE_GUIDE.md"}))
+        self.assertTrue(zh._diff_relevant(
+            "agent-config", {"AGENTS.md"}))
+        self.assertTrue(zh._diff_relevant("git", {"anything"}))
+        self.assertFalse(zh._diff_relevant("git", set()))
+
+    def test_tracked_artifacts_and_baseline_fail(self):
+        tmp = tempfile.TemporaryDirectory()
+        old = os.getcwd()
+        os.chdir(tmp.name)
+        try:
+            subprocess.run([shutil.which("git"), "init", "-q"],
+                           check=True)
+            pathlib.Path("TestResult.xml").write_text(
+                "x", encoding="utf-8")
+            subprocess.run([shutil.which("git"), "add",
+                            "TestResult.xml"], check=True)
+            self.assertEqual(zh._tracked_artifacts(),
+                             ["TestResult.xml"])
+            res = zh.check_baseline(_args())
+            self.assertEqual(res["status"], "fail")
+            self.assertIn("TestResult.xml", res["detail"])
+            pathlib.Path(".slopthreshold").mkdir()
+            pathlib.Path(zh.BASELINE_REL).write_text(
+                json.dumps({"version": 1,
+                            "counts": {"chars": 9},
+                            "health_pins": {"A": "1.0.0"}}),
+                encoding="utf-8")
+            res = zh.check_baseline(_args())
+            self.assertEqual(res["status"], "fail")
+            verdict = zh._chars_verdict(
+                _args(diff=False), 1,
+                "ERROR ST-FMT-14: 1 in file\nchecked 1 file(s)")
+            self.assertEqual(verdict["status"], "fail")
+            self.assertIn("never", verdict["detail"])
+        finally:
+            os.chdir(old)
+            tmp.cleanup()
+
+    def test_health_bootstrapped_changed(self):
+        tmp = tempfile.TemporaryDirectory()
+        old = os.getcwd()
+        os.chdir(tmp.name)
+        try:
+            pathlib.Path("Directory.Packages.props").write_text(
+                '<Project><ItemGroup>'
+                '<PackageVersion Include="B" Version="2.0.0" />'
+                "</ItemGroup></Project>", encoding="utf-8")
+            pathlib.Path(".slopthreshold").mkdir()
+            pathlib.Path(zh.BASELINE_REL).write_text(
+                json.dumps({"health_pins": {"A": "1.0.0"}}),
+                encoding="utf-8")
+            old_results = zh._health_results
+            zh._health_results = lambda script, targets: (
+                "pass", ["graded"])
+            try:
+                out = zh._health_bootstrapped("unused")
+            finally:
+                zh._health_results = old_results
+            self.assertEqual(out["status"], "pass")
+            self.assertIn("added/moved", out["detail"])
+        finally:
+            os.chdir(old)
+            tmp.cleanup()
+
+
 if __name__ == "__main__":
     unittest.main()

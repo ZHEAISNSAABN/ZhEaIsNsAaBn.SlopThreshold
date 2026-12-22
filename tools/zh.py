@@ -420,7 +420,7 @@ def _pin_applies(filename, staged_mode, staged):
 _DISCOVERY_SKIP_DIRS = {
     ".git", "node_modules", "bin", "obj", "dist", ".angular", ".next",
     VENV_DIR, VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
-    "TestResults", ".vs", ".slopthreshold",
+    "TestResults", ".vs", SLOPTHRESHOLD_DIR,
 }
 _DISCOVERY_MAX_DEPTH = 3
 
@@ -7315,7 +7315,7 @@ def _diff_relevant(check, changed):
                    or name.endswith(ZH_JSON_NAME) for name in names)
     if check in ("health", "licenses", "packaging", "deps"):
         markers = (DIRECTORY_PACKAGES_PROPS, DIRECTORY_BUILD_PROPS,
-                   PACKAGE_JSON, "pyproject.toml", "requirements")
+                   PACKAGE_JSON, PYPROJECT_TOML, "requirements")
         return any(name.endswith(CSPROJ_SUFFIX)
                    or any(marker in name for marker in markers)
                    for name in names)
@@ -7328,7 +7328,7 @@ def _diff_relevant(check, changed):
         return any(name.endswith((".cs", ".py", ".ts", ".js"))
                    for name in names)
     if check == "docs-drift":
-        return any(name.endswith(".md") or name.endswith(".py")
+        return any(name.endswith((".md", ".py"))
                    for name in names)
     return bool(names)
 
@@ -10682,7 +10682,7 @@ def _strip_inline_version(text, package_id):
 
 
 CSPROJ_SKIP_DIRS = {"bin", "obj", ".git", VENV_TOOLS_DIR, "node_modules",
-                    ".slopthreshold"}
+                    SLOPTHRESHOLD_DIR}
 
 
 def _skip_csproj(csproj, root):
