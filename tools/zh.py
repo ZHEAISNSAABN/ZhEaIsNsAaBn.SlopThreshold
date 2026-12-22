@@ -13566,6 +13566,19 @@ def _rewrite_ci_pins(root, target):
     return changed
 
 
+def _pin_hashes_for(text, target):
+    """(hashes, error) for moving a possibly hash-pinned pin."""
+    if not _pin_is_hashed(text):
+        return None, None
+    hashes = _fetch_pypi_hashes(target)
+    if hashes:
+        return hashes, None
+    return None, (f"zh update --local: {REQ_TOOLS_NAME} is "
+                  f"hash-pinned and hashes for slopthreshold=="
+                  f"{target} could not be fetched from PyPI; "
+                  "stopping rather than writing an unhashed pin")
+
+
 def _update_ci_pins_only(root, target):
     """Semi-smelly shape: no local pin file, CI YAML carries it."""
     changed = _rewrite_ci_pins(root, target)
@@ -13604,16 +13617,10 @@ def cmd_update_local(args):
         print(f"local pin already slopthreshold=={target}; {detail}")
         return 0
     text = req.read_text(encoding="utf-8")
-    hashes = None
-    if _pin_is_hashed(text):
-        hashes = _fetch_pypi_hashes(target)
-        if not hashes:
-            print(f"zh update --local: {REQ_TOOLS_NAME} is "
-                  f"hash-pinned and hashes for slopthreshold=="
-                  f"{target} could not be fetched from PyPI; "
-                  "stopping rather than writing an unhashed pin",
-                  file=sys.stderr)
-            return 2
+    hashes, hash_error = _pin_hashes_for(text, target)
+    if hash_error:
+        print(hash_error, file=sys.stderr)
+        return 2
     rewritten = _rewrite_pin(text, target, hashes)
     if rewritten is None:
         print(f"zh update --local: no slopthreshold line in {req}",
