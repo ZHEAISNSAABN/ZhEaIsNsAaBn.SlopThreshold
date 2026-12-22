@@ -409,7 +409,15 @@ choices decide what adopt writes and where it lives:
   set. `non-smelly` commits nothing and touches nothing shared:
   ignore patterns go to `.git/info/exclude`, attributes to
   `.git/info/attributes`, and even `zh.json` stays local (employer
-  and client repos).
+  and client repos). Stealth defaults the editorconfig and
+skill-install groups off, and non-smelly adoption refuses build
+inputs (`Directory.Build.*`, `Directory.Packages.props`,
+`global.json`, `nuget.config`, `.editorconfig`, lock files) and
+edits to tracked files outright: an untracked build input still
+changes the local build. `--skip-group <id>` (repeatable,
+comma-separated) turns any group off non-interactively. The whole
+`.slopthreshold/` state folder is excluded locally in non-smelly
+repos, cache included.
 
 In a terminal, `zh adopt` opens a checkbox editor: templates
 pre-select the groups, you adjust with arrow keys and space, `t`
@@ -421,6 +429,7 @@ zh adopt app --template stealth --smell non-smelly   # employer repo
 zh adopt app --template minimal --smell semi-smelly  # team contract
 zh adopt app --template full --smell smelly          # your own repo
 zh adopt app --plan                                  # groups + files, writes nothing
+zh adopt app --template full --smell non-smelly --skip-group editorconfig,skill-install
 ```
 
 Decisions are stored in `zh.json` under `adopt` (template, smell,
@@ -461,7 +470,10 @@ affected tracked path has uncommitted edits, naming the paths, so it
 cannot eat work it cannot tell apart from its own deletions. Every
 purge delete and write first proves the resolved target is inside
 the repo root and refuses anything outside it, symlinks included.
-In a
+Purge also removes untracked leftovers from older adopts (build
+inputs, agent wiring, `.slopthreshold/` cache) and unsets a
+`core.hooksPath` pointing at `.githooks`; tracked build inputs
+belong to the team and are never purge targets. In a
 non-smelly repo `zh purge --yes` returns the repo to its
 pre-adoption state with a clean `git status`. The global wrapper is
 a separate, per-user thing: `zh self-uninstall [--purge]`.

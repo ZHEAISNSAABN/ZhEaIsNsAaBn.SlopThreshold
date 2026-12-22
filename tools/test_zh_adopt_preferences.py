@@ -136,7 +136,8 @@ class RegistryTests(unittest.TestCase):
     def test_stealth_template_has_no_visible_machinery_groups(self):
         decisions = zh._template_decisions("stealth")
         for gid in ("ci-workflows", "codeowners", "dependabot",
-                    "lockfiles", "docs"):
+                    "lockfiles", "docs", "editorconfig",
+                    "skill-install"):
             self.assertFalse(decisions[gid])
         self.assertTrue(decisions["hooks-wiring"])
 
@@ -372,7 +373,11 @@ class AdoptIntegrationTests(unittest.TestCase):
         exclude = (target / ".git" / "info" / "exclude").read_text(
             encoding="utf-8")
         self.assertIn("zh.json", exclude)
-        self.assertIn(".claude/settings.json", exclude)
+        self.assertFalse((target / ".claude").exists())
+        self.assertFalse((target / ".editorconfig").exists())
+        self.assertFalse((target / "Directory.Build.props").exists())
+        self.assertFalse((target / "AGENTS.md").exists())
+        self.assertIn(".slopthreshold/", exclude)
         self.assertIn("docs/STYLE_GUIDE.md", exclude)
         prefs, error = zh._read_adopt_prefs(target)
         self.assertEqual(error, "")
@@ -424,6 +429,23 @@ class AdoptIntegrationTests(unittest.TestCase):
                                    smell="non-smelly", plan=True))
         self.assertFalse((target / "zh.json").exists())
         self.assertFalse((target / ".editorconfig").exists())
+
+    def test_skip_group_turns_groups_off(self):
+        selection = zh._selection(
+            "full", "smelly", zh._template_decisions("full"), "flags")
+        args = _args(skip_group=["editorconfig,skill-install"])
+        self.assertEqual(zh._apply_skip_groups(selection, args), "")
+        self.assertFalse(selection["decisions"]["editorconfig"])
+        self.assertFalse(selection["decisions"]["skill-install"])
+        bad = _args(skip_group=["nope"])
+        self.assertIn("unknown", zh._apply_skip_groups(selection, bad))
+
+    def test_non_smelly_guard_refuses_build_and_tracked(self):
+        target = self._adopt(_args(template="full",
+                                   smell="non-smelly"))
+        for name in (".editorconfig", "Directory.Build.props",
+                     "global.json", "nuget.config"):
+            self.assertFalse((target / name).exists(), name)
 
 
 class DoctorRowTests(unittest.TestCase):

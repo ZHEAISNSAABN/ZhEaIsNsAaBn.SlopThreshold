@@ -149,6 +149,9 @@ VENV_TOOLS_DIR = ".venv-tools"
 VENV_DIR = ".venv"
 GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
+PACKAGES_LOCK_JSON = "packages.lock.json"
+PACKAGE_LOCK_JSON = "package-lock.json"
+SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
@@ -7274,6 +7277,7 @@ _LOCAL_STATE_PATTERNS = (
     ".slopthreshold/adopt-manifest.json",
     ".slopthreshold/adopt-staging/", ".slopthreshold/backup/",
     ".slopthreshold/ADOPT-MERGE.md", ".slopthreshold/review-pack.md",
+    ".slopthreshold/health-cache.json",
 )
 ADOPT_STAGING = ".slopthreshold/adopt-staging"
 ADOPT_BACKUP = ".slopthreshold/backup"
@@ -8016,7 +8020,7 @@ FEATURE_GROUPS = (
          "tsconfig.spec.json", "eslint.config.mjs",
          "check-lockfile.mjs", "health-gate.json"),
         semi="committed", non_smelly="local",
-        templates=(True, True, True)),
+        templates=(False, True, True)),
     _feature_group(
         "hooks-wiring",
         "Git hooks, zh scripts and vendored checker tools",
@@ -8070,7 +8074,7 @@ FEATURE_GROUPS = (
         "lockfiles",
         "Tool pin file (requirements-tools.txt); lockfiles stay agreed, "
         "never surprise-written",
-        (REQ_TOOLS_NAME, "packages.lock.json", "package-lock.json"),
+        (REQ_TOOLS_NAME, PACKAGES_LOCK_JSON, PACKAGE_LOCK_JSON),
         semi="local", non_smelly="local",
         templates=(False, True, True)),
     _feature_group(
@@ -8093,9 +8097,9 @@ FEATURE_GROUPS = (
          CLAUDE_MD_NAME, ".agents/skills/slopthreshold-review",
          ".agents/skills/slopthreshold-review-sonar",
          ".agents/skills/slopthreshold-review-zheaisnsaabn",
-         "skills-lock.json"),
+         SKILLS_LOCK_JSON),
         semi="skipped", non_smelly="local",
-        templates=(True, False, True)),
+        templates=(False, False, True)),
     # Semi-smelly commits this group: mypy.ini + the exemptions
     # ratchet are contract, not machinery - CI and the base-ref
     # comparison need them tracked. Non-smelly keeps both local.
@@ -8579,6 +8583,11 @@ def _record_adopt_prefs(target, selection, stamps=()):
     """Merge the selection into zh.json, preserving every other key.
     Returns an error string, or "" on success."""
     path = target / ZH_JSON_NAME
+    if selection["smell"] == "non-smelly" \
+            and ZH_JSON_NAME in _tracked_paths(target):
+        return ("zh.json is tracked and smell is non-smelly; "
+                "decisions were not recorded (nothing shared "
+                "is touched)")
     config = {}
     if path.is_file():
         try:
@@ -8656,6 +8665,62 @@ def _recorded_decisions(prefs):
 
 def _enabled_groups(selection):
     return {gid for gid, on in selection["decisions"].items() if on}
+
+
+def _apply_skip_groups(selection, args):
+    """--skip-group <id>[,<id>] (repeatable): non-interactive off
+    switch for feature groups, recorded like any other decision.
+    Returns an error string for unknown ids."""
+    raw = getattr(args, "skip_group", None) or []
+    skipped = [part.strip() for item in raw
+               for part in str(item).split(",") if part.strip()]
+    unknown = [gid for gid in skipped if gid not in FEATURE_GROUP_IDS]
+    if unknown:
+        return ("unknown --skip-group id(s): " + ", ".join(unknown)
+                + " (known: " + ", ".join(FEATURE_GROUP_IDS) + ")")
+    for gid in skipped:
+        selection["decisions"][gid] = False
+    return ""
+
+
+# Files MSBuild/npm/tsc read from the working tree whether or not
+# git tracks them: writing one locally still changes the build, so
+# non-smelly adoption refuses them outright (stealth integrity).
+_BUILD_INPUT_NAMES = {
+    EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS.lower(),
+    DIRECTORY_BUILD_TARGETS.lower(),
+    DIRECTORY_PACKAGES_PROPS.lower(),
+    GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, PACKAGES_LOCK_JSON,
+    PACKAGE_LOCK_JSON, RUFF_TOML, PACKAGE_JSON,
+    "tsconfig.json", "tsconfig.app.json", "tsconfig.base.json",
+    "tsconfig.spec.json", "eslint.config.mjs",
+    "check-lockfile.mjs", "health-gate.json",
+}
+
+
+def _non_smelly_guard(entries, selection, target):
+    """Non-smelly = nothing tracked edited, nothing build-changing
+    written. Drops build-input entries and entries whose destination
+    is already tracked, with a note per refusal."""
+    if selection["smell"] != "non-smelly":
+        return entries, []
+    tracked = _tracked_paths(target)
+    kept, notes = [], []
+    for entry in entries:
+        dst = entry["dst"].replace("\\", "/")
+        name = pathlib.PurePosixPath(dst).name.lower()
+        if name in _BUILD_INPUT_NAMES:
+            notes.append(
+                f"non-smelly: refusing build input {dst} "
+                "(it would change the local build even untracked; "
+                "use semi-smelly/smelly or agree it with the team)")
+        elif dst in tracked:
+            notes.append(
+                f"non-smelly: refusing to edit tracked {dst} "
+                "(nothing shared is touched)")
+        else:
+            kept.append(entry)
+    return kept, notes
 
 
 def _print_feature_plan(selection, prefs):
@@ -8769,6 +8834,8 @@ def _local_exclude_patterns(entries, selection, target):
             local_dsts.append(entry["dst"])
     if selection["smell"] == "non-smelly":
         local_dsts.append(ZH_JSON_NAME)
+        if ".slopthreshold/" not in patterns:
+            patterns.append(".slopthreshold/")
     tracked = _tracked_paths(target)
     notes = []
     for dst in local_dsts:
@@ -9587,7 +9654,7 @@ def _semi_banned(dst):
     dst = dst.replace("\\", "/")
     if dst.startswith(_SEMI_BANNED_PREFIXES):
         return True
-    if dst in (CLAUDE_MD_NAME, AGENTS_MD_NAME, "skills-lock.json"):
+    if dst in (CLAUDE_MD_NAME, AGENTS_MD_NAME, SKILLS_LOCK_JSON):
         return True
     return dst.startswith("tools/")
 
@@ -10770,6 +10837,8 @@ def _prepare_adopt_plan(source, kind, pip_mode, target, selection, args,
     entries, notes = _collect_plan(
         source, kind, pip_mode, target=target, selection=selection,
         profiles=getattr(args, "_resolved_profiles", ()))
+    entries, guard_notes = _non_smelly_guard(entries, selection, target)
+    notes += guard_notes
     entries, git_exclude, git_attributes, git_notes = \
         _localize_git_entries(entries, selection)
     notes += git_notes
@@ -10984,6 +11053,15 @@ def _doctor_manifest_row():
 
 
 
+def _adopt_cpm_lines(target, args, selection):
+    if selection["smell"] == "non-smelly" \
+            and getattr(args, "migrate_cpm", False):
+        print("note: --migrate-cpm refused in non-smelly adoption "
+              "(it rewrites tracked project files)")
+        return []
+    return _adopt_cpm_step(target, args)
+
+
 def adopt(args):
     source = pack_source()
     if not source:
@@ -10999,6 +11077,10 @@ def adopt(args):
     selection = _resolve_adopt_selection(args, target)
     if selection is None:
         print("zh adopt: cancelled; nothing written.")
+        return 2
+    skip_error = _apply_skip_groups(selection, args)
+    if skip_error:
+        print(f"zh adopt: {skip_error}", file=sys.stderr)
         return 2
     prefs, _prefs_error = _read_adopt_prefs(target)
     profile_error = _prepare_profiles(args, target, selection, force)
@@ -11036,7 +11118,7 @@ def adopt(args):
         print(f"note: {note}")
     merge_notes += legacy_notes
     merge_notes += _report_tracked_ignores(target)
-    cpm_lines = _adopt_cpm_step(target, args)
+    cpm_lines = _adopt_cpm_lines(target, args, selection)
     _adopt_language_step(target)
     _adopt_optional_steps(target, args, selection)
     if conflicts or merge_notes or cpm_lines:
@@ -11101,6 +11183,8 @@ def _adopt_language_step(target):
     if not _detect_arabic(target):
         return
     path = target / ZH_JSON_NAME
+    if ZH_JSON_NAME in _tracked_paths(target):
+        return
     config = {}
     if path.is_file():
         try:
@@ -12340,6 +12424,48 @@ def _purge_profile_items(root, items, seen, tracked_paths):
                         "delete", tracked)
 
 
+# Untracked leftovers from older adopts whose group decision is now
+# off (e.g. stealth editorconfig/skill-install before they defaulted
+# off): purge still removes them, but only when untracked - a tracked
+# build input belongs to the team, never to purge.
+_PURGE_LEFTOVER_PATTERNS = (
+    EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS,
+    DIRECTORY_PACKAGES_PROPS, GLOBAL_JSON_NAME, NUGET_CONFIG_NAME,
+    RUFF_TOML, PACKAGES_LOCK_JSON, PACKAGE_LOCK_JSON,
+    CLAUDE_SETTINGS_REL, CODEX_HOOKS_REL, AGENTS_MD_NAME,
+    CLAUDE_MD_NAME, SKILLS_LOCK_JSON, ".agents/skills/*",
+    ADOPT_STAGING, ADOPT_BACKUP, ADOPT_BRIEF, BASELINE_REL,
+    ".slopthreshold/health-cache.json",
+)
+
+
+def _purge_leftover_items(root, items, seen, tracked_paths):
+    for pattern in _PURGE_LEFTOVER_PATTERNS:
+        for rel in _purge_expand(root, pattern):
+            tracked = rel in tracked_paths or any(
+                path.startswith(rel + "/") for path in tracked_paths)
+            if not tracked:
+                _purge_registry_file(items, seen, "leftovers", rel,
+                                     tracked_paths)
+
+
+def _hooks_path_is_githooks(root):
+    """core.hooksPath pointing at .githooks, read from .git/config
+    directly (some git wrappers sanitize config on read)."""
+    config = root / ".git" / "config"
+    try:
+        text = config.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("hookspath"):
+            value = stripped.split("=", 1)[-1].strip()
+            return value.replace("\\", "/").rstrip("/") \
+                .endswith(".githooks")
+    return False
+
+
 def _purge_items(root):
     """Every adoption artifact purge may touch, grouped by feature."""
     prefs, _error = _read_adopt_prefs(root)
@@ -12347,6 +12473,10 @@ def _purge_items(root):
     tracked_paths = _tracked_paths(root)
     items, seen = _purge_registry_items(root, prefs, tracked_paths)
     _purge_profile_items(root, items, seen, tracked_paths)
+    _purge_leftover_items(root, items, seen, tracked_paths)
+    if _hooks_path_is_githooks(root):
+        _purge_item(items, seen, "hooks-wiring", ".git/config",
+                    "hooks-path", False)
     for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
                      (ADOPT_MANIFEST_REL, "adopt-manifest")):
         if (root / rel).exists():
@@ -12371,6 +12501,7 @@ _PURGE_VERBS = {
     "pin": "remove slopthreshold pin from",
     "git-info": "remove zh lines from",
     "adopt-key": "remove adopt decisions + profile stamps from",
+    "hooks-path": "unset core.hooksPath (.githooks) in",
 }
 
 
@@ -12576,6 +12707,21 @@ def _purge_adopt_key(root, rel):
     return "modified"
 
 
+def _purge_unset_hooks_path(root):
+    run(["git", "config", "--unset", "core.hooksPath"], cwd=root)
+    config = root / ".git" / "config"
+    try:
+        lines = config.read_text(
+            encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return "already gone"
+    kept = [ln for ln in lines
+            if not ln.strip().lower().startswith("hookspath")]
+    if len(kept) != len(lines):
+        config.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    return "unset"
+
+
 def _purge_apply_item(root, item):
     rel = item["path"]
     root_resolved = pathlib.Path(root).resolve()
@@ -12586,6 +12732,8 @@ def _purge_apply_item(root, item):
         raise ValueError(
             f"zh purge: refusing path outside repo root: {rel}")
     action = item["action"]
+    if action == "hooks-path":
+        return _purge_unset_hooks_path(root)
     if not path.exists():
         return "already gone"
     if action == "delete":
@@ -12651,8 +12799,9 @@ def cmd_purge(args):
     local machinery; tracked artifacts need --tracked and are staged,
     never committed, unless --commit "message" is explicit."""
     code, out = run(["git", "rev-parse", "--show-toplevel"])
-    root = pathlib.Path(out.strip()) if code == 0 and out.strip() \
-        else pathlib.Path.cwd()
+    top = out.strip().splitlines()[0].strip() if out.strip() else ""
+    root = pathlib.Path(top) if code == 0 and top \
+        and pathlib.Path(top).is_dir() else pathlib.Path.cwd()
     commit_msg = getattr(args, "commit", None)
     tracked_flag = getattr(args, "tracked", False) or bool(commit_msg)
     execute = getattr(args, "yes", False) or bool(commit_msg)
@@ -12918,8 +13067,9 @@ def cmd_update_local(args):
     """Explicit local pin update: never automatic, never from the
     wrapper/adopt/doctor. Target is --to, else the global version."""
     code, out = run(["git", "rev-parse", "--show-toplevel"])
-    root = pathlib.Path(out.strip()) if code == 0 and out.strip() \
-        else pathlib.Path.cwd()
+    top = out.strip().splitlines()[0].strip() if out.strip() else ""
+    root = pathlib.Path(top) if code == 0 and top \
+        and pathlib.Path(top).is_dir() else pathlib.Path.cwd()
     req = root / REQ_TOOLS_NAME
     if not req.is_file():
         _print_no_pin_error(root)
@@ -13085,7 +13235,7 @@ REVIEW_PACK_MAX_BYTES = 60000
 _CODE_SUFFIXES = {".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
                   ".java", ".sql", ".yml", YAML_SUFFIX, JSON_SUFFIX,
                   CSPROJ_SUFFIX, PROPS_SUFFIX, ".targets", ".sh"}
-_LOCKFILE_NAMES = {"package-lock.json", "packages.lock.json", "uv.lock",
+_LOCKFILE_NAMES = {PACKAGE_LOCK_JSON, PACKAGES_LOCK_JSON, "uv.lock",
                    "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock"}
 _SECRET_NAME_RE = re.compile(
     r"(^\.env|\.pem$|\.key$|id_(rsa|ed25519|ecdsa)|credentials|"
@@ -13710,6 +13860,7 @@ def _build_parser():
     ap.add_argument("--template", choices=list(ADOPT_TEMPLATES), help="adopt: feature-group preset (stealth|minimal|full); non-interactive agent path")
     ap.add_argument("--smell", choices=list(ADOPT_SMELLS), help="adopt: where artifacts live (smelly|semi-smelly|non-smelly)")
     ap.add_argument("--interactive", action="store_true", help="adopt: open the checkbox feature editor (TTY)")
+    ap.add_argument("--skip-group", action="append", metavar="GROUP", help="adopt: turn a feature group off non-interactively (repeatable, comma-separated ids allowed)")
     ap.add_argument("--profile", action="append", metavar="NAME", help="adopt: copy this package profile whole (repeatable; project profiles/, then ~/.zh/profiles/, then built-in)")
     ap.add_argument("--update", action="store_true", help="adopt --profile: re-copy the profile from its source (hand-edited copies need --force)")
     ap.add_argument("--force", action="store_true", help="adopt: overwrite existing files (backups still written); self-install: overwrite a non-wrapper zh on PATH")
