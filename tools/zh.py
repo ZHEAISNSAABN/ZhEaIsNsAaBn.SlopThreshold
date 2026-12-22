@@ -1475,9 +1475,8 @@ def _house_format_count(out):
     cache = {}
     count = 0
     for line in out.splitlines():
-        match = re.match(r"(.+?)\((\d+),(\d+)\):.*WHITESPACE",
-                         line.strip())
-        if not match:
+        match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+        if not match or "WHITESPACE" not in line:
             continue
         path = match.group(1)
         if path not in cache:
@@ -1506,6 +1505,35 @@ def _print_format_diagnostics(out, label):
         print(f"  {label}: and {len(lines) - 50} more diagnostic(s)")
 
 
+def _format_failure_excused(args, out, house):
+    """True when a failing dotnet-format run is excused: diff mode
+    with only pre-existing/house diagnostics, house-only, or
+    at/under the adopt-time baseline."""
+    if _diff_scope_active(args):
+        changed = _changed_lines(args.staged)
+        blocking, pre_existing = _classify_format_diagnostics(
+            out, changed)
+        blocking -= min(house, blocking)
+        if blocking == 0 and (blocking + pre_existing) > 0:
+            print(f"format: {pre_existing} pre-existing and "
+                  f"{house} house-style diagnostic(s) counted, "
+                  "not blocking")
+            return True
+        return False
+    blocking, pre_existing = _classify_format_diagnostics(out, {})
+    count = blocking + pre_existing - house
+    if house and count <= 0:
+        print(f"format: {house} house-style diagnostic(s) "
+              "match the declared zh.json format.house_style, "
+              "not blocking")
+        return True
+    if count > 0 and _baseline_covers("format", count):
+        print(f"format: {count} diagnostic(s) at/under the "
+              f"adopt-time baseline ({BASELINE_REL}), not blocking")
+        return True
+    return False
+
+
 def _format_dotnet(args):
     if not _has_dotnet_project():
         return None
@@ -1521,29 +1549,8 @@ def _format_dotnet(args):
     code, out = run(_dotnet_format_cmd(args))
     if code == 0 or args.fix:
         return ("dotnet-format", code)
-    house = _house_format_count(out)
-    if _diff_scope_active(args):
-        changed = _changed_lines(args.staged)
-        blocking, pre_existing = _classify_format_diagnostics(
-            out, changed)
-        blocking -= min(house, blocking)
-        if blocking == 0 and (blocking + pre_existing) > 0:
-            print(f"format: {pre_existing} pre-existing and "
-                  f"{house} house-style diagnostic(s) counted, "
-                  "not blocking")
-            return ("dotnet-format", 0)
-    else:
-        blocking, pre_existing = _classify_format_diagnostics(out, {})
-        count = blocking + pre_existing - house
-        if house and count <= 0:
-            print(f"format: {house} house-style diagnostic(s) "
-                  "match the declared zh.json format.house_style, "
-                  "not blocking")
-            return ("dotnet-format", 0)
-        if count > 0 and _baseline_covers("format", count):
-            print(f"format: {count} diagnostic(s) at/under the "
-                  f"adopt-time baseline ({BASELINE_REL}), not blocking")
-            return ("dotnet-format", 0)
+    if _format_failure_excused(args, out, _house_format_count(out)):
+        return ("dotnet-format", 0)
     _print_format_diagnostics(out, "dotnet-format")
     return ("dotnet-format", code)
 
