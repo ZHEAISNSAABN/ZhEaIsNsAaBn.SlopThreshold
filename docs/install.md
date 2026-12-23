@@ -172,12 +172,17 @@ Edition choice matters the same way: Core is the neutral reviewer;
 the ZhEaIsNsAaBn Libraries edition adds the house library map and is
 meant for ZhEaIsNsAaBn repos, not employer codebases.
 
-Some skill scanners flag this skill (Snyk has reported Critical
-Risk while Gen reported Safe and Socket reported 0 alerts). The skill
-is Markdown only — no scripts, hooks, or tool permissions — and the
-flag reacts to the security vocabulary a review guide must contain
-(secrets, tokens, CI credentials, prompt-injection rules). Read the
-installed files before trusting any scanner verdict, including ours.
+Some skill scanners flag this skill. Dated status, per scanner:
+Snyk reported Critical Risk at Claude Code install time on
+2026-12-15, judged a false positive; Gen reported Safe and Socket
+reported 0 alerts, with no date recorded in this repo, so neither
+is quoted as current. The skill is Markdown only — no scripts,
+hooks, or tool permissions — and the flag reacts to the security
+vocabulary a review guide must contain (secrets, tokens, CI
+credentials, prompt-injection rules). Read the installed files
+before trusting any scanner verdict, including ours. The trust
+boundary, pre-publish scanner pair, stale-audit rule, and appeal
+packet live in [Skill scanners](skill-scanners.md).
 
 ## SARIF and pre-commit
 

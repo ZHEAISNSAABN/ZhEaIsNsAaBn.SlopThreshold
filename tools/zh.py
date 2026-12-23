@@ -80,6 +80,11 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  threshold fails below it
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
+  zh skill-scan    skill-scanner flag packet (opt-in, in release):
+                 dated per-scanner audit record beside SkillSpector
+                 (Snyk agent-scan required pre-publish), stale
+                 auditedAt vs fix-commit check, appeal packet and
+                 trust-boundary presence (docs/skill-scanners.md)
   zh stats       local-only gate outcome counts (opt-in recording
                  to .slopthreshold/stats.jsonl; nothing leaves
                  this machine)
@@ -3776,6 +3781,222 @@ def cmd_skillspector(args):
         emit(rows, args.json)
         return 2
     return emit(rows, args.json)
+
+
+# --- Skill-scanner flag packet (zh skill-scan) ---------------------
+#
+# A scanner verdict is a dated observation about one commit, never a
+# standing property of the skill. This gate grades the recorded audit
+# packet, not the scanners themselves: SkillSpector runs in CI
+# (zh skillspector) and Snyk agent-scan is the pre-publish second
+# opinion (token + network, so zh never runs it silently). The packet
+# fails when a verdict is undated, when the required pre-publish pair
+# is incomplete, or when auditedAt predates the fix commit that
+# addressed the flag - that verdict is stale and must be re-scanned
+# or appealed with the packet in docs/skill-scanners.md, never
+# quoted as current. Opt-in like coverage: direct zh skill-scan
+# always runs; in release it skips until an audit record exists.
+
+SKILL_SCAN_AUDIT_REL = ".slopthreshold/skill-scanner-audit.json"
+_SKILL_SCAN_REQUIRED = (
+    ("skillspector", "SkillSpector (zh skillspector)"),
+    ("snyk", "Snyk agent-scan (uvx snyk-agent-scan@<pinned> "
+             "skills/<edition>/SKILL.md)"),
+)
+_SKILL_SCAN_FLAGGED = ("critical", "high", "fail", "flag", "risk",
+                       "unsafe", "malicious")
+_TRUST_BOUNDARY_MARKERS = ("never run what the change supplies",
+                           "trust boundary")
+
+
+def _skill_scan_audit_path():
+    config = ZH_CONFIG.get("skill_scan")
+    if isinstance(config, dict) and isinstance(
+            config.get("audit_file"), str):
+        return pathlib.Path(config["audit_file"])
+    for rel in (SKILL_SCAN_AUDIT_REL, "skill-scanner-audit.json"):
+        if pathlib.Path(rel).is_file():
+            return pathlib.Path(rel)
+    return None
+
+
+def _skill_scan_opted_in(args):
+    if getattr(args, "command", None) == "skill-scan":
+        return True
+    return _skill_scan_audit_path() is not None \
+        or isinstance(ZH_CONFIG.get("skill_scan"), dict)
+
+
+def _parse_audit_time(value):
+    """Aware datetime for an ISO date/datetime, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed
+
+
+def _fix_commit_time(entry):
+    """(datetime|None, problem) for the entry's fix commit.
+
+    fixCommittedAt in the record wins; otherwise the commit date is
+    resolved from git. A named fix commit whose date cannot be
+    proven is a problem, never a silent pass (fail safe)."""
+    raw = entry.get("fixCommittedAt") or entry.get("fix_committed_at")
+    if raw:
+        parsed = _parse_audit_time(raw)
+        return parsed, "" if parsed else \
+            f"fixCommittedAt {raw!r} is not an ISO date/time"
+    sha = entry.get("fixCommit") or entry.get("fix_commit")
+    if not sha:
+        return None, ""
+    code, out = run(["git", "show", "-s", "--format=%cI", str(sha)])
+    parsed = _parse_audit_time(out.strip()) if code == 0 else None
+    if parsed is None:
+        return None, (f"fixCommit {str(sha)[:12]} date unresolvable; "
+                      "record fixCommittedAt so freshness is provable")
+    return parsed, ""
+
+
+def _skill_scan_entry_problems(entry, index):
+    """(problems, warnings, dated_wording) for one scanner entry."""
+    if not isinstance(entry, dict):
+        return [f"scanners[{index}] must be an object"], [], ""
+    name = str(entry.get("name") or "").strip()
+    verdict = str(entry.get("verdict") or "").strip()
+    label = name or f"scanners[{index}]"
+    problems = []
+    if not name:
+        problems.append(f"scanners[{index}]: name missing")
+    if not verdict:
+        problems.append(f"{label}: verdict missing")
+    audited_raw = entry.get("auditedAt") or entry.get("audited_at")
+    audited = _parse_audit_time(audited_raw)
+    if audited is None:
+        problems.append(
+            f"{label}: auditedAt missing or not ISO - an undated "
+            "scanner status must never be quoted as current")
+    elif audited > datetime.datetime.now(datetime.timezone.utc):
+        problems.append(f"{label}: auditedAt {audited_raw} is in "
+                        "the future")
+    fix_time, fix_problem = _fix_commit_time(entry)
+    if fix_problem:
+        problems.append(f"{label}: {fix_problem}")
+    if audited is not None and fix_time is not None \
+            and audited < fix_time:
+        sha = str(entry.get("fixCommit")
+                  or entry.get("fix_commit") or "")[:12]
+        problems.append(
+            f"{label}: stale audit - auditedAt {audited_raw} "
+            f"predates fix commit {sha or '(recorded)'} "
+            f"({fix_time.date().isoformat()}); re-scan and update "
+            "auditedAt, or appeal with the packet "
+            "(docs/skill-scanners.md) - do not quote this verdict "
+            "as current")
+    warnings = _skill_scan_appeal_warnings(entry, label, verdict)
+    wording = ""
+    if name and verdict and audited is not None:
+        commit = str(entry.get("auditedCommit")
+                     or entry.get("audited_commit") or "")[:12]
+        wording = (f"{name}: {verdict} (audited "
+                   f"{audited.date().isoformat()}"
+                   + (f", commit {commit}" if commit else "") + ")")
+    return problems, warnings, wording
+
+
+def _skill_scan_appeal_warnings(entry, label, verdict):
+    flagged = any(word in verdict.lower()
+                  for word in _SKILL_SCAN_FLAGGED)
+    if not flagged:
+        return []
+    appeal = entry.get("appeal")
+    if not isinstance(appeal, dict) or not appeal:
+        return [f"{label}: flagged verdict has no appeal packet "
+                "recorded (appeal.status / appeal.packet); see "
+                "docs/skill-scanners.md"]
+    missing = [key for key in ("status", "packet")
+               if not str(appeal.get(key) or "").strip()]
+    if missing:
+        return [f"{label}: appeal packet missing "
+                + ", ".join(missing)]
+    return []
+
+
+def _skill_scan_trust_problems():
+    """Shipped SKILL.md files must state the trust boundary: a skill
+    that tells the agent never to run what a change supplies is the
+    evidence a scanner appeal stands on."""
+    problems = []
+    for skill_dir in _skill_dirs("skills"):
+        text = (skill_dir / SKILL_MD_NAME).read_text(
+            encoding="utf-8", errors="replace").lower()
+        if not any(marker in text
+                   for marker in _TRUST_BOUNDARY_MARKERS):
+            problems.append(
+                f"{skill_dir.as_posix()}/{SKILL_MD_NAME}: no "
+                "trust-boundary section (state what the skill "
+                "never runs/installs; docs/skill-scanners.md)")
+    return problems
+
+
+def check_skill_scan(args):
+    """Skill-scanner flag packet gate (docs/skill-scanners.md)."""
+    if not _skill_scan_opted_in(args):
+        return result("skill-scan", "skip",
+                      "skill-scanner packet not agreed (opt-in); "
+                      f"record {SKILL_SCAN_AUDIT_REL} to opt in "
+                      "(docs/skill-scanners.md)")
+    path = _skill_scan_audit_path()
+    if path is None or not path.is_file():
+        return result("skill-scan", "warn",
+                      "no skill-scanner audit record found; "
+                      "pre-publish run zh skillspector and Snyk "
+                      "agent-scan, then record dated verdicts in "
+                      f"{SKILL_SCAN_AUDIT_REL} "
+                      "(docs/skill-scanners.md)")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return result("skill-scan", "fail",
+                      f"{path.as_posix()} does not parse ({exc})")
+    entries = data.get("scanners") if isinstance(data, dict) else data
+    if not isinstance(entries, list) or not entries:
+        return result("skill-scan", "fail",
+                      f"{path.as_posix()} must carry a non-empty "
+                      "scanners list (name, verdict, auditedAt)")
+    problems, warnings, wordings = [], [], []
+    for index, entry in enumerate(entries):
+        found, warned, wording = _skill_scan_entry_problems(
+            entry, index)
+        problems += found
+        warnings += warned
+        if wording:
+            wordings.append(wording)
+    names = " ".join(str(e.get("name") or "").lower()
+                     for e in entries if isinstance(e, dict))
+    for needle, guidance in _SKILL_SCAN_REQUIRED:
+        if needle not in names:
+            problems.append(
+                f"pre-publish pair incomplete: no {guidance} "
+                "entry in the audit record")
+    problems += _skill_scan_trust_problems()
+    detail = "; ".join(wordings)
+    if problems:
+        return result("skill-scan", "fail",
+                      "; ".join(problems + warnings)
+                      + (f" | dated status: {detail}" if detail
+                         else ""))
+    if warnings:
+        return result("skill-scan", "warn",
+                      "; ".join(warnings)
+                      + f" | dated status: {detail}")
+    return result("skill-scan", "pass",
+                  f"dated status: {detail} ({path.as_posix()})")
 
 
 def cmd_pdf():
@@ -8707,6 +8928,7 @@ GRANULAR = {
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
     "sast": check_sast,
+    "skill-scan": check_skill_scan,
 }
 
 COMPOSITES = {
@@ -8717,7 +8939,7 @@ COMPOSITES = {
            "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast"],
+                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],
 }
 
 
