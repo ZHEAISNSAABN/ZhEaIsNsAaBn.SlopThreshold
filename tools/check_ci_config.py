@@ -32,6 +32,7 @@ PIN_REF = re.compile(
 PINNED = PIN_REF
 
 GITHUB_DIR = ".github"
+JOBS_RE = re.compile(r"^jobs:\s*$")
 
 PATTERNS = [
     (re.compile(r"sonar\.projectKey\s*=\s*(?!\$)([^\s\"']+)"),
@@ -397,7 +398,7 @@ def _job_start_lines(lines):
     in_jobs = False
     jobs = []
     for i, ln in enumerate(lines, 1):
-        if re.match(r"^jobs:\s*$", ln):
+        if JOBS_RE.match(ln):
             in_jobs = True
             continue
         if in_jobs and re.match(r"^\S", ln):
@@ -1001,7 +1002,7 @@ def _job_display_name(line):
 
 
 def _jobs_section(line, in_jobs):
-    if re.match(r"^jobs:\s*$", line):
+    if JOBS_RE.match(line):
         return True
     if in_jobs and re.match(r"^\S", line):
         return False
@@ -1015,7 +1016,7 @@ def _job_blocks(lines):
     current = None
     for line in lines:
         in_jobs = _jobs_section(line, in_jobs)
-        if not in_jobs or re.match(r"^jobs:\s*$", line):
+        if not in_jobs or JOBS_RE.match(line):
             continue
         m = re.match(r"^ {2}([A-Za-z0-9_-]+):\s*$", line)
         if m:
