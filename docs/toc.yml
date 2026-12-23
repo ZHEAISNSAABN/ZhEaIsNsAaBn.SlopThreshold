@@ -20,6 +20,8 @@
   href: sonar.md
 - name: SAST position
   href: sast.md
+- name: Diff coverage and mutation
+  href: coverage.md
 - name: Direction-aware CI
   href: ci-direction.md
 - name: Troubleshooting

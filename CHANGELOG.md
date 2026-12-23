@@ -37,6 +37,13 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   TypeScript/Angular `strict`/`strictTemplates` (ST-FE-NG-01),
   running a declared npm `typecheck` script; explicit disabling
   fails, absence warns.
+- Diff coverage gate `zh coverage` (ST-TEST-06): changed lines
+  graded against Cobertura/lcov/coverage.py reports, shards
+  merged, stale reports fail, absent files count uncovered;
+  opt-in, in `zh pr`. Stryker mutation deepened for .NET/Angular:
+  config discovered in project folders, run scoped with
+  `--mutate` to changed files, only this run's report grades it,
+  survived-mutant files named (docs/coverage.md).
 - SAST gate `zh sast`: Semgrep CE with committed house rules in
   `check`/`pr`/`release`; CodeQL stays the UAT/Prod deep scan,
   Sonar taint the named compensating control (docs/sast.md).

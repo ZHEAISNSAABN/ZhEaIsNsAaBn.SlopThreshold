@@ -191,7 +191,8 @@ class MutationGateTests(unittest.TestCase):
             self.assertAlmostEqual(score, 75.0)
             self.assertEqual(seen[-1][:3], ["npx", "stryker", "run"])
             score, _c, _o = zh._run_stryker(["src/A.cs"])
-            self.assertEqual(seen[-1], ["dotnet", "stryker"])
+            self.assertEqual(seen[-1], ["dotnet", "stryker",
+                                    "--mutate", "**/A.cs"])
 
     def test_config_file_errors_and_merge(self):
         self.write(zh.MUTATION_REL, "{not json")
