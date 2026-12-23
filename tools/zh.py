@@ -3863,6 +3863,32 @@ def _fix_commit_time(entry):
     return parsed, ""
 
 
+def _skill_scan_stale_problem(entry, label, audited, audited_raw):
+    fix_time, fix_problem = _fix_commit_time(entry)
+    if fix_problem:
+        return f"{label}: {fix_problem}"
+    if audited is None or fix_time is None or audited >= fix_time:
+        return ""
+    sha = str(entry.get("fixCommit")
+              or entry.get("fix_commit") or "")[:12]
+    return (f"{label}: stale audit - auditedAt {audited_raw} "
+            f"predates fix commit {sha or '(recorded)'} "
+            f"({fix_time.date().isoformat()}); re-scan and update "
+            "auditedAt, or appeal with the packet "
+            "(docs/skill-scanners.md) - do not quote this verdict "
+            "as current")
+
+
+def _skill_scan_wording(entry, name, verdict, audited):
+    if not (name and verdict and audited is not None):
+        return ""
+    commit = str(entry.get("auditedCommit")
+                 or entry.get("audited_commit") or "")[:12]
+    return (f"{name}: {verdict} (audited "
+            f"{audited.date().isoformat()}"
+            + (f", commit {commit}" if commit else "") + ")")
+
+
 def _skill_scan_entry_problems(entry, index):
     """(problems, warnings, dated_wording) for one scanner entry."""
     if not isinstance(entry, dict):
@@ -3884,28 +3910,12 @@ def _skill_scan_entry_problems(entry, index):
     elif audited > datetime.datetime.now(datetime.timezone.utc):
         problems.append(f"{label}: auditedAt {audited_raw} is in "
                         "the future")
-    fix_time, fix_problem = _fix_commit_time(entry)
-    if fix_problem:
-        problems.append(f"{label}: {fix_problem}")
-    if audited is not None and fix_time is not None \
-            and audited < fix_time:
-        sha = str(entry.get("fixCommit")
-                  or entry.get("fix_commit") or "")[:12]
-        problems.append(
-            f"{label}: stale audit - auditedAt {audited_raw} "
-            f"predates fix commit {sha or '(recorded)'} "
-            f"({fix_time.date().isoformat()}); re-scan and update "
-            "auditedAt, or appeal with the packet "
-            "(docs/skill-scanners.md) - do not quote this verdict "
-            "as current")
+    stale = _skill_scan_stale_problem(
+        entry, label, audited, audited_raw)
+    if stale:
+        problems.append(stale)
     warnings = _skill_scan_appeal_warnings(entry, label, verdict)
-    wording = ""
-    if name and verdict and audited is not None:
-        commit = str(entry.get("auditedCommit")
-                     or entry.get("audited_commit") or "")[:12]
-        wording = (f"{name}: {verdict} (audited "
-                   f"{audited.date().isoformat()}"
-                   + (f", commit {commit}" if commit else "") + ")")
+    wording = _skill_scan_wording(entry, name, verdict, audited)
     return problems, warnings, wording
 
 
@@ -3944,31 +3954,24 @@ def _skill_scan_trust_problems():
     return problems
 
 
-def check_skill_scan(args):
-    """Skill-scanner flag packet gate (docs/skill-scanners.md)."""
-    if not _skill_scan_opted_in(args):
-        return result("skill-scan", "skip",
-                      "skill-scanner packet not agreed (opt-in); "
-                      f"record {SKILL_SCAN_AUDIT_REL} to opt in "
-                      "(docs/skill-scanners.md)")
-    path = _skill_scan_audit_path()
-    if path is None or not path.is_file():
-        return result("skill-scan", "warn",
-                      "no skill-scanner audit record found; "
-                      "pre-publish run zh skillspector and Snyk "
-                      "agent-scan, then record dated verdicts in "
-                      f"{SKILL_SCAN_AUDIT_REL} "
-                      "(docs/skill-scanners.md)")
+def _skill_scan_entries(path):
+    """(entries, error_row) parsed from the audit record."""
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        return result("skill-scan", "fail",
-                      f"{path.as_posix()} does not parse ({exc})")
+        return None, result("skill-scan", "fail",
+                            f"{path.as_posix()} does not parse "
+                            f"({exc})")
     entries = data.get("scanners") if isinstance(data, dict) else data
     if not isinstance(entries, list) or not entries:
-        return result("skill-scan", "fail",
-                      f"{path.as_posix()} must carry a non-empty "
-                      "scanners list (name, verdict, auditedAt)")
+        return None, result("skill-scan", "fail",
+                            f"{path.as_posix()} must carry a "
+                            "non-empty scanners list (name, "
+                            "verdict, auditedAt)")
+    return entries, None
+
+
+def _skill_scan_grade(entries):
     problems, warnings, wordings = [], [], []
     for index, entry in enumerate(entries):
         found, warned, wording = _skill_scan_entry_problems(
@@ -3985,7 +3988,28 @@ def check_skill_scan(args):
                 f"pre-publish pair incomplete: no {guidance} "
                 "entry in the audit record")
     problems += _skill_scan_trust_problems()
-    detail = "; ".join(wordings)
+    return problems, warnings, "; ".join(wordings)
+
+
+def check_skill_scan(args):
+    """Skill-scanner flag packet gate (docs/skill-scanners.md)."""
+    if not _skill_scan_opted_in(args):
+        return result("skill-scan", "skip",
+                      "skill-scanner packet not agreed (opt-in); "
+                      f"record {SKILL_SCAN_AUDIT_REL} to opt in "
+                      "(docs/skill-scanners.md)")
+    path = _skill_scan_audit_path()
+    if path is None or not path.is_file():
+        return result("skill-scan", "warn",
+                      "no skill-scanner audit record found; "
+                      "pre-publish run zh skillspector and Snyk "
+                      "agent-scan, then record dated verdicts in "
+                      f"{SKILL_SCAN_AUDIT_REL} "
+                      "(docs/skill-scanners.md)")
+    entries, error = _skill_scan_entries(path)
+    if error is not None:
+        return error
+    problems, warnings, detail = _skill_scan_grade(entries)
     if problems:
         return result("skill-scan", "fail",
                       "; ".join(problems + warnings)
