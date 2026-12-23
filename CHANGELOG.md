@@ -47,6 +47,12 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 - SAST gate `zh sast`: Semgrep CE with committed house rules in
   `check`/`pr`/`release`; CodeQL stays the UAT/Prod deep scan,
   Sonar taint the named compensating control (docs/sast.md).
+- Skill-scanner flag packet `zh skill-scan` (opt-in, in
+  `release`): dated per-scanner audit record beside SkillSpector
+  with Snyk agent-scan as the required pre-publish second opinion,
+  stale-audit failure when `auditedAt` predates the fix commit,
+  appeal-packet warning on flagged verdicts, trust-boundary
+  presence in shipped skills (docs/skill-scanners.md).
 
 ## 2.7.0 (on Prod, not yet published)
 
