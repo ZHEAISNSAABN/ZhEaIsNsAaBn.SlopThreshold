@@ -1000,18 +1000,22 @@ def _job_display_name(line):
     return name.group(1).strip("'\"") if name else None
 
 
+def _jobs_section(line, in_jobs):
+    if re.match(r"^jobs:\s*$", line):
+        return True
+    if in_jobs and re.match(r"^\S", line):
+        return False
+    return in_jobs
+
+
 def _job_blocks(lines):
     """[(job_id, display_name, block_lines)] from the jobs: mapping."""
     jobs = []
     in_jobs = False
     current = None
     for line in lines:
-        if re.match(r"^jobs:\s*$", line):
-            in_jobs = True
-            continue
-        if in_jobs and re.match(r"^\S", line):
-            in_jobs = False
-        if not in_jobs:
+        in_jobs = _jobs_section(line, in_jobs)
+        if not in_jobs or re.match(r"^jobs:\s*$", line):
             continue
         m = re.match(r"^ {2}([A-Za-z0-9_-]+):\s*$", line)
         if m:
@@ -1058,16 +1062,22 @@ def _privileged_findings(path, lines, text):
             findings.append((str(path), 1,
                 f"ERROR ST-CI-03: {trig} workflow checks out an "
                 "event-derived ref while secrets are in scope"))
+    findings.extend(_inherit_findings(path, lines))
+    return findings
+
+
+def _inherit_findings(path, lines):
+    findings = []
     for lineno, line in enumerate(lines, 1):
-        if re.search(r"secrets:\s*inherit", line):
-            uses = [ln for ln in lines[max(0, lineno - 6):lineno]
-                    if "uses:" in ln and "./" not in ln
-                    and "$/" not in ln]
-            if uses:
-                findings.append((str(path), lineno,
-                    "ERROR ST-CI-03: secrets: inherit passes every "
-                    "secret to an external reusable workflow; pass "
-                    "named secrets only"))
+        if not re.search(r"secrets:\s*inherit", line):
+            continue
+        uses = [ln for ln in lines[max(0, lineno - 6):lineno]
+                if "uses:" in ln and "./" not in ln and "$/" not in ln]
+        if uses:
+            findings.append((str(path), lineno,
+                "ERROR ST-CI-03: secrets: inherit passes every "
+                "secret to an external reusable workflow; pass "
+                "named secrets only"))
     return findings
 
 
