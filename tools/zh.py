@@ -522,6 +522,13 @@ def _health_timeout_detail(what):
             "ZH_HEALTH_TIMEOUT_SECONDS to raise the bound)")
 
 
+def _health_target_detail(target, out, targets):
+    detail = _health_detail(out)
+    if len(targets) > 1 or "/" in target[1]:
+        return f"{target[1]}: {detail}"
+    return detail
+
+
 def _health_results(script, targets):
     worst = "pass"
     details = []
@@ -540,10 +547,7 @@ def _health_results(script, targets):
             return ("warn" if worst == "pass" else worst), details
         if code != 0:
             worst = "fail"
-        detail = _health_detail(out)
-        if len(targets) > 1 or "/" in target[1]:
-            detail = f"{target[1]}: {detail}"
-        details.append(detail)
+        details.append(_health_target_detail(target, out, targets))
     return worst, details
 
 
