@@ -58,13 +58,13 @@ def _repo(files):
 
 class ArabicPunctuationTests(unittest.TestCase):
     def test_arabic_comma_in_arabic_string_is_language(self):
-        root = _repo({"Msg.cs": 'var m = "مرحبا، أهلا";\n'})
+        root = _repo({"Msg.cs": 'var m = "\u0645\u0631\u062d\u0628\u0627\u060c \u0623\u0647\u0644\u0627";\n'})
         result = chars.analyze_file(root / "Msg.cs", "code", ["ar"])
         self.assertEqual(result["errors"], [])
         self.assertEqual(result["buckets"].get("typographic", 0), 0)
 
     def test_arabic_comma_without_arabic_letters_still_errors(self):
-        root = _repo({"Msg.cs": 'var m = "hello، world";\n'})
+        root = _repo({"Msg.cs": 'var m = "hello\u060c world";\n'})
         result = chars.analyze_file(root / "Msg.cs", "code", [])
         self.assertTrue(result["errors"])
 

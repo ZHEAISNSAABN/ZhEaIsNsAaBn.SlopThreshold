@@ -531,8 +531,15 @@ jobs:
   # the home Sonar runner never executes fork code.
   pr-comment:
     name: PR gate comment
-    needs: [build, direction]
+    # Needs sonar too: the comment renders Sonar measures fetched live, so
+    # running beside the scan reported the previous head's gate (PR #177:
+    # comment updated 40s before the scan finished, showing its failing
+    # gate after the fix had landed). !cancelled() + build success keeps
+    # the comment posting when sonar fails, which is when it matters most.
+    needs: [build, direction, sonar]
     if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
       needs.direction.outputs.mode != 'sync' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository

@@ -25,6 +25,13 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 - Package admission for NuGet/npm: new near-miss package names
   (slopsquat pattern) and npm install scripts piping a download
   into a shell fail `zh deps`, beside the Python gate.
+- Cross-workflow trust and gate reality in `zh ci`: privileged
+  triggers (`pull_request_target`/`workflow_run`) executing
+  downloaded artifacts or event-derived refs with secrets fail;
+  `secrets: inherit` to an external reusable workflow fails;
+  declared `ci.required_checks` in `zh.json` must match real
+  pull_request job names; `continue-on-error` jobs, paths-filtered
+  pull_request workflows, and duplicate job names warn.
 
 ## 2.7.0 (on Prod, not yet published)
 
