@@ -11,6 +11,20 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   framework (zh on PATH, pinned).
 - This changelog and the deprecation policy; PyPI page rule count
   corrected to 332.
+- Agent-config standing audit of committed MCP/hooks/permissions;
+  adopt-output fixes (ruff `tests/` ignores, `pip-audit` command).
+- `--diff` grades vs `HEAD` by default (explicit `--base` for
+  PR ranges); health is cache-only in diff mode and
+  deadline-bounded (`ZH_HEALTH_TIMEOUT_SECONDS`); chars never
+  fails with empty detail; adopt plan annotates local-only
+  (git-excluded) placement per file.
+- Wrapper truth: zh.cmd echo no longer breaks on unescaped
+  parentheses; doctor/self-install name an older zh shadowing
+  the wrapper on PATH; format failures always print detail;
+  non-smelly tracked-file guard is case-insensitive.
+- Package admission for NuGet/npm: new near-miss package names
+  (slopsquat pattern) and npm install scripts piping a download
+  into a shell fail `zh deps`, beside the Python gate.
 
 ## 2.7.0 (on Prod, not yet published)
 

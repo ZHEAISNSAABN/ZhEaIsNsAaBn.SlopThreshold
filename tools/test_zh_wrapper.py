@@ -288,7 +288,9 @@ class DoctorAndVersionTests(unittest.TestCase):
             old_cwd = os.getcwd()
             os.chdir(repo)
             try:
-                with mock.patch.dict(os.environ, env):
+                with mock.patch.dict(os.environ, env), \
+                        mock.patch.object(zh, "_zh_path_shadow",
+                                          return_value=""):
                     row = zh._doctor_wrapper_row()
                     self.assertEqual(row["status"], "skip")
                     self.assertIn("self-install", row["detail"])

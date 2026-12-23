@@ -117,6 +117,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from collections import Counter
 
@@ -230,14 +231,21 @@ def _resolve_cmd(cmd):
     return [resolved, *cmd[1:]]
 
 
-def run(cmd, cwd=None):
+def run(cmd, cwd=None, timeout=None):
     """Run a command; a missing/unrunnable tool is a result, not a crash.
 
     Doctor and the checks probe optional tools on adopter machines
     (Windows included): FileNotFoundError/OSError becomes exit 127 with
-    the reason, so callers render SKIP instead of a traceback."""
+    the reason, so callers render SKIP instead of a traceback. A
+    timeout is exit 124 with the bound named: a gate must never hang
+    a hook silently (health network stalls did exactly that)."""
     try:
-        proc = subprocess.run(_resolve_cmd(cmd), cwd=cwd, capture_output=True, text=True)
+        proc = subprocess.run(_resolve_cmd(cmd), cwd=cwd,
+                              capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, (f"timed out after {timeout}s: "
+                     f"{cmd[0] if cmd else ''}")
     except OSError as exc:
         return 127, f"could not run {cmd[0] if cmd else ''}: {exc}"
     return proc.returncode, (proc.stdout + proc.stderr).strip()
@@ -499,17 +507,47 @@ def _health_detail(out):
     return out.splitlines()[0] if out else ""
 
 
+def _health_deadline():
+    """Overall health budget seconds (ZH_HEALTH_TIMEOUT_SECONDS)."""
+    try:
+        return max(5, int(os.environ.get(
+            "ZH_HEALTH_TIMEOUT_SECONDS", "120")))
+    except ValueError:
+        return 120
+
+
+def _health_timeout_detail(what):
+    return (f"health timed out after {_health_deadline()}s {what}; "
+            "remaining target(s) ungraded (set "
+            "ZH_HEALTH_TIMEOUT_SECONDS to raise the bound)")
+
+
+def _health_target_detail(target, out, targets):
+    detail = _health_detail(out)
+    if len(targets) > 1 or "/" in target[1]:
+        return f"{target[1]}: {detail}"
+    return detail
+
+
 def _health_results(script, targets):
     worst = "pass"
     details = []
-    for target in targets:
-        code, out = run([sys.executable, str(script), *target])
+    deadline = time.monotonic() + _health_deadline()
+    for index, target in enumerate(targets):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            details.append(_health_timeout_detail(
+                f"with {len(targets) - index} target(s) left"))
+            return ("warn" if worst == "pass" else worst), details
+        code, out = run([sys.executable, str(script), *target],
+                        timeout=max(1, int(remaining)))
+        if code == 124:
+            details.append(_health_timeout_detail(
+                f"grading {target[1]}"))
+            return ("warn" if worst == "pass" else worst), details
         if code != 0:
             worst = "fail"
-        detail = _health_detail(out)
-        if len(targets) > 1 or "/" in target[1]:
-            detail = f"{target[1]}: {detail}"
-        details.append(detail)
+        details.append(_health_target_detail(target, out, targets))
     return worst, details
 
 
@@ -639,7 +677,7 @@ def _check_health(args):
         outcome = _health_bootstrapped(script)
         if outcome is not None:
             return outcome
-        outcome = _health_vs_base(script, args)
+        outcome = _health_default(script, args)
         if outcome is not None:
             return outcome
     targets = _health_targets(args.staged, [])
@@ -647,6 +685,23 @@ def _check_health(args):
         return result("health", "skip", "no Directory.Packages.props, .csproj, or package.json found (root or nested app roots)")
     worst, details = _health_results(script, targets)
     return result("health", worst, "; ".join(details))
+
+
+def _health_default(script, args):
+    """Vs-base health; diff mode is the stop-hook path: cache-only
+    like staged, so it never waits on the network, and vs HEAD."""
+    if not (getattr(args, "diff", False)
+            and not getattr(args, "base", None)):
+        return _health_vs_base(script, args)
+    previous = os.environ.get("ZH_HEALTH_CACHE_ONLY")
+    os.environ["ZH_HEALTH_CACHE_ONLY"] = "1"
+    try:
+        return _health_vs_base(script, args, base_arg="HEAD")
+    finally:
+        if previous is None:
+            os.environ.pop("ZH_HEALTH_CACHE_ONLY", None)
+        else:
+            os.environ["ZH_HEALTH_CACHE_ONLY"] = previous
 
 
 def _package_targets(changed):
@@ -682,13 +737,15 @@ def _health_staged(script, staged):
     return result("health", worst, "; ".join(details))
 
 
-def _health_vs_base(script, args):
+def _health_vs_base(script, args, base_arg=None):
     """Default health: grade only pins changed vs the base ref.
 
     Returns None when no pin files exist (caller falls through to
     whole-file targets)."""
     changed, total, base, degraded, errors, drift = \
-        _changed_pins_vs_base(getattr(args, "base", None))
+        _changed_pins_vs_base(
+            base_arg if base_arg is not None
+            else getattr(args, "base", None))
     if errors:
         return result("health", "fail",
                       "unreadable pin file(s): " + ", ".join(errors))
@@ -741,6 +798,22 @@ def _health_base_ref(base_arg):
             # grade - say so instead of implying full coverage.
             return out.strip()[:12], out.strip() == head.strip()
     return "HEAD", True
+
+
+def _effective_base(args):
+    """(base, degraded) for diff-scoped grading.
+
+    --diff grades the working tree vs HEAD, matching _changed_lines:
+    a stale upstream/default-branch merge-base must not pull already
+    committed history into the diff (it flagged unrelated committed
+    files and made health grade hundreds of old pins). An explicit
+    --base still grades a PR-sized range; whole-repo check keeps
+    the merge-base default."""
+    if getattr(args, "staged", False):
+        return "HEAD", False
+    if getattr(args, "diff", False) and not getattr(args, "base", None):
+        return "HEAD", False
+    return _health_base_ref(getattr(args, "base", None))
 
 
 def _pin_drift(changed):
@@ -1271,12 +1344,19 @@ def _chars_verdict(args, code, out):
                   f"baseline ({BASELINE_REL}), not blocking")
             return result("chars", "pass",
                           detail + "; grandfathered by baseline")
+    if code != 0 and not detail:
+        detail = (f"chars checker exited {code} with no detail; "
+                  "run zh chars directly for the full output"
+                  + ("" if find_guide() else
+                     "; no project style guide found - run "
+                     "zh adopt first so chars has a guide and "
+                     "baseline to grade against"))
     return result("chars", "pass" if code == 0 else "fail", detail)
 
 
 def _chars_detail(out):
     """Grouped checker output -> one table line: buckets first, counts last."""
-    if not out:
+    if not out or not out.strip():
         return ""
     lines = out.splitlines()
     buckets = [ln for ln in lines if ln.startswith(("ERROR", "WARN", "INFO"))]
@@ -1514,6 +1594,11 @@ def _print_format_diagnostics(out, label):
     lines = [line.strip() for line in out.splitlines()
              if re.search(r"\(\d+,\d+\):|\berror\b", line,
                           re.IGNORECASE)]
+    if not lines:
+        # Unrecognised failure shape: last output lines are still
+        # detail; a bare summary is never acceptable.
+        lines = [line.strip() for line in out.splitlines()
+                 if line.strip()][-10:]
     for line in lines[:50]:
         print(f"  {label}: {line}")
     if len(lines) > 50:
@@ -1960,7 +2045,7 @@ def _changed_py_lines(args):
     if getattr(args, "staged", False):
         changed = _changed_lines(True)
     else:
-        base, _degraded = _health_base_ref(getattr(args, "base", None))
+        base, _degraded = _effective_base(args)
         code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
                          "-U0", "--no-color", base, "--", "*.py"])
         changed = _parse_diff_hunks(out) if code == 0 else {}
@@ -2859,11 +2944,7 @@ def _new_packages(args, root, declared):
     if not paths:
         return set(), []
     staged = bool(getattr(args, "staged", False))
-    if staged:
-        base = "HEAD"
-    else:
-        base, _degraded = _health_base_ref(
-            getattr(args, "base", None))
+    base, _degraded = _effective_base(args)
     added_all, base_all, notes = set(), set(), []
     for path in paths:
         added, at_base, note = _new_in_manifest(path, base, staged)
@@ -2937,9 +3018,155 @@ def _new_package_findings(args, root, declared):
 
 def _deps_relevant(name):
     base = pathlib.Path(name).name
-    return (name.endswith(".py") or base == PYPROJECT_TOML
+    return (name.endswith(".py")
+            or base in (PYPROJECT_TOML, PACKAGE_JSON,
+                        DIRECTORY_PACKAGES_PROPS)
             or base.startswith("requirements")
-            or base in _LOCKFILE_NAMES)
+            or base in _LOCKFILE_NAMES
+            or base.endswith(CSPROJ_SUFFIX))
+
+
+# --- Package admission: NuGet/npm (gap slice C) ---------------------
+# Python new packages already pass the anti-slopsquat gate above.
+# NuGet/npm had none: a hallucinated or near-miss name, or an npm
+# install script piping a download into a shell, landed unjudged and
+# executes at install time, before any other rule runs. Static and
+# offline by default; existence only with --online/ZH_ONLINE=1.
+
+_POPULAR_NUGET = {
+    "newtonsoft.json", "serilog", "automapper", "dapper",
+    "microsoft.entityframeworkcore", "fluentvalidation", "mediatr",
+    "swashbuckle.aspnetcore", "xunit", "nunit", "mstest.testframework",
+    "moq", "coverlet.collector", "microsoft.net.test.sdk",
+    "system.text.json", "polly", "hangfire", "nlog", "log4net",
+    "castle.core", "fluentassertions", "bogus", "refit",
+    "microsoft.extensions.dependencyinjection",
+    "microsoft.extensions.logging", "microsoft.extensions.configuration",
+    "microsoft.aspnetcore.authentication.jwtbearer",
+    "microsoft.entityframeworkcore.sqlserver",
+    "microsoft.entityframeworkcore.design", "npgsql", "mongodb.driver",
+    "stackexchange.redis", "rabbitmq.client", "confluent.kafka",
+    "azure.storage.blobs", "awssdk.s3", "google.cloud.storage",
+    "openai", "azure.ai.openai", "semantic-kernel",
+    "microsoft.semantickernel", "grpc.net.client", "protobuf-net",
+    "messagepack", "memorypack", "spanjson", "utf8json",
+}
+_POPULAR_NPM = {
+    "react", "react-dom", "angular", "vue", "lodash", "axios",
+    "express", "typescript", "webpack", "vite", "eslint", "prettier",
+    "jest", "mocha", "chai", "sinon", "moment", "dayjs", "date-fns",
+    "uuid", "chalk", "commander", "yargs", "dotenv", "cors",
+    "body-parser", "jsonwebtoken", "bcrypt", "mongoose", "sequelize",
+    "prisma", "typeorm", "socket.io", "ws", "redis", "pg", "mysql2",
+    "mongodb", "firebase", "aws-sdk", "azure-storage", "openai",
+    "langchain", "zod", "yup", "formik", "redux", "zustand",
+    "tailwindcss", "sass", "less", "bootstrap", "jquery", "three",
+    "chart.js", "d3", "rxjs", "zone.js", "tslib", "core-js",
+    "regenerator-runtime", "whatwg-fetch", "node-fetch", "undici",
+    "glob", "rimraf", "mkdirp", "semver", "debug", "ms", "qs",
+}
+_INSTALL_SCRIPT_KEYS = ("preinstall", "install", "postinstall",
+                        "prepublish", "prepare")
+_DOWNLOAD_PIPE_RE = re.compile(
+    r"(curl|wget|invoke-webrequest|iwr)\b[^|]*\|\s*"
+    r"(sh|bash|zsh|powershell|pwsh|node|python)",
+    re.IGNORECASE)
+
+
+def _near_popular(name, popular, ecosystem):
+    """Admission problem for a near-miss new package name, or ""."""
+    norm = name.lower()
+    if norm in popular or len(norm) < 4:
+        return ""
+    nearest = min(
+        ((d, p) for p in popular if len(p) >= 4
+         for d in [_edit_distance(norm, p)] if d == 1),
+        default=None)
+    if not nearest:
+        return ""
+    return (f"new {ecosystem} package {name} is one edit from "
+            f"popular {nearest[1]} (slopsquat pattern); if you "
+            f"meant {nearest[1]}, spell it exactly, else record "
+            "the choice in review")
+
+
+def _npm_manifests():
+    return _discover_files(PACKAGE_JSON)
+
+
+def _npm_deps(text):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}, {}
+    deps = {}
+    for key in ("dependencies", "devDependencies",
+                "peerDependencies", "optionalDependencies"):
+        value = data.get(key)
+        if isinstance(value, dict):
+            deps.update(value)
+    scripts = data.get("scripts")
+    return deps, scripts if isinstance(scripts, dict) else {}
+
+
+def _npm_admission(base):
+    problems, notes = [], []
+    for name in _npm_manifests():
+        try:
+            text = pathlib.Path(name).read_text(
+                encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        deps, scripts = _npm_deps(text)
+        for key in _INSTALL_SCRIPT_KEYS:
+            script = str(scripts.get(key, ""))
+            if _DOWNLOAD_PIPE_RE.search(script):
+                problems.append(
+                    f"{name} scripts.{key} pipes a download into "
+                    "a shell at install time; vendor the step or "
+                    "pin and verify the artifact instead")
+        code, old_text = run(["git", "show", f"{base}:{name}"])
+        old_deps, _old_scripts = _npm_deps(old_text) \
+            if code == 0 else ({}, {})
+        for dep in sorted(set(deps) - set(old_deps)):
+            problem = _near_popular(dep, _POPULAR_NPM, "npm")
+            if problem:
+                problems.append(problem)
+            notes.append(f"new npm package {dep} admitted vs {base}")
+    return problems, notes
+
+
+def _nuget_admission(base):
+    problems, notes = [], []
+    pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
+    pin_files += [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
+                  if not any(part in _DISCOVERY_SKIP_DIRS
+                             for part in p.parts)]
+    if not pin_files:
+        return problems, notes
+    new_props, old_props = _props_vs_base(base)
+    new_ids, old_ids = set(), set()
+    for name in pin_files:
+        outcome = _pins_vs_base_file(name, base, new_props, old_props)
+        if isinstance(outcome, str):
+            continue
+        new_pins, old_pins = outcome
+        new_ids.update(pid.lower() for pid in new_pins)
+        old_ids.update(pid.lower() for pid in old_pins)
+    for pid in sorted(new_ids - old_ids):
+        problem = _near_popular(pid, _POPULAR_NUGET, "NuGet")
+        if problem:
+            problems.append(problem)
+        notes.append(f"new NuGet package {pid} admitted vs {base}")
+    return problems, notes
+
+
+def _package_admission(args):
+    """(problems, notes) for new NuGet/npm packages + install scripts."""
+    base, _degraded = _effective_base(args)
+    problems, notes = _npm_admission(base)
+    nuget_problems, nuget_notes = _nuget_admission(base)
+    return problems + nuget_problems, notes + nuget_notes
 
 
 def check_deps(args):
@@ -2947,9 +3174,21 @@ def check_deps(args):
     freshness, and the new-package anti-slopsquat gate."""
     root = _python_root()
     if root is None:
-        return result("deps", "skip",
-                      "no Python project detected (no pyproject.toml, "
-                      "requirements*.txt, setup.py or src/.py layout)")
+        if not _staged_relevant(args, _deps_relevant):
+            return result("deps", "skip",
+                          "no Python/manifest file staged (whole-repo "
+                          "zh check still grades deps)")
+        problems, notes = _package_admission(args)
+        if not problems and not notes:
+            return result("deps", "skip",
+                          "no Python project detected (no pyproject.toml, "
+                          "requirements*.txt, setup.py or src/.py layout); "
+                          "no new NuGet/npm packages to admit")
+        parts = [*problems, "package admission (NuGet/npm)", *notes]
+        if not problems:
+            parts.insert(0, "package admission holds")
+        return result("deps", "fail" if problems else "pass",
+                      "; ".join(parts))
     if not _staged_relevant(args, _deps_relevant):
         return result("deps", "skip",
                       "no Python/manifest file staged (whole-repo "
@@ -2967,6 +3206,9 @@ def check_deps(args):
         args, root, declared)
     problems += new_problems
     notes += new_notes
+    adm_problems, adm_notes = _package_admission(args)
+    problems += adm_problems
+    notes += adm_notes
     scope = (f"python root {root}, kind {_deps_kind(declared)}, "
              f"{len(declared['main'])} main + "
              f"{len(declared['dev'])} dev declared")
@@ -3814,10 +4056,7 @@ def check_agent_config(args):
         if not _agent_allowlisted(rel):
             problems += _invisible_findings(rel, text)
         problems += _instruction_comment_findings(rel, text)
-    if getattr(args, "staged", False):
-        base, degraded = "HEAD", False
-    else:
-        base, degraded = _health_base_ref(getattr(args, "base", None))
+    base, degraded = _effective_base(args)
     audit_problems, audit_warnings = _standing_agent_audit()
     problems += audit_problems
     warnings = (audit_warnings + _mcp_diff_warnings(base)
@@ -4264,8 +4503,7 @@ def _exemption_governance_problems(args):
     if not pathlib.Path(TYPE_EXEMPTIONS_REL).is_file():
         return []
     entries, problems = _type_exemptions()
-    base_arg = "HEAD" if getattr(args, "staged", False) else \
-        getattr(args, "base", None)
+    base_arg = _effective_base(args)[0]
     return problems + _exemption_ratchet_problems(entries, base_arg)
 
 
@@ -4275,7 +4513,7 @@ def _governance_changed(args):
     untracked files counting as fully changed."""
     if getattr(args, "staged", False):
         return _changed_lines(True), "HEAD", False
-    base, degraded = _health_base_ref(getattr(args, "base", None))
+    base, degraded = _effective_base(args)
     code, out = run(["git", "-c", GIT_QUOTEPATH, "diff", "-U0",
                      "--no-color", base])
     changed = _parse_diff_hunks(out) if code == 0 else {}
@@ -6783,11 +7021,7 @@ def check_api_diff(args):
     if problems:
         return result("api-diff", "fail", "; ".join(problems))
     staged = getattr(args, "staged", False)
-    if staged:
-        base, degraded = "HEAD", False
-    else:
-        base, degraded = _health_base_ref(
-            getattr(args, "base", None))
+    base, degraded = _effective_base(args)
     files = _api_changed_files(args, base)
     if not files:
         return result("api-diff", "pass",
@@ -9405,7 +9639,7 @@ def _non_smelly_guard(entries, selection, target):
     is already tracked, with a note per refusal."""
     if selection["smell"] != "non-smelly":
         return entries, []
-    tracked = _tracked_paths(target)
+    tracked = {path.lower() for path in _tracked_paths(target)}
     kept, notes = [], []
     for entry in entries:
         dst = entry["dst"].replace("\\", "/")
@@ -9415,7 +9649,7 @@ def _non_smelly_guard(entries, selection, target):
                 f"non-smelly: refusing build input {dst} "
                 "(it would change the local build even untracked; "
                 "use semi-smelly/smelly or agree it with the team)")
-        elif dst in tracked:
+        elif dst.lower() in tracked:
             notes.append(
                 f"non-smelly: refusing to edit tracked {dst} "
                 "(nothing shared is touched)")
@@ -11463,14 +11697,30 @@ def _apply_entry(entry, action, merged, target, force):
                     _entry_bytes(entry), executable=executable)
 
 
-def _print_plan(plan, notes):
+def _print_plan(plan, notes, selection=None):
     counts = Counter(action for _, action, _, _ in plan)
     print("Adopt plan: " + ", ".join(
         f"{counts[a]} {a}" for a in ("new", "merge", "conflict", "identical")
         if counts[a]))
+    smell = (selection or {}).get("smell")
+    placements = Counter(
+        _entry_placement(entry, smell) for entry, _, _, _ in plan) \
+        if smell else Counter()
+    if placements:
+        print("  placement: " + ", ".join(
+            f"{placements[p]} {p}" for p in
+            ("committed", "local", "skipped") if placements[p])
+            + ("; local files are git-excluded via .git/info/exclude, "
+               "never committed" if placements.get("local") else ""))
     for entry, action, _, entry_notes in plan:
         suffix = f" ({'; '.join(entry_notes)})" if entry_notes else ""
-        print(f"  {action.upper():9s} {entry['dst']}{suffix}")
+        place = ""
+        if smell:
+            placement = _entry_placement(entry, smell)
+            place = (" [local-only, git-excluded]"
+                     if placement == "local"
+                     else f" [{placement}]")
+        print(f"  {action.upper():9s} {entry['dst']}{place}{suffix}")
     for note in notes:
         print(f"  note: {note}")
 
@@ -11831,7 +12081,7 @@ def adopt(args):
         _prepare_adopt_plan(source, kind, pip_mode, target, selection,
                             args, force)
     _print_feature_plan(selection, prefs)
-    _print_plan(plan, notes)
+    _print_plan(plan, notes, selection)
     if getattr(args, "plan", False):
         print("Status: plan only, nothing written. Applying is a "
               "human-only rerun without --plan; this output "
@@ -13066,13 +13316,18 @@ exit /b %ERRORLEVEL%
 if not exist "%GLOBAL_ZH%" goto missing
 set "VERSION="
 if exist "{version_file}" set /p VERSION=<"{version_file}"
-if defined BYPASS (echo zh: %BYPASS%using global zh %VERSION% (%GLOBAL_ZH%) 1>&2) else (echo zh: no repo pin found; using global zh %VERSION% (%GLOBAL_ZH%) 1>&2)
+if defined BYPASS goto bypassmsg
+echo zh: no repo pin found; using global zh %VERSION% - %GLOBAL_ZH% 1>&2
+goto run
+:bypassmsg
+echo zh: %BYPASS%using global zh %VERSION% - %GLOBAL_ZH% 1>&2
+:run
 set "ZH_WRAPPER=1"
 set "ZH_ANSWERED_BY=global: %GLOBAL_ZH%"
 call "%GLOBAL_ZH%" %*
 exit /b %ERRORLEVEL%
 :missing
-echo zh: global fallback missing at %GLOBAL_ZH% - run: zh self-install (or pipx run slopthreshold self-install) 1>&2
+echo zh: global fallback missing at %GLOBAL_ZH% - run: zh self-install 1>&2
 exit /b 2
 """
 
@@ -13688,6 +13943,11 @@ def cmd_self_install(args):
         print(f"zh self-install: {error}", file=sys.stderr)
         return 2
     print(f"zh wrapper installed: {target}")
+    shadow = _zh_path_shadow(target)
+    if shadow:
+        print(f"warning: {shadow} shadows the wrapper on PATH; "
+              "plain `zh` will answer with that older install - "
+              "remove it or move the wrapper dir earlier on PATH")
     print(f"global fallback: {_global_zh_exe(home)} (zh {detail})")
     if str(target.parent) not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"note: {target.parent} is not on PATH yet - add it, "
@@ -14041,6 +14301,23 @@ def _ensure_wrapper_for_adopt():
           "this repo's pin; zh self-install adds the global fallback)")
 
 
+def _zh_path_shadow(target=None):
+    """Resolved `zh` on PATH when it is not the wrapper, else "".
+
+    An older pip zh earlier on PATH shadows the wrapper silently:
+    plain `zh` then answers with the old install and none of the
+    repo-pin delegation. Doctor/self-install must name it."""
+    target = _wrapper_path() if target is None else pathlib.Path(target)
+    resolved = shutil.which("zh")
+    if not resolved:
+        return ""
+    try:
+        same = pathlib.Path(resolved).resolve() == target.resolve()
+    except OSError:
+        same = str(resolved).lower() == str(target).lower()
+    return "" if same else resolved
+
+
 def _doctor_wrapper_row():
     target = _wrapper_path()
     if not target.is_file():
@@ -14051,6 +14328,13 @@ def _doctor_wrapper_row():
     if WRAPPER_MARKER not in existing:
         return result("wrapper", "skip",
                       f"{target} exists but is not a zh wrapper")
+    shadow = _zh_path_shadow(target)
+    if shadow:
+        return result("wrapper", "warn",
+                      f"{shadow} shadows the zh wrapper at {target} "
+                      "on PATH; plain `zh` answers with that older "
+                      "install, not the repo pin - remove it or "
+                      "move the wrapper dir earlier on PATH")
     global_version = _global_zh_version()
     pin = _pinned_zh_version()
     if pin and global_version and pin != global_version:
