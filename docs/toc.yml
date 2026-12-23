@@ -36,6 +36,8 @@
   href: test-oracle.md
 - name: Config lint pack
   href: config-lint.md
+- name: Container and IaC lint
+  href: iac.md
 - name: Direction-aware CI
   href: ci-direction.md
 - name: Troubleshooting

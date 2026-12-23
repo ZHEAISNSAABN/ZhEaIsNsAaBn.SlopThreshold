@@ -140,6 +140,15 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  .editorconfig/.gitattributes sanity;
                  actionlint (zh lint) and zizmor (zh ci) keep
                  workflow semantics (docs/config-lint.md)
+  zh iac         container/IaC lint (opt-in, in pr):
+                 Dockerfile pinned base/non-root/no secret
+                 ENV/no curl|sh/package-cache cleanup,
+                 compose privileged/host network, Kubernetes
+                 privileged/hostNetwork/root/latest,
+                 Terraform/Bicep/ARM public ingress, public
+                 buckets, unencrypted storage; hadolint/
+                 tflint/Checkov/Conftest when installed,
+                 named skips when missing (docs/iac.md)
   zh stats       local-only gate outcome counts (opt-in recording
                  to .slopthreshold/stats.jsonl; nothing leaves
                  this machine)
@@ -10868,6 +10877,956 @@ def check_config_lint(args):
     return result("config-lint", "pass", "; ".join(parts))
 
 
+# --- Container / IaC lint (zh iac) -----------------------------------
+#
+# Extend, never duplicate: zh packaging already fails unpinned or
+# latest Dockerfile bases (ST-DEP-14, beside manifest/EOL grading)
+# and zh lint already runs hadolint when it is installed. Neither
+# grades the rest of the container/IaC surface - a root final
+# stage, a secret baked into ENV, curl piped into sh in a RUN, a
+# privileged compose service, a hostNetwork pod, a Terraform
+# security group open to 0.0.0.0/0, a public bucket, unencrypted
+# storage, Bicep/ARM public blob access - so this gate grades
+# exactly that, reusing the packaging pin verdict (same helper,
+# same answer) so an IaC-only adopter gets it without the
+# packaging gate. Static and offline: built-in line/block
+# heuristics, no cloud, cluster, registry or terraform plan call.
+# External tools are integration, not dependency: hadolint,
+# tflint, Checkov and Conftest run when installed (Conftest only
+# with a policy directory to grade against) and a missing tool is
+# a named skip in the detail, never silent, never a verdict on
+# its own because the built-in coverage still ran. Opt-in,
+# default off: direct zh iac always runs; in pr it skips until an
+# iac block is declared in zh.json (docs/iac.md).
+
+_IAC_KEYS = {"enabled", "allow"}
+_IAC_POSITION = (
+    "position: containers and infrastructure are code - "
+    "Dockerfile bases pinned (ST-DEP-14, same verdict as zh "
+    "packaging), final stage non-root with no secret in ENV/ARG "
+    "and no download piped into a shell (ST-BUILD-06/ST-SEC-01/"
+    "ST-CI-04), compose never privileged or on the host network "
+    "without a recorded zh-compose-ok reason (ST-COMPOSE-01/02), "
+    "Kubernetes never privileged/hostNetwork/root/latest, "
+    "Terraform/Bicep/ARM never public ingress, public buckets "
+    "or unencrypted storage by default; hadolint (also in zh "
+    "lint), tflint, Checkov and Conftest run when installed "
+    "and are named skips when missing (docs/iac.md)")
+_IAC_RULES = "ST-BUILD-06/ST-COMPOSE-01/ST-COMPOSE-02/ST-SEC-01"
+_IAC_MAX_BYTES = 2_000_000
+_IAC_SECRET_NAME_RE = re.compile(
+    r"(?i)(secret|passwd|password|token|api[_-]?key|"
+    r"private[_-]?key|credential|access[_-]?key)")
+_IAC_COMPOSE_RE = re.compile(
+    r"(^|/)(docker-)?compose([.-][^/]*)?\.ya?ml$")
+_IAC_K8S_KINDS = {
+    "pod", "deployment", "statefulset", "daemonset", "job",
+    "cronjob", "replicaset", "service", "ingress", "configmap",
+    "secret", "serviceaccount", "role", "clusterrole",
+    "rolebinding", "clusterrolebinding", "persistentvolume",
+    "persistentvolumeclaim", "namespace", "networkpolicy",
+}
+_IAC_WORKLOAD_KINDS = {
+    "pod", "deployment", "statefulset", "daemonset", "job",
+    "cronjob", "replicaset",
+}
+_IAC_EXTERNAL = (
+    ("hadolint", "https://github.com/hadolint/hadolint#install"),
+    ("tflint", "https://github.com/terraform-linters/tflint"),
+    ("checkov", "https://www.checkov.io"),
+    ("conftest", "https://www.conftest.dev"),
+)
+
+
+def _iac_config(config=None):
+    """(cfg, problems) from zh.json iac. Absent block is the
+    opt-out; a declared-but-malformed block is a named problem,
+    never silently ignored."""
+    cfg = {"declared": False, "enabled": False, "allow": set()}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("iac") if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ['zh.json iac must be an object like '
+                     '{"enabled": true}']
+    problems = []
+    unknown = sorted(set(block) - _IAC_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json iac has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: allow, enabled)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json iac.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    raw_allow = block.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            cfg["allow"].update(str(a) for a in raw_allow)
+        else:
+            problems.append("zh.json iac.allow must be a list")
+    return cfg, problems
+
+
+def _iac_category(rel):
+    """Candidate category by name, or None. YAML/JSON candidates
+    are confirmed by content (Kubernetes/ARM) at grade time, so
+    a workflow or appsettings file is never graded as IaC."""
+    posix = rel.replace("\\", "/")
+    name = pathlib.PurePosixPath(posix).name.lower()
+    if _DOCKERFILE_RE.search(posix):
+        return "dockerfile"
+    if _IAC_COMPOSE_RE.search(posix.lower()):
+        return "compose"
+    if name.endswith(".tf"):
+        return "terraform"
+    if name.endswith(".bicep"):
+        return "bicep"
+    if name.endswith((".yml", ".yaml")):
+        return "yaml-candidate"
+    if name.endswith(".json"):
+        return "json-candidate"
+    return None
+
+
+def _iac_relevant(name):
+    return name == ZH_JSON_NAME or _iac_category(name) is not None
+
+
+def _iac_files():
+    """([(rel, candidate)], notes): every IaC candidate file,
+    generated copies and oversized files named, not dropped."""
+    found, notes = [], []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in _DISCOVERY_SKIP_DIRS]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if rel in _VENDORED_TOOL_FILES or rel.startswith(
+                    _SUPPRESSION_SKIP_PREFIXES):
+                continue
+            category = _iac_category(rel)
+            if category is None:
+                continue
+            try:
+                size = pathlib.Path(rel).stat().st_size
+            except OSError:
+                continue
+            if size > _IAC_MAX_BYTES:
+                notes.append(
+                    f"skipped: {rel} is {size} bytes (over the "
+                    f"{_IAC_MAX_BYTES}-byte iac cap)")
+                continue
+            found.append((rel, category))
+    return sorted(found), notes
+
+
+def _iac_finding(severity, rel, line, kind, message):
+    return {"severity": severity, "rel": rel,
+            "line": max(1, line), "kind": kind,
+            "message": message}
+
+
+def _iac_read(rel, findings):
+    try:
+        raw = pathlib.Path(rel).read_bytes()
+    except OSError as exc:
+        findings.append(_iac_finding(
+            "fail", rel, 1, "unreadable", str(exc)))
+        return None
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        findings.append(_iac_finding(
+            "fail", rel, 1, "encoding",
+            f"not valid UTF-8 ({exc.reason} at byte "
+            f"{exc.start})"))
+        return None
+
+
+def _iac_secret_literal(name, value):
+    """True for a secret-named literal value: a reference
+    ($VAR, ${{ }}, var.x, [parameters(...)]) is the fix, not
+    the finding."""
+    if not _IAC_SECRET_NAME_RE.search(name):
+        return False
+    if name.upper().endswith(("_FILE", "_PATH")):
+        return False  # a path to a secret is not the secret
+    value = value.strip().strip(",").strip("\"'")
+    if not value or value.startswith(
+            ("$", "{", "[", "var.", "local.", "data.", "module.")):
+        return False
+    return value.lower() not in ("true", "false", "null", "none")
+
+
+def _iac_dockerfile(rel, text, findings):
+    stages, stage_users, alias_users = set(), [], {}
+    for lineno, line in _shell_logical_lines(text.splitlines()):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _FROM_RE.match(line)
+        if match:
+            image = match.group(1)
+            alias = re.search(r"\sAS\s+(\S+)", line, re.IGNORECASE)
+            if _docker_base_unpinned(image, stages):
+                findings.append(_iac_finding(
+                    "fail", rel, lineno, "dockerfile-unpinned-base",
+                    f"base image {image} is not pinned to a "
+                    f"version tag or digest (ST-DEP-14, same "
+                    f"verdict as zh packaging)"))
+            inherited = alias_users.get(image.lower())
+            if alias:
+                stages.add(alias.group(1).lower())
+            stage_users.append((lineno, inherited,
+                                alias.group(1).lower()
+                                if alias else None))
+            continue
+        user = re.match(r"(?i)USER\s+(\S+)", stripped)
+        if user and stage_users:
+            stage_users[-1] = (lineno, user.group(1),
+                               stage_users[-1][2])
+            if stage_users[-1][2]:
+                alias_users[stage_users[-1][2]] = user.group(1)
+            continue
+        _iac_dockerfile_line(rel, lineno, stripped, findings)
+    if stage_users:
+        line, user, _alias = stage_users[-1]
+        if user is None:
+            findings.append(_iac_finding(
+                "warn", rel, line, "dockerfile-no-user",
+                "final stage declares no USER, so it runs as "
+                "root by default (ST-BUILD-06) - add a non-root "
+                "USER"))
+        elif user.split(":")[0].lower() in ("root", "0"):
+            findings.append(_iac_finding(
+                "fail", rel, line, "dockerfile-root-user",
+                f"final stage runs as {user} (ST-BUILD-06) - "
+                f"run as a non-root user"))
+
+
+
+
+def _iac_dockerfile_line(rel, lineno, stripped, findings):
+    env = re.match(r"(?i)(ENV|ARG)\s+(.+)$", stripped)
+    if env:
+        pairs = re.findall(
+            r"([A-Za-z_][A-Za-z0-9_]*)=(\S+)", env.group(2))
+        if not pairs:
+            legacy = re.match(
+                r"([A-Za-z_][A-Za-z0-9_]*)\s+(\S+)",
+                env.group(2))
+            pairs = [legacy.groups()] if legacy else []
+        for pair in pairs:
+            if _iac_secret_literal(pair[0], pair[1]):
+                findings.append(_iac_finding(
+                    "fail", rel, lineno,
+                    "dockerfile-secret-env",
+                    f"{env.group(1).upper()} {pair[0]} carries "
+                    f"a literal secret into the image layers "
+                    f"(ST-SEC-01/ST-BUILD-06) - inject it at "
+                    f"runtime or use a build secret mount"))
+        return
+    if re.match(r"(?i)RUN\b", stripped):
+        if _SHELL_DOWNLOAD_EXEC_RE.search(stripped):
+            findings.append(_iac_finding(
+                "fail", rel, lineno,
+                "dockerfile-download-exec",
+                "download piped into a shell (ST-CI-04) - "
+                "download a pinned, checksum-verified file "
+                "and run that instead"))
+        _iac_package_cache(rel, lineno, stripped, findings)
+
+
+def _iac_package_cache(rel, lineno, run_line, findings):
+    checks = (
+        (r"\bapt(?:-get)?\s+install\b",
+         r"rm\s+-rf\s+/var/lib/apt/lists",
+         "apt install without rm -rf /var/lib/apt/lists/* in "
+         "the same RUN - the package lists ship in the layer"),
+        (r"\bapk\s+add\b", r"--no-cache",
+         "apk add without --no-cache - the package index "
+         "ships in the layer"),
+        (r"\b(?:yum|dnf)\s+install\b",
+         r"\b(?:yum|dnf)\s+clean\s+all\b",
+         "yum/dnf install without clean all in the same RUN "
+         "- the package cache ships in the layer"),
+    )
+    for install, cleanup, message in checks:
+        if re.search(install, run_line) \
+                and not re.search(cleanup, run_line):
+            findings.append(_iac_finding(
+                "warn", rel, lineno, "dockerfile-package-cache",
+                message))
+
+
+def _iac_marker_near(lines, lineno, marker):
+    """ST-COMPOSE-02 justification beside the service: the
+    marker on the finding line or the three lines above it."""
+    start = max(0, lineno - 4)
+    return any(marker in line
+               for line in lines[start:lineno])
+
+
+def _iac_image_unpinned(image):
+    image = image.strip().strip("\"'")
+    if not image or "$" in image or "{{" in image \
+            or "@sha256:" in image:
+        return False
+    name = image.rsplit("/", 1)[-1]
+    tag = name.rsplit(":", 1)[-1] if ":" in name else ""
+    return not tag or tag == "latest"
+
+
+def _iac_yaml_value(line):
+    return line.split(":", 1)[1].strip().strip("\"'") \
+        if ":" in line else ""
+
+
+def _iac_compose(rel, text, findings):
+    lines = text.splitlines()
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        justified = _iac_marker_near(lines, lineno,
+                                     "zh-compose-ok")
+        if re.match(r"privileged:\s*true\b", line) \
+                and not justified:
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "compose-privileged",
+                "privileged: true removes container isolation "
+                "(ST-COMPOSE-02) - drop it, or record a "
+                "zh-compose-ok reason beside the service"))
+        host_ns = re.match(
+            r"(network_mode|pid|ipc):\s*[\"']?host\b", line)
+        if host_ns and not justified:
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "compose-host-namespace",
+                f"{host_ns.group(1)}: host shares the host "
+                f"namespace (ST-COMPOSE-02) - use a bridge "
+                f"network, or record a zh-compose-ok reason"))
+        if line.startswith("image:"):
+            image = _iac_yaml_value(line)
+            if _iac_image_unpinned(image):
+                findings.append(_iac_finding(
+                    "fail", rel, lineno, "compose-unpinned-image",
+                    f"image {image} is not pinned to a version "
+                    f"tag or digest (ST-COMPOSE-01)"))
+        cap = re.match(r"-\s*[\"']?(ALL|SYS_ADMIN)\b", line)
+        if cap and not justified:
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "compose-capability",
+                f"cap_add {cap.group(1)} grants host-level "
+                f"power (ST-COMPOSE-02)"))
+        if "/var/run/docker.sock" in line \
+                or "/run/docker.sock" in line:
+            findings.append(_iac_finding(
+                "warn", rel, lineno, "compose-docker-sock",
+                "the Docker socket is mounted into the "
+                "service - that is root-equivalent host "
+                "access; prefer a scoped API proxy"))
+        env = re.match(
+            r"-?\s*([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(\S.*)$",
+            line)
+        if env and _iac_secret_literal(env.group(1),
+                                       env.group(2)):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "compose-secret-env",
+                f"{env.group(1)} carries a plaintext secret "
+                f"value (ST-COMPOSE-05/ST-SEC-01) - use an "
+                f"env file or secret reference"))
+
+
+def _iac_k8s_kind(text):
+    """Kubernetes kind when the YAML declares apiVersion +
+    kind, else None - content, not filename, decides."""
+    if not re.search(r"(?m)^apiVersion:\s*\S+", text):
+        return None
+    match = re.search(r"(?m)^kind:\s*([A-Za-z]+)\s*$", text)
+    if not match or match.group(1).lower() not in _IAC_K8S_KINDS:
+        return None
+    return match.group(1).lower()
+
+
+def _iac_kubernetes(rel, text, kind, findings):
+    lines = text.splitlines()
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if re.match(r"privileged:\s*true\b", line):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "k8s-privileged",
+                "privileged: true removes container isolation "
+                "- drop it and grant only the capability "
+                "actually needed"))
+        host = re.match(
+            r"(hostNetwork|hostPID|hostIPC):\s*true\b", line)
+        if host:
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "k8s-host-namespace",
+                f"{host.group(1)}: true shares the host "
+                f"namespace - the pod can see and reach the "
+                f"node itself"))
+        if re.match(r"runAsUser:\s*0\b", line) \
+                or re.match(r"runAsNonRoot:\s*false\b", line):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "k8s-root-user",
+                "the workload runs as root (runAsUser: 0 / "
+                "runAsNonRoot: false) - set runAsNonRoot: "
+                "true with a non-zero runAsUser"))
+        if re.match(r"allowPrivilegeEscalation:\s*true\b",
+                    line):
+            findings.append(_iac_finding(
+                "fail", rel, lineno,
+                "k8s-privilege-escalation",
+                "allowPrivilegeEscalation: true lets the "
+                "process gain more privileges than its parent"))
+        cap = re.match(r"-\s*[\"']?(ALL|SYS_ADMIN)\b", line)
+        if cap:
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "k8s-capability",
+                f"capabilities add {cap.group(1)} grants "
+                f"host-level power"))
+        if line.startswith("image:"):
+            image = _iac_yaml_value(line)
+            if _iac_image_unpinned(image):
+                findings.append(_iac_finding(
+                    "fail", rel, lineno, "k8s-unpinned-image",
+                    f"image {image} is not pinned to a version "
+                    f"tag or digest - latest/untagged moves "
+                    f"under the deployment"))
+        if re.match(r"hostPath:", line):
+            findings.append(_iac_finding(
+                "warn", rel, lineno, "k8s-host-path",
+                "hostPath volume mounts node filesystem into "
+                "the pod - prefer a PersistentVolumeClaim"))
+    if kind in _IAC_WORKLOAD_KINDS \
+            and not re.search(r"runAsNonRoot:\s*true\b", text):
+        findings.append(_iac_finding(
+            "warn", rel, 1, "k8s-run-as-non-root-missing",
+            f"{kind} declares no runAsNonRoot: true - root "
+            f"is the default unless the image says otherwise"))
+
+
+def _iac_block_stack(lines):
+    """[(lineno, headers)] - enclosing block headers per line,
+    by brace depth, so an ingress CIDR grades differently
+    from an egress one."""
+    stack, depth, out = [], 0, []
+    for lineno, raw in enumerate(lines, 1):
+        code = raw.split("#", 1)[0]
+        out.append((lineno, [header for _d, header in stack]))
+        header = code.split("{", 1)[0].strip()
+        for char in code:
+            if char == "{":
+                depth += 1
+                stack.append((depth, header))
+                header = ""
+            elif char == "}":
+                stack = [entry for entry in stack
+                         if entry[0] < depth]
+                depth = max(0, depth - 1)
+    return out
+
+
+_IAC_TF_FAILS = (
+    (r"\b(?:storage_)?encrypted\s*=\s*false\b",
+     "terraform-unencrypted",
+     "encryption explicitly disabled - encrypted at rest "
+     "is the default, false is a decision to defend"),
+    (r"\bencryption_enabled\s*=\s*false\b",
+     "terraform-unencrypted",
+     "encryption_enabled = false leaves data unencrypted "
+     "at rest"),
+    (r"\bpublicly_accessible\s*=\s*true\b",
+     "terraform-public-access",
+     "publicly_accessible = true exposes the resource "
+     "outside the VPC"),
+    (r"\bacl\s*=\s*\"public-read(?:-write)?\"",
+     "terraform-public-bucket",
+     "public-read ACL makes the bucket world-readable"),
+    (r"\ballow_(?:blob_)?public_access\s*=\s*true\b"
+     r"|\ballow_nested_items_to_be_public\s*=\s*true\b",
+     "terraform-public-bucket",
+     "public blob access is allowed on the storage "
+     "account"),
+    (r"\bblock_public_(?:acls|policy)\s*=\s*false\b",
+     "terraform-public-bucket",
+     "the public access block is disabled, so a public "
+     "ACL/policy can take effect"),
+    (r"\b(?:supports_|enable_)?https_traffic_only\s*=\s*false\b",
+     "terraform-plain-http",
+     "HTTPS-only traffic is disabled - plain HTTP can "
+     "reach the storage account"),
+    (r"\bsource_address_prefix\s*=\s*\"\*\"",
+     "terraform-public-ingress",
+     "source_address_prefix * allows ingress from the "
+     "whole internet"),
+    (r"\bforce_ssl\s*=\s*false\b",
+     "terraform-plain-http",
+     "force_ssl = false allows plain HTTP"),
+)
+_IAC_TF_WARNS = (
+    (r"\bmin(?:imum)?_tls_version\s*=\s*\"?TLS1_[01]\b",
+     "terraform-weak-tls",
+     "minimum TLS version below 1.2"),
+    (r"\bpublic_network_access(?:_enabled)?\s*=\s*"
+     r"(?:true|\"Enabled\")",
+     "terraform-public-network",
+     "public network access is enabled - prefer a "
+     "private endpoint and deny by default"),
+    (r"\buniform_bucket_level_access\s*=\s*false\b",
+     "terraform-public-bucket",
+     "uniform bucket-level access is off, so per-object "
+     "ACLs can make objects public"),
+)
+
+
+def _iac_terraform(rel, text, findings, repo_texts):
+    lines = text.splitlines()
+    headers_by_line = dict(_iac_block_stack(lines))
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith(("#", "//")):
+            continue
+        if "0.0.0.0/0" in line or "::/0" in line:
+            context = " ".join(
+                headers_by_line.get(lineno, [])).lower()
+            nearest = None
+            for back in range(lineno - 1,
+                              max(0, lineno - 11), -1):
+                found = re.search(
+                    r'type\s*=\s*"(ingress|egress)"',
+                    lines[back - 1])
+                if found:
+                    nearest = found.group(1)
+                    break
+            ingress = "ingress" in context \
+                or "firewall" in context \
+                or "network_security" in context \
+                or nearest == "ingress"
+            if ingress and "egress" not in context \
+                    and nearest != "egress":
+                findings.append(_iac_finding(
+                    "fail", rel, lineno,
+                    "terraform-public-ingress",
+                    "ingress open to 0.0.0.0/0 (the whole "
+                    "internet) - scope the CIDR to the "
+                    "networks that actually connect"))
+            elif "egress" not in context \
+                    and nearest != "egress":
+                findings.append(_iac_finding(
+                    "warn", rel, lineno,
+                    "terraform-public-cidr",
+                    "0.0.0.0/0 outside a named ingress/egress "
+                    "block - verify this is egress-only"))
+        for pattern, kind, message in _IAC_TF_FAILS:
+            if re.search(pattern, line):
+                findings.append(_iac_finding(
+                    "fail", rel, lineno, kind, message))
+        for pattern, kind, message in _IAC_TF_WARNS:
+            if re.search(pattern, line):
+                findings.append(_iac_finding(
+                    "warn", rel, lineno, kind, message))
+        secret = re.match(
+            r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\"([^\"]+)\"",
+            line)
+        if secret and _iac_secret_literal(secret.group(1),
+                                          secret.group(2)):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "terraform-secret-literal",
+                f"{secret.group(1)} is a literal secret in "
+                f"Terraform (ST-SEC-01) - use a variable "
+                f"marked sensitive, sourced from a secret "
+                f"store"))
+    _iac_terraform_heuristics(rel, text, findings, repo_texts)
+
+
+def _iac_terraform_heuristics(rel, text, findings, repo_texts):
+    """Absence heuristics, warn-only: the compensating
+    resource may live in another file, so the repo text is
+    the scope and the finding says so."""
+    bucket = re.search(
+        r"(?m)^\s*resource\s+\"aws_s3_bucket\"\s+\"[^\"]+\"",
+        text)
+    if bucket and "aws_s3_bucket_public_access_block" \
+            not in repo_texts:
+        line = text[:bucket.start()].count("\n") + 1
+        findings.append(_iac_finding(
+            "warn", rel, line, "terraform-public-bucket",
+            "aws_s3_bucket with no "
+            "aws_s3_bucket_public_access_block anywhere in "
+            "the repo - public access then depends on ACLs "
+            "alone"))
+    for resource, attr in (("aws_ebs_volume", "encrypted"),
+                           ("aws_db_instance",
+                            "storage_encrypted"),
+                           ("aws_rds_cluster",
+                            "storage_encrypted")):
+        for match in re.finditer(
+                rf"(?m)^\s*resource\s+\"{resource}\"\s+"
+                rf"\"[^\"]+\"\s*\{{", text):
+            body = _iac_brace_body(text, match.end() - 1)
+            if body is not None and not re.search(
+                    rf"\b{attr}\s*=", body):
+                line = text[:match.start()].count("\n") + 1
+                findings.append(_iac_finding(
+                    "warn", rel, line,
+                    "terraform-unencrypted",
+                    f"{resource} declares no {attr} - "
+                    f"encryption then depends on account "
+                    f"defaults, not this code"))
+
+
+def _iac_brace_body(text, open_index):
+    depth = 0
+    for index in range(open_index, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_index:index + 1]
+    return None
+
+
+_IAC_BICEP_FAILS = (
+    (r"\ballowBlobPublicAccess:\s*true\b",
+     "bicep-public-blob",
+     "allowBlobPublicAccess: true makes blobs publicly "
+     "readable"),
+    (r"\bsupportsHttpsTrafficOnly:\s*false\b",
+     "bicep-plain-http",
+     "supportsHttpsTrafficOnly: false allows plain HTTP "
+     "to the storage account"),
+    (r"\bsourceAddressPrefix:\s*'\*'",
+     "bicep-public-ingress",
+     "sourceAddressPrefix '*' allows ingress from the "
+     "whole internet"),
+    (r"\bpublicNetworkAccess:\s*'Enabled'",
+     "bicep-public-network",
+     "publicNetworkAccess Enabled - prefer Disabled "
+     "with a private endpoint"),
+)
+_IAC_BICEP_WARNS = (
+    (r"\bminimumTlsVersion:\s*'TLS1_[01]'",
+     "bicep-weak-tls", "minimum TLS version below 1.2"),
+    (r"\benablePurgeProtection:\s*false\b",
+     "bicep-purge-protection",
+     "Key Vault purge protection is disabled - a "
+     "deleted vault (and its secrets) is unrecoverable"),
+    (r"\bnetworkAcls:\s*\{[^}]*defaultAction:\s*'Allow'",
+     "bicep-public-network",
+     "networkAcls defaultAction Allow - deny by "
+     "default and allow named networks"),
+)
+
+
+def _iac_bicep(rel, text, findings):
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("//"):
+            continue
+        for pattern, kind, message in _IAC_BICEP_FAILS:
+            if re.search(pattern, line):
+                severity = "warn" if kind.endswith(
+                    "public-network") else "fail"
+                findings.append(_iac_finding(
+                    severity, rel, lineno, kind, message))
+        for pattern, kind, message in _IAC_BICEP_WARNS:
+            if re.search(pattern, line):
+                findings.append(_iac_finding(
+                    "warn", rel, lineno, kind, message))
+        secret = re.match(
+            r"(?:var|param)\s+([A-Za-z_][A-Za-z0-9_]*)\s+"
+            r"(?:string\s*)?=\s*'([^']+)'", line)
+        if secret and _iac_secret_literal(secret.group(1),
+                                          secret.group(2)):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "bicep-secret-literal",
+                f"{secret.group(1)} is a literal secret in "
+                f"Bicep (ST-SEC-01) - use a @secure() param "
+                f"sourced from Key Vault"))
+
+
+def _iac_is_arm(rel, text):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    return "deploymenttemplate" in text.lower() \
+        or name.startswith(("azuredeploy", "arm-template")) \
+        or ("\"resources\"" in text and "\"apiVersion\"" in text
+            and "Microsoft." in text)
+
+
+_IAC_ARM_FAILS = (
+    (r"\"allowBlobPublicAccess\"\s*:\s*true",
+     "arm-public-blob",
+     "allowBlobPublicAccess true makes blobs publicly "
+     "readable"),
+    (r"\"supportsHttpsTrafficOnly\"\s*:\s*false",
+     "arm-plain-http",
+     "supportsHttpsTrafficOnly false allows plain HTTP"),
+    (r"\"sourceAddressPrefix\"\s*:\s*\"\*\"",
+     "arm-public-ingress",
+     "sourceAddressPrefix * allows ingress from the "
+     "whole internet"),
+)
+_IAC_ARM_WARNS = (
+    (r"\"publicNetworkAccess\"\s*:\s*\"Enabled\"",
+     "arm-public-network",
+     "publicNetworkAccess Enabled - prefer Disabled "
+     "with a private endpoint"),
+    (r"\"minimumTlsVersion\"\s*:\s*\"TLS1_[01]\"",
+     "arm-weak-tls", "minimum TLS version below 1.2"),
+)
+
+
+def _iac_arm(rel, text, findings):
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        for pattern, kind, message in _IAC_ARM_FAILS:
+            if re.search(pattern, raw):
+                findings.append(_iac_finding(
+                    "fail", rel, lineno, kind, message))
+        for pattern, kind, message in _IAC_ARM_WARNS:
+            if re.search(pattern, raw):
+                findings.append(_iac_finding(
+                    "warn", rel, lineno, kind, message))
+        secret = re.search(
+            r"\"([A-Za-z_][A-Za-z0-9_]*)\"\s*:\s*"
+            r"\"([^\"]+)\"", raw)
+        if secret and _iac_secret_literal(secret.group(1),
+                                          secret.group(2)):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "arm-secret-literal",
+                f"{secret.group(1)} is a literal secret in "
+                f"the ARM template (ST-SEC-01) - use a "
+                f"securestring parameter from Key Vault"))
+
+
+def _iac_external_findings(tool, code, out, fallback_rel,
+                           findings):
+    if code == 0:
+        return
+    reported = 0
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or reported >= 20:
+            continue
+        match = re.match(r"^(.+?):(\d+)[:\s]", line)
+        rel = match.group(1).removeprefix("./") \
+            if match else fallback_rel
+        lineno = int(match.group(2)) if match else 1
+        findings.append(_iac_finding(
+            "fail", rel, lineno, tool,
+            f"{tool}: {line[:200]}"))
+        reported += 1
+    if not reported:
+        findings.append(_iac_finding(
+            "fail", fallback_rel, 1, tool,
+            f"{tool} exited {code} with no output"))
+
+
+def _iac_external(graded, findings, notes):
+    """hadolint/tflint/Checkov/Conftest when installed, named
+    skip when missing. Only the tools whose surface exists
+    are mentioned - a repo with no Terraform is not told
+    tflint is missing."""
+    by_category = {}
+    for rel, category in graded:
+        by_category.setdefault(category, []).append(rel)
+    wanted = []
+    if by_category.get("dockerfile"):
+        wanted.append("hadolint")
+    if by_category.get("terraform"):
+        wanted.append("tflint")
+    if graded:
+        wanted.append("checkov")
+    if any(by_category.get(name) for name in
+           ("kubernetes", "terraform", "compose")):
+        wanted.append("conftest")
+    installs = dict(_IAC_EXTERNAL)
+    for tool in wanted:
+        if not shutil.which(tool):
+            notes.append(
+                f"skipped: {tool} not installed - built-in "
+                f"IaC checks ran instead (install: "
+                f"{installs[tool]})")
+            continue
+        if tool == "conftest":
+            _iac_conftest(by_category, findings, notes)
+        elif tool == "hadolint":
+            files = by_category["dockerfile"]
+            cmd = ["hadolint"]
+            if pathlib.Path(".hadolint.yaml").is_file():
+                cmd += ["--config", ".hadolint.yaml"]
+            code, out = run([*cmd, *files], timeout=120)
+            notes.append(
+                f"hadolint graded {len(files)} Dockerfile(s) "
+                f"(zh lint runs it too; here it is the deep "
+                f"Dockerfile lint beside the built-in checks)")
+            _iac_external_findings(
+                tool, code, out, files[0], findings)
+        elif tool == "tflint":
+            dirs = sorted({str(pathlib.PurePosixPath(rel).parent)
+                           for rel in by_category["terraform"]})
+            for directory in dirs:
+                code, out = run(
+                    ["tflint", "--format", "compact"],
+                    cwd=None if directory == "." else directory,
+                    timeout=120)
+                _iac_external_findings(
+                    tool, code, out,
+                    by_category["terraform"][0], findings)
+            notes.append(
+                f"tflint graded {len(dirs)} Terraform "
+                f"director{'y' if len(dirs) == 1 else 'ies'}")
+        elif tool == "checkov":
+            files = [rel for rel, _c in graded]
+            cmd = ["checkov", "--compact", "--quiet"]
+            for rel in files:
+                cmd += ["--file", rel]
+            code, out = run(cmd, timeout=300)
+            notes.append(
+                f"checkov graded {len(files)} IaC file(s)")
+            _iac_external_findings(
+                tool, code, out, files[0], findings)
+
+
+def _iac_conftest(by_category, findings, notes):
+    policy = next((name for name in ("policy", "policies", "opa")
+                   if pathlib.Path(name).is_dir()), None)
+    if policy is None:
+        notes.append(
+            "skipped: conftest installed but no policy/ "
+            "policies/ or opa/ directory to grade against - "
+            "Conftest needs the repo's own Rego policies")
+        return
+    files = [rel for name in ("kubernetes", "terraform",
+                              "compose")
+             for rel in by_category.get(name, [])]
+    code, out = run(["conftest", "test", "--no-color",
+                     "--policy", policy, *files], timeout=120)
+    notes.append(
+        f"conftest graded {len(files)} file(s) against "
+        f"{policy}/")
+    _iac_external_findings("conftest", code, out, files[0],
+                           findings)
+
+
+def _iac_grade(rel, candidate, text, findings, repo_texts):
+    """Graded category, or None when a YAML/JSON candidate
+    turns out not to be Kubernetes/ARM."""
+    if candidate == "dockerfile":
+        _iac_dockerfile(rel, text, findings)
+        return "dockerfile"
+    if candidate == "compose":
+        _iac_compose(rel, text, findings)
+        return "compose"
+    if candidate == "terraform":
+        _iac_terraform(rel, text, findings, repo_texts)
+        return "terraform"
+    if candidate == "bicep":
+        _iac_bicep(rel, text, findings)
+        return "bicep"
+    if candidate == "yaml-candidate":
+        kind = _iac_k8s_kind(text)
+        if kind is None:
+            return None
+        _iac_kubernetes(rel, text, kind, findings)
+        return "kubernetes"
+    if candidate == "json-candidate" and _iac_is_arm(rel, text):
+        _iac_arm(rel, text, findings)
+        return "arm"
+    return None
+
+
+def _iac_label(finding):
+    return (f"{finding['rel']}:{finding['line']} "
+            f"{finding['kind']} ({finding['message']})")
+
+
+def check_iac(args):
+    """Container/IaC lint (docs/iac.md): Dockerfile built-in
+    checks (pinned base, non-root final stage, no secret
+    ENV/ARG, no download-piped-to-shell, package-cache
+    cleanup), compose privileged/host-namespace, Kubernetes
+    privileged/hostNetwork/root/latest, Terraform/Bicep/ARM
+    public ingress, public buckets and unencrypted storage.
+    hadolint/tflint/Checkov/Conftest run when installed,
+    named skips when missing. Static, offline. Opt-in,
+    default off in composites; direct zh iac always runs."""
+    cfg, problems = _iac_config()
+    if problems:
+        return result("iac", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "iac" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "iac", "skip",
+            "iac not agreed (opt-in, default off); declare "
+            "zh.json iac to grade it in pr; " + _IAC_POSITION)
+    if not _staged_relevant(args, _iac_relevant):
+        return result(
+            "iac", "skip",
+            "no Dockerfile/compose/Kubernetes/Terraform/"
+            "Bicep/ARM file or zh.json staged (whole-repo "
+            "run still grades iac)")
+    candidates, notes = _iac_files()
+    findings, texts = [], {}
+    for rel, _candidate in candidates:
+        texts[rel] = _iac_read(rel, findings)
+    repo_texts = "\n".join(
+        text for text in texts.values() if text)
+    graded = []
+    for rel, candidate in candidates:
+        text = texts.get(rel)
+        if text is None:
+            continue
+        category = _iac_grade(rel, candidate, text, findings,
+                              repo_texts)
+        if category is not None:
+            graded.append((rel, category))
+    if not graded:
+        return result(
+            "iac", "skip",
+            "no Dockerfile/compose/Kubernetes/Terraform/"
+            "Bicep/ARM files to grade; " + _IAC_POSITION)
+    _iac_external(graded, findings, notes)
+    findings = [f for f in findings
+                if not _flaky_allowed(f["rel"], f["kind"],
+                                      cfg["allow"])]
+    findings.sort(key=lambda f: (f["severity"] != "fail",
+                                 f["rel"], f["line"],
+                                 f["kind"]))
+    fails = [f for f in findings if f["severity"] == "fail"]
+    warns = [f for f in findings if f["severity"] == "warn"]
+    parts = [_iac_label(f) for f in (fails[:10] + warns[:10])]
+    extra = len(findings) - len(parts)
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    counts = Counter(category for _rel, category in graded)
+    parts.append(
+        "graded " + ", ".join(
+            f"{counts[name]} {name}" for name in sorted(counts))
+        + f" file(s) ({_IAC_RULES})")
+    parts += notes
+    if fails:
+        return result("iac", "fail", "; ".join(parts))
+    if warns:
+        return result("iac", "warn", "; ".join(parts))
+    parts.insert(0, "containers and infrastructure hold the "
+                    "line: pinned, non-root, no baked secrets, "
+                    "nothing public by default")
+    return result("iac", "pass", "; ".join(parts))
+
+
+
 # Docs drift (ST-GATE-08): README/docs claims that are mechanically
 # checkable must match reality - guide rule count, VERSION stamps,
 # zh subcommands, adopt template/smell names. Count/version/unknown
@@ -12871,6 +13830,7 @@ _DIFF_WHOLE_REPO_CHECKS = {
     "licenses", "deadcode", "complexity", "flaky", "packaging",
     "deps", "types", "health", "sast", "arch", "migrations",
     "gate-semantics", "resolver", "test-oracle", "config-lint",
+    "iac",
 }
 
 
@@ -12887,6 +13847,7 @@ _DIFF_RELEVANCE_PREDICATES = {
     "resolver": _resolver_relevant,
     "test-oracle": _test_oracle_relevant,
     "config-lint": _config_lint_relevant,
+    "iac": _iac_relevant,
 }
 
 
@@ -13001,6 +13962,7 @@ GRANULAR = {
     "resolver": check_resolver,
     "test-oracle": check_test_oracle,
     "config-lint": check_config_lint,
+    "iac": check_iac,
 }
 
 COMPOSITES = {
@@ -13008,7 +13970,7 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver", "test-oracle", "config-lint"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver", "test-oracle", "config-lint", "iac"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],

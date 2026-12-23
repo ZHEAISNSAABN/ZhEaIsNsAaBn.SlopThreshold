@@ -54,7 +54,7 @@ Granular gates run standalone too: `zh tags`, `zh chars`, `zh git`,
 `zh metrics`, `zh stats`,
 `zh sast`, `zh codeql`, `zh skillspector`, `zh skill-scan`, `zh arch`,
 `zh migrations`, `zh gate-semantics`, `zh resolver`,
-`zh test-oracle`, `zh config-lint`;
+`zh test-oracle`, `zh config-lint`, `zh iac`;
 composites are `zh check`, `zh pr`
 and `zh release`.
 
