@@ -185,6 +185,7 @@ TYPE_EXEMPTIONS_REL = ".slopthreshold/type-exemptions.txt"
 # Pin parity (like ruff.toml): the generated Python CI template
 # installs exactly this mypy; bump both together.
 MYPY_PIN = "mypy==2.4.1"
+RUFF_PIN = "ruff==0.14.5"
 PROFILE_JSON_NAME = "profile.json"
 PROFILE_USAGE_NAME = "usage.md"
 BUILTIN_PROFILE_NAME = "zheaisnsaabn"
@@ -3621,6 +3622,152 @@ def _stealth_local_files(files):
     return ignored - tracked
 
 
+_SECRET_ENV_RE = re.compile(
+    r"(TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)",
+    re.IGNORECASE)
+_PIPE_SHELL_RE = re.compile(
+    r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
+_RUNNER_COMMANDS = ("npx", "uvx", "pipx", "bunx", "pnpx")
+
+
+def _json_file(rel):
+    """Parsed JSON dict, None when absent, 'invalid' when broken."""
+    path = pathlib.Path(rel)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError:
+        return "invalid"
+    return data if isinstance(data, dict) else "invalid"
+
+
+def _mcp_audit(rel):
+    """Standing audit of one MCP config: (problems, warnings)."""
+    data = _json_file(rel)
+    if data is None:
+        return [], []
+    if data == "invalid":
+        return [f"{rel} is not valid JSON - agents may silently "
+                "ignore or misread the MCP config"], []
+    problems, warnings = [], []
+    raw = data.get("mcpServers") or data.get("servers") or {}
+    if not isinstance(raw, dict):
+        return [f"{rel} mcpServers is not an object"], []
+    for name, spec in sorted(raw.items()):
+        if not isinstance(spec, dict):
+            continue
+        args = [str(a) for a in spec.get("args") or []
+                if isinstance(a, (str, int))]
+        command = str(spec.get("command", ""))
+        joined = " ".join([command, *args])
+        if _PIPE_SHELL_RE.search(joined):
+            problems.append(
+                f"{rel} MCP server {name} pipes a download into a "
+                "shell - install-time remote code execution")
+        env = spec.get("env") or {}
+        if isinstance(env, dict):
+            for key, value in sorted(env.items()):
+                text = str(value)
+                if (_SECRET_ENV_RE.search(str(key)) and text
+                        and "${" not in text):
+                    problems.append(
+                        f"{rel} MCP server {name} carries a literal "
+                        f"{key} value - reference the environment "
+                        "(${VAR}), never commit the secret")
+        base = pathlib.PurePosixPath(command.replace("\\", "/")).name
+        if base in _RUNNER_COMMANDS and not any(
+                "@" in a or "==" in a for a in args):
+            warnings.append(
+                f"warn: {rel} MCP server {name} runs unpinned via "
+                f"{base} - pin the package version so the server "
+                "cannot change under review")
+        if base in ("sh", "bash", "zsh", "powershell", "pwsh") \
+                and any(a in ("-c", "-Command") for a in args):
+            warnings.append(
+                f"warn: {rel} MCP server {name} runs a shell "
+                "command line - prefer a direct executable")
+        url = str(spec.get("url", ""))
+        if url.startswith("http://") and not url.startswith(
+                ("http://localhost", "http://127.0.0.1")):
+            warnings.append(
+                f"warn: {rel} MCP server {name} uses plain http "
+                f"({url[:80]}) - credentials and tool calls travel "
+                "unencrypted")
+    return problems, warnings
+
+
+def _hook_command_problems(rel, node):
+    problems = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "command" and isinstance(value, str) \
+                    and _PIPE_SHELL_RE.search(value):
+                problems.append(
+                    f"{rel} hook pipes a download into a shell - "
+                    "install-time remote code execution")
+            problems += _hook_command_problems(rel, value)
+    elif isinstance(node, list):
+        for item in node:
+            problems += _hook_command_problems(rel, item)
+    return problems
+
+
+def _claude_settings_audit():
+    rel = CLAUDE_SETTINGS_REL
+    data = _json_file(rel)
+    if data is None:
+        return [], []
+    if data == "invalid":
+        return [f"{rel} is not valid JSON - permission and hook "
+                "settings may be silently ignored"], []
+    problems = _hook_command_problems(rel, data.get("hooks") or {})
+    warnings = []
+    perms = data.get("permissions") or {}
+    allow = perms.get("allow") or []
+    for entry in allow if isinstance(allow, list) else []:
+        if str(entry).strip() in ("*", "Bash", "Bash(*)", "Bash(**)"):
+            problems.append(
+                f"{rel} permissions.allow grants {entry!r} - "
+                "unscoped shell access for every agent session")
+    if perms.get("defaultMode") == "bypassPermissions":
+        problems.append(
+            f"{rel} sets permissions.defaultMode to "
+            "bypassPermissions - committed config must not disable "
+            "approval for every clone")
+    if data.get("enableAllProjectMcpServers") is True:
+        warnings.append(
+            f"warn: {rel} enableAllProjectMcpServers trusts every "
+            "committed MCP server without per-server approval")
+    return problems, warnings
+
+
+def _standing_agent_audit():
+    """Audit what is committed now, not only what changed vs base:
+    a dangerous server or permission merged before this gate (or
+    copied in wholesale) is still an execution surface."""
+    problems, warnings = [], []
+    for rel in (MCP_JSON_NAME, ".cursor/mcp.json"):
+        found_p, found_w = _mcp_audit(rel)
+        problems += found_p
+        warnings += found_w
+    found_p, found_w = _claude_settings_audit()
+    problems += found_p
+    warnings += found_w
+    codex = pathlib.Path(".codex/config.toml")
+    if codex.is_file():
+        text = codex.read_text(encoding="utf-8", errors="ignore")
+        for needle in ('approval_policy = "never"',
+                       'sandbox_mode = "danger-full-access"'):
+            if needle in text:
+                warnings.append(
+                    f"warn: .codex/config.toml carries {needle} - "
+                    "committed config disables approval/sandbox "
+                    "for every clone")
+    return problems, warnings
+
+
 def check_agent_config(args):
     """Agent-config security: hidden instructions fail; execution-
     surface changes vs the base ref warn by name for owner review."""
@@ -3651,7 +3798,10 @@ def check_agent_config(args):
         base, degraded = "HEAD", False
     else:
         base, degraded = _health_base_ref(getattr(args, "base", None))
-    warnings = (_mcp_diff_warnings(base) + _hook_diff_warnings(base)
+    audit_problems, audit_warnings = _standing_agent_audit()
+    problems += audit_problems
+    warnings = (audit_warnings + _mcp_diff_warnings(base)
+                + _hook_diff_warnings(base)
                 + _permission_diff_warnings(base))
     scope = f"{len(files)} agent-config file(s) scanned"
     if stealth:
