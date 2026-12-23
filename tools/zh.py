@@ -3805,10 +3805,10 @@ def cmd_skillspector(args):
 # are declared.
 
 _ARCH_SUFFIXES = {".py", ".cs", ".ts", ".tsx", ".js", ".jsx",
-                  ".mjs", ".cjs", ".csproj"}
+                  ".mjs", ".cjs", CSPROJ_SUFFIX}
 _ARCH_JS_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
 _ARCH_SKIP_DIRS_LOWER = {d.lower() for d in _DISCOVERY_SKIP_DIRS} | {
-    ".agents", ".claude", ".codex", "skills"}
+    ".agents", "skills"}
 _ARCH_RULE_KEYS = {"from", "deny", "allow_only"}
 _ARCH_POSITION = (
     "position: zh arch enforces declared dependency rules only; "
@@ -3928,9 +3928,10 @@ def _arch_rules():
 
 def _arch_source_files():
     found = []
+    skip = _ARCH_SKIP_DIRS_LOWER | set(_AGENT_DIRS)
     for dirpath, dirnames, filenames in os.walk("."):
         dirnames[:] = [d for d in dirnames
-                       if d.lower() not in _ARCH_SKIP_DIRS_LOWER]
+                       if d.lower() not in skip]
         for name in filenames:
             if pathlib.PurePosixPath(name).suffix.lower() \
                     in _ARCH_SUFFIXES:
@@ -3975,6 +3976,22 @@ def _arch_cs_deps(text):
     return deps, identities
 
 
+def _arch_js_target(folder, spec):
+    """Repo-relative target of a JS/TS specifier: relative
+    specifiers resolve against the importing folder, bare
+    specifiers stand as written."""
+    if not spec.startswith("."):
+        return spec
+    parts = list(folder.parts)
+    for part in spec.split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part and part != ".":
+            parts.append(part)
+    return "/".join(parts)
+
+
 def _arch_js_deps(rel, text):
     deps = []
     seen = set()
@@ -3986,17 +4003,7 @@ def _arch_js_deps(rel, text):
             if (line, spec) in seen:
                 continue
             seen.add((line, spec))
-            if spec.startswith("."):
-                parts = list(folder.parts)
-                for part in spec.split("/"):
-                    if part == "..":
-                        if parts:
-                            parts.pop()
-                    elif part and part != ".":
-                        parts.append(part)
-                target = "/".join(parts)
-            else:
-                target = spec
+            target = _arch_js_target(folder, spec)
             deps.append((spec, _arch_segments(target), line))
     return deps
 
@@ -4019,12 +4026,29 @@ def _arch_file_deps(rel):
     if suffix == ".cs":
         deps, namespaces = _arch_cs_deps(text)
         return identities + namespaces, deps, ""
-    if suffix == ".csproj":
+    if suffix == CSPROJ_SUFFIX:
         deps = [(m.group(1), _arch_segments(m.group(1)),
                  text.count("\n", 0, m.start()) + 1)
                 for m in _ARCH_PROJECT_REF_RE.finditer(text)]
         return identities, deps, ""
     return identities, _arch_js_deps(rel, text), ""
+
+
+def _arch_dep_violations(rel, rule, dep):
+    target, segments, line = dep
+    lines = [
+        f"{rel}:{line} imports '{target}' denied by architecture "
+        f"rule from '{rule['from']}' (deny '{raw}')"
+        for raw, selector in rule["deny"]
+        if _arch_matches(selector, segments)]
+    allowed = _arch_matches(rule["from_segments"], segments) \
+        or any(_arch_matches(selector, segments)
+               for _, selector in rule["allow_only"])
+    if rule["allow_only"] and not allowed:
+        lines.append(
+            f"{rel}:{line} imports '{target}' outside allow_only "
+            f"of architecture rule from '{rule['from']}'")
+    return lines
 
 
 def _arch_violations(rel, identities, deps, rules):
@@ -4033,21 +4057,8 @@ def _arch_violations(rel, identities, deps, rules):
         if not any(_arch_matches(rule["from_segments"], identity)
                    for identity in identities):
             continue
-        for target, segments, line in deps:
-            for raw, selector in rule["deny"]:
-                if _arch_matches(selector, segments):
-                    lines.append(
-                        f"{rel}:{line} imports '{target}' denied "
-                        f"by architecture rule from "
-                        f"'{rule['from']}' (deny '{raw}')")
-            if rule["allow_only"] and not _arch_matches(
-                    rule["from_segments"], segments) and not any(
-                    _arch_matches(selector, segments)
-                    for _, selector in rule["allow_only"]):
-                lines.append(
-                    f"{rel}:{line} imports '{target}' outside "
-                    f"allow_only of architecture rule from "
-                    f"'{rule['from']}'")
+        for dep in deps:
+            lines.extend(_arch_dep_violations(rel, rule, dep))
     return lines
 
 
@@ -9192,7 +9203,7 @@ def _diff_relevant(check, changed):
                                   ".yaml")) for name in names)
     if check == "arch":
         return any(name.endswith((".py", ".cs", ".ts", ".tsx",
-                                  ".js", ".jsx", ".csproj"))
+                                  ".js", ".jsx", CSPROJ_SUFFIX))
                    or name.endswith(ZH_JSON_NAME) for name in names)
     if check in ("complexity", "deadcode", "flaky"):
         return any(name.endswith((".cs", ".py", ".ts", ".js"))
