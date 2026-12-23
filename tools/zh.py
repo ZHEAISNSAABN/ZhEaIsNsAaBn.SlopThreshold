@@ -15,8 +15,13 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh secrets     gitleaks scan
   zh build       build what the repo contains
   zh test        run the repo's tests
-  zh types       Python type gate (mypy default; pyright when the
-                 project configures it and it is installed)
+  zh types       type gate: Python (mypy default; pyright when the
+                 project configures it and it is installed), .NET
+                 analyzer/nullable config (ST-DEP-11, ST-BUILD-03),
+                 TypeScript/Angular strict config (ST-FE-NG-01)
+  zh sast        SAST gate: Semgrep CE with committed house rules
+                 (.semgrep.yml) when present; CodeQL stays the
+                 UAT/Prod deep scan (ST-SEC-16, zh codeql)
   zh deps        Python dependency truth (deptry or built-in import
                  check, lockfile freshness, anti-slopsquat gate
                  for packages added vs the base ref)
@@ -960,6 +965,7 @@ _INSTALL_HINTS = {
     "zizmor": "install: pip install zizmor",
     "actionlint": "install: https://github.com/rhysd/actionlint#installation",
     "hadolint": "install: https://github.com/hadolint/hadolint#install",
+    "semgrep": "install: pip install semgrep",
 }
 
 
@@ -2163,7 +2169,7 @@ def _type_checker_cmd(checker, root, strict_files):
     return cmds
 
 
-def check_types(args):
+def _check_python_types(args):
     """Python type gate: project config whole-root + strict changed."""
     root = _python_root()
     if root is None:
@@ -2198,6 +2204,178 @@ def check_types(args):
         parts.insert(len(problems), f"{checker} clean")
     detail = "; ".join(parts)
     return result("types", "fail" if problems else "pass", detail)
+
+
+def _dotnet_type_audit():
+    """(problems, warnings) for .NET analyzer/nullable config.
+
+    Guide ST-DEP-11 wants security analyzers at
+    AnalysisLevelSecurity=latest-all and ST-BUILD-03 wants Nullable
+    on; neither was machine-checked, so a repo could claim both
+    while the build enforced neither (CA security rules are mostly
+    off by default). Explicit disabling fails; absence warns by
+    name (adopters ratchet up, new repos start clean)."""
+    if not _has_csproj():
+        return [], []
+    texts = []
+    for name in (DIRECTORY_BUILD_PROPS,):
+        for path in _discover_files(name):
+            texts.append(pathlib.Path(path).read_text(
+                encoding="utf-8-sig", errors="ignore"))
+    for csproj in sorted(pathlib.Path().rglob(CSPROJ_GLOB)):
+        if not any(part in CSPROJ_SKIP_DIRS for part in csproj.parts):
+            texts.append(csproj.read_text(
+                encoding="utf-8-sig", errors="ignore"))
+    blob = "\n".join(texts)
+    problems, warnings = [], []
+    def _prop(name):
+        m = re.search(rf"<{name}>\s*([^<]+?)\s*</{name}>", blob,
+                      re.IGNORECASE)
+        return m.group(1).strip().lower() if m else None
+    nullable = _prop("Nullable")
+    if nullable == "disable":
+        problems.append("Nullable disabled (ST-BUILD-03: nullable "
+                        "reference types on)")
+    elif nullable is None:
+        warnings.append("Nullable not set in Directory.Build.props/"
+                        "csproj (ST-BUILD-03)")
+    level = _prop("AnalysisLevelSecurity")
+    if level in ("none", "0", "default"):
+        problems.append(f"AnalysisLevelSecurity={level} leaves CA "
+                        "security rules off (ST-DEP-11: latest-all)")
+    elif level is None:
+        warnings.append("AnalysisLevelSecurity not set; CA security "
+                        "rules mostly off by default (ST-DEP-11: "
+                        "latest-all)")
+    if _prop("EnableNETAnalyzers") == "false":
+        problems.append("EnableNETAnalyzers=false (ST-DEP-11)")
+    if _prop("TreatWarningsAsErrors") == "false":
+        warnings.append("TreatWarningsAsErrors=false; analyzer "
+                        "findings cannot block the build (ST-BUILD-03)")
+    return problems, warnings
+
+
+def _tsconfig_data(path):
+    """Parsed tsconfig (JSONC: // comments and trailing commas)."""
+    text = pathlib.Path(path).read_text(encoding="utf-8-sig",
+                                        errors="ignore")
+    text = re.sub(r"(?m)^\s*//.*$", "", text)
+    text = re.sub(r",\s*([}\]])", r"\1", text)
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _ts_type_audit():
+    """(problems, warnings) for TypeScript/Angular strict config.
+
+    ST-FE-NG-01 requires strictTemplates and friends; tsc strict
+    is the TypeScript equivalent of the Python strict pass.
+    Explicit false fails, absence warns. A declared npm
+    typecheck script runs when node_modules exists, so the gate
+    is named in zh check instead of hiding inside zh build."""
+    problems, warnings = [], []
+    configs = []
+    for name in ("tsconfig.json", "tsconfig.app.json",
+                 "tsconfig.base.json"):
+        configs += _discover_files(name)
+    angular = False
+    for root in _node_app_roots():
+        pkg = pathlib.Path(root) / PACKAGE_JSON
+        try:
+            data = json.loads(pkg.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        deps = {**(data.get("dependencies") or {}),
+                **(data.get("devDependencies") or {})}
+        angular = angular or "@angular/core" in deps
+    seen_strict = seen_templates = False
+    for path in configs:
+        data = _tsconfig_data(path)
+        if data is None:
+            warnings.append(f"{path} is not parseable JSONC; strict "
+                            "flags not checked")
+            continue
+        opts = data.get("compilerOptions") or {}
+        if opts.get("strict") is False:
+            problems.append(f"{path}: compilerOptions.strict=false "
+                            "(type gate off)")
+        seen_strict = seen_strict or opts.get("strict") is True
+        ng = data.get("angularCompilerOptions") or {}
+        for flag in ("strictTemplates", "strictInjectionParameters",
+                     "strictInputAccessModifiers"):
+            if ng.get(flag) is False:
+                problems.append(f"{path}: {flag}=false (ST-FE-NG-01)")
+        seen_templates = (seen_templates
+                          or ng.get("strictTemplates") is True)
+    if configs and not seen_strict and not problems:
+        warnings.append("no tsconfig sets compilerOptions.strict=true")
+    if angular and configs and not seen_templates:
+        warnings.append("Angular project without strictTemplates=true "
+                        "(ST-FE-NG-01)")
+    npm_problems, npm_warnings = _npm_typecheck_audit(bool(configs))
+    return problems + npm_problems, warnings + npm_warnings
+
+
+def _npm_typecheck_audit(has_tsconfig):
+    """(problems, warnings): run a declared npm typecheck script
+    when node_modules exists; name it when it cannot run."""
+    problems, warnings = [], []
+    for root in _node_app_roots():
+        if "typecheck" not in _npm_scripts(root):
+            if has_tsconfig:
+                warnings.append(
+                    f"no npm typecheck script in {_root_label('package.json', root)}; "
+                    "tsc is not gated")
+            continue
+        if not (pathlib.Path(root) / "node_modules").is_dir():
+            warnings.append(f"npm typecheck not run in {root} "
+                            "(node_modules missing; run npm ci)")
+            continue
+        code, _out = run(["npm", "run", "typecheck"], cwd=root)
+        if code != 0:
+            problems.append(f"npm typecheck failed in {root} "
+                            "(see above)")
+    return problems, warnings
+
+
+def check_types(args):
+    """Named type gate across stacks: Python checker, .NET
+    analyzer/nullable config, TypeScript/Angular strict config.
+    A stack with no surface contributes nothing; skip only when
+    no stack is present."""
+    rows = []
+    if _python_root() is not None:
+        rows.append(_check_python_types(args))
+    problems, warnings = [], []
+    for audit in (_dotnet_type_audit, _ts_type_audit):
+        found_problems, found_warnings = audit()
+        problems += found_problems
+        warnings += found_warnings
+    audited = _has_csproj() or bool(_node_app_roots()) or any(
+        _discover_files(name) for name in
+        ("tsconfig.json", "tsconfig.app.json", "tsconfig.base.json"))
+    if not rows and not problems and not warnings and not audited:
+        return result("types", "skip",
+                      "no Python project detected and no .NET or "
+                      "TypeScript project detected")
+    details_note = (".NET/TypeScript type config clean"
+                    if audited and not problems and not warnings
+                    else "")
+    details = [r["detail"] for r in rows if r["detail"]]
+    details += problems + warnings
+    if details_note:
+        details.append(details_note)
+    if problems or any(r["status"] == "fail" for r in rows):
+        status = "fail"
+    elif warnings or any(r["status"] == "warn" for r in rows):
+        status = "warn"
+    elif rows and all(r["status"] == "skip" for r in rows):
+        status = "skip"
+    else:
+        status = "pass"
+    return result("types", status, "; ".join(details))
 
 
 def _types_no_checker_result(config, problems, scope, notes):
@@ -3416,6 +3594,63 @@ def check_msg(args):
         return result("msg", "warn", "; ".join(warnings))
     return result("msg", "pass", "conventional subject")
 
+
+
+SEMGREP_CONFIGS = (".semgrep.yml", ".semgrep.yaml", "semgrep.yml",
+                   ".semgrep/rules.yml")
+
+
+def check_sast(args):
+    """SAST gate (ST-SEC-16 companion): Semgrep CE with committed
+    house rules. Position: Semgrep is the fast, local, every-PR
+    taint/pattern layer; CodeQL stays the deep whole-program scan
+    on UAT/Prod PRs (zh codeql); Sonar taint rules are the named
+    compensating control where CodeQL licensing blocks private
+    repos. Rules must be committed in the repo - a remote or
+    auto config is unpinned code fetched at gate time, so zh
+    never passes one. No committed rules means skip with the
+    position stated, never a silent pass."""
+    config = next((name for name in SEMGREP_CONFIGS
+                   if pathlib.Path(name).is_file()), None)
+    if config is None:
+        return result("sast", "skip",
+                      "no committed Semgrep rules (.semgrep.yml); "
+                      "SAST position: Semgrep CE local/PR with house "
+                      "rules, CodeQL deep scan on UAT/Prod "
+                      "(ST-SEC-16), Sonar taint where CodeQL "
+                      "licensing blocks - see docs/sast.md")
+    cli = shutil.which("semgrep")
+    if not cli:
+        return result("sast", "skip",
+                      _not_checked_detail("semgrep", "semgrep", "SAST")
+                      + f"; rules present ({config}) but not run")
+    code, out = run([cli, "scan", "--config", config, "--json",
+                     "--quiet", "--error", "."])
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return result("sast", "fail",
+                      f"semgrep returned no JSON report (exit {code})")
+    findings = data.get("results") or []
+    errors = [f for f in findings
+              if (f.get("extra") or {}).get("severity") == "ERROR"]
+    lines = []
+    for finding in findings[:20]:
+        extra = finding.get("extra") or {}
+        lines.append(f"{finding.get('path', '?')}:"
+                     f"{(finding.get('start') or {}).get('line', '?')} "
+                     f"{finding.get('check_id', '?')} "
+                     f"[{extra.get('severity', '?')}]")
+    if errors:
+        return result("sast", "fail",
+                      "; ".join(lines)
+                      + f"; {len(errors)} ERROR finding(s) via {config}")
+    if findings:
+        return result("sast", "warn",
+                      "; ".join(lines)
+                      + f"; {len(findings)} non-ERROR finding(s) "
+                      f"via {config}")
+    return result("sast", "pass", f"semgrep clean ({config})")
 
 
 def check_codeql():
@@ -7929,7 +8164,7 @@ def _doctor_stats_row():
 _DIFF_WHOLE_REPO_CHECKS = {
     "tags", "ci", "git", "drift", "agent-config", "docs-drift",
     "licenses", "deadcode", "complexity", "flaky", "packaging",
-    "deps", "types", "health",
+    "deps", "types", "health", "sast",
 }
 
 
@@ -7959,7 +8194,13 @@ def _diff_relevant(check, changed):
         return any(name.endswith(EDITORCONFIG_NAME)
                    or "sonar" in name.lower() for name in names)
     if check == "types":
-        return any(name.endswith(".py") for name in names)
+        return any(name.endswith((".py", ".cs", ".ts", ".tsx",
+                                  ".props", ".csproj"))
+                   or "tsconfig" in name or name.endswith(PACKAGE_JSON)
+                   for name in names)
+    if check == "sast":
+        return any(name.endswith((".py", ".cs", ".ts", ".js", ".yml",
+                                  ".yaml")) for name in names)
     if check in ("complexity", "deadcode", "flaky"):
         return any(name.endswith((".cs", ".py", ".ts", ".js"))
                    for name in names)
@@ -8029,17 +8270,18 @@ GRANULAR = {
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
+    "sast": check_sast,
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "flaky", "docs-drift", "packaging", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "flaky", "docs-drift", "packaging", "profile", "sast"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile"],
+                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast"],
 }
 
 
