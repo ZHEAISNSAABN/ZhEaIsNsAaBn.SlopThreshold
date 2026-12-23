@@ -143,6 +143,7 @@ NUGET_CONFIG_NAME = "nuget.config"
 DIRECTORY_BUILD_PROPS = "Directory.Build.props"
 DIRECTORY_BUILD_TARGETS = "Directory.Build.targets"
 GLOBAL_JSON_NAME = "global.json"
+ANGULAR_CACHE_DIR = ".angular"
 GITATTRIBUTES_NAME = ".gitattributes"
 TOOLS_ZH_PY_REL = "tools/zh.py"
 PACKAGE_JSON = "package.json"
@@ -464,7 +465,7 @@ def _pin_applies(filename, staged_mode, staged):
 
 
 _DISCOVERY_SKIP_DIRS = {
-    ".git", "node_modules", "bin", "obj", "dist", ".angular", ".next",
+    ".git", "node_modules", "bin", "obj", "dist", ANGULAR_CACHE_DIR, ".next",
     VENV_DIR, VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
     "TestResults", ".vs", SLOPTHRESHOLD_DIR,
 }
@@ -7966,6 +7967,22 @@ def _stryker_json_score(data):
     return 100.0 * killed / total if total else None
 
 
+def _stryker_survivor_counts(data):
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        return None
+    counts = []
+    for name, entry in files.items():
+        mutants = entry.get("mutants") if isinstance(
+            entry, dict) else None
+        bad = sum(1 for m in mutants or []
+                  if str(m.get("status", "")).lower()
+                  in ("survived", "nocoverage", "no coverage"))
+        if bad:
+            counts.append((bad, name))
+    return counts
+
+
 def _stryker_survivor_note(since=None):
     """Top files by survived/no-coverage mutants, or ''."""
     for path in _stryker_report_files(since):
@@ -7974,26 +7991,16 @@ def _stryker_survivor_note(since=None):
                 encoding="utf-8", errors="ignore"))
         except ValueError:
             continue
-        files = data.get("files") if isinstance(data, dict) else None
-        if not isinstance(files, dict):
+        counts = _stryker_survivor_counts(data)
+        if counts is None:
             continue
-        counts = []
-        for name, entry in files.items():
-            mutants = entry.get("mutants") if isinstance(
-                entry, dict) else None
-            bad = sum(1 for m in mutants or []
-                      if str(m.get("status", "")).lower()
-                      in ("survived", "nocoverage", "no coverage"))
-            if bad:
-                counts.append((bad, name))
-        if counts:
-            counts.sort(reverse=True)
-            shown = ", ".join(f"{name} ({bad})"
-                              for bad, name in counts[:3])
-            return f"survived mutants most in: {shown}"
-        return ""
+        if not counts:
+            return ""
+        counts.sort(reverse=True)
+        shown = ", ".join(f"{name} ({bad})"
+                          for bad, name in counts[:3])
+        return f"survived mutants most in: {shown}"
     return ""
-
 
 def _run_mutmut(paths):
     py_paths = [p for p in paths if p.lower().endswith(".py")]
@@ -8158,7 +8165,27 @@ _COVERAGE_REPORT_GLOBS = (
     "coverage/lcov.info", "lcov.info", "*/lcov.info",
     "coverage.json", "coverage/coverage.json")
 _COVERAGE_SKIP_PARTS = {"bin", "obj", "node_modules", "migrations",
-                        "testresults", "coverage", ".angular"}
+                        "testresults", "coverage", ANGULAR_CACHE_DIR}
+
+
+def _coverage_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("coverage"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["coverage"]))
+    path = pathlib.Path(COVERAGE_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{COVERAGE_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((COVERAGE_REL, data))
+    elif data is not None:
+        problems.append(f"{COVERAGE_REL} must be a JSON object")
+    return sources
 
 
 def _coverage_config():
@@ -8166,25 +8193,9 @@ def _coverage_config():
               "configured": False, "fail_below": False,
               "reports": [], "exclude": []}
     problems = []
-    sources = []
-    if isinstance(ZH_CONFIG.get("coverage"), dict):
-        sources.append((ZH_JSON_NAME, ZH_CONFIG["coverage"]))
-    path = pathlib.Path(COVERAGE_REL)
-    if path.is_file():
-        try:
-            data = json.loads(path.read_text(
-                encoding="utf-8-sig", errors="ignore"))
-        except ValueError as exc:
-            problems.append(f"{COVERAGE_REL} does not parse ({exc})")
-            data = None
-        if isinstance(data, dict):
-            sources.append((COVERAGE_REL, data))
-        elif data is not None:
-            problems.append(f"{COVERAGE_REL} must be a JSON object")
-    for where, data in sources:
+    for where, data in _coverage_config_sources(problems):
         _coverage_apply(where, data, config, problems)
     return config, problems
-
 
 def _coverage_apply(where, data, config, problems):
     raw = data.get("min_diff_percent")
@@ -8295,6 +8306,17 @@ def _parse_lcov(path):
     return data
 
 
+def _coverage_json_lines(data, name, entry):
+    if not isinstance(entry, dict):
+        return
+    for line in entry.get("executed_lines") or []:
+        if isinstance(line, int):
+            _coverage_add(data, name, line, 1)
+    for line in entry.get("missing_lines") or []:
+        if isinstance(line, int):
+            _coverage_add(data, name, line, 0)
+
+
 def _parse_coverage_json(path):
     data = {}
     try:
@@ -8307,16 +8329,8 @@ def _parse_coverage_json(path):
     if not isinstance(files, dict):
         return data
     for name, entry in files.items():
-        if not isinstance(entry, dict):
-            continue
-        for line in entry.get("executed_lines") or []:
-            if isinstance(line, int):
-                _coverage_add(data, name, line, 1)
-        for line in entry.get("missing_lines") or []:
-            if isinstance(line, int):
-                _coverage_add(data, name, line, 0)
+        _coverage_json_lines(data, name, entry)
     return data
-
 
 def _parse_coverage_report(path):
     name = path.name.lower()
@@ -9191,7 +9205,7 @@ GITIGNORE_BLOCK_BEGIN = "# >>> zh adopt gitignore: "
 GITIGNORE_BLOCK_END = "# <<< zh adopt gitignore: "
 _GITIGNORE_CATALOG_CACHE = {"loaded": False, "catalog": None}
 _PROFILE_SKIP_DIRS = {".git", "bin", "obj", "node_modules", ".vs",
-                      "artifacts", "TestResults", "dist", ".angular",
+                      "artifacts", "TestResults", "dist", ANGULAR_CACHE_DIR,
                       VENV_TOOLS_DIR, SLOPTHRESHOLD_DIR, VENV_DIR, "__pycache__"}
 _AUTO_MODES = ("auto", "auto-with-negations", "auto-anchoring-aware",
                "owned-repo-gitignore-or-exclude")
