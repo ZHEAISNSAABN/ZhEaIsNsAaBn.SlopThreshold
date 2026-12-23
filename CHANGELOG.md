@@ -5,6 +5,17 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- EF Core/SQL Server migration safety `zh migrations` (opt-in,
+  in `pr`): `Migrations/*.cs` `Up` methods and `Migrations/*.sql`
+  graded statically - drops/renames, non-nullable `AddColumn`
+  without a default, `AlterColumn` narrowing, destructive raw
+  `Sql()` and `EnsureDeleted` fail unless the file carries a
+  `zh-migration-ack: <reason>` comment; plain `CreateIndex`,
+  bulk `DeleteData`/`UpdateData`, raw `Sql()` and production
+  `EnsureCreated` warn at file:line. No migrations skips with
+  the position; zh never connects to a database
+  (docs/migrations.md).
+
 - Architecture dependency rules `zh arch` (opt-in, in `pr`):
   declared `zh.json` `architecture.rules`
   (`{from, deny}` / `{from, allow_only}`) graded on Python AST
