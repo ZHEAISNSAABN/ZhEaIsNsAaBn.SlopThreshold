@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to SlopThreshold. Versions follow the
+deprecation policy in [docs/deprecation.md](docs/deprecation.md).
+
+## Unreleased
+
+- SARIF output: `zh check --sarif <path>` writes findings as
+  SARIF 2.1.0 for GitHub Code Scanning and IDE viewers.
+- `.pre-commit-hooks.yaml` provider manifest for the pre-commit
+  framework (zh on PATH, pinned).
+- This changelog and the deprecation policy; PyPI page rule count
+  corrected to 332.
+
+## 2.7.0 (on Prod, not yet published)
+
+Whole-fixes release from the all-chats open-issues compilation:
+stealth integrity (stealth adopt writes nothing tracked or
+build-changing, `--skip-group`, purge cleans leftovers), diff truth
+(`--diff`/hooks grade new code, pre-existing failures non-blocking,
+health baseline bootstrap), format house style and diagnostics,
+semi-smelly coherence (gate files committed or group off,
+`update --local` rewrites CI pins, beta pin trap closed), and small
+gate items (Arabic punctuation, scanner skip guidance, lint path
+detection, `Migrations/` casing).
+
+## 2.6.1 - 2026-12-22
+
+CI findings detail restored (per-file ERROR/WARN lines, not bare
+summaries); adopt output reworded descriptive and human-only;
+Sonar cache steps removed from CI.
+
+## 2.6.0 - 2026-12-16
+
+Guide 296 to 332 rules, 21 adopt groups; AI attribution trailers;
+suppression/baseline governance; docs-drift, licenses, deadcode,
+api-diff, complexity, packaging/EOL, flaky and mutation gates
+(opt-in, default off); Python floor >=3.11; Angular rules.
+
+## 2.5.0 - 2026-12-14
+
+Python support, pinned Ruff, `zh types`, `zh deps`,
+`zh agent-config`, diff-scoped stop hooks, package profiles.
+
+## 2.4.0 - 2026-12-14
+
+Interactive adopt: stealth/minimal/full by
+smelly/semi-smelly/non-smelly; checkbox CLI; `--plan` preview.

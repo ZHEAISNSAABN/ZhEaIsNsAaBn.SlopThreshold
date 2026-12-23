@@ -100,6 +100,7 @@ Every command is a thin wrapper: the real work stays in the existing
 scripts and binaries, so granular and composite runs can never disagree.
 Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --json prints one structured summary (for CI and AI review layers).
+--sarif PATH also writes findings as SARIF 2.1.0 for Code Scanning/IDEs.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
@@ -7638,9 +7639,83 @@ COMPOSITES = {
 }
 
 
-def emit(results, as_json, record=True):
+
+_SARIF_RULE_RE = re.compile(r"\bST-[A-Z]+-\d+\b")
+_SARIF_LOC_RE = re.compile(
+    r"(?P<path>[\w./\\-]+\.[A-Za-z0-9]+):(?P<line>\d+)")
+
+
+def _sarif_findings(results):
+    """Flatten check results into (rule_id, level, message, location).
+
+    Detail text is the only finding carrier zh has: a summary line
+    plus indented per-file lines. Each non-empty detail line of a
+    fail/warn result becomes one SARIF result; ST- rule ids and
+    path:line locations are lifted out when present, otherwise the
+    check name is the rule and the result is location-free."""
+    out = []
+    for r in results:
+        if r["status"] not in ("fail", "warn"):
+            continue
+        level = "error" if r["status"] == "fail" else "warning"
+        lines = [ln.strip() for ln in r["detail"].splitlines()
+                 if ln.strip()] or [r["check"]]
+        inherited = _SARIF_RULE_RE.search(r["detail"])
+        for line in lines:
+            rule = _SARIF_RULE_RE.search(line) or inherited
+            loc = _SARIF_LOC_RE.search(line)
+            out.append({
+                "ruleId": rule.group(0) if rule else f"zh/{r['check']}",
+                "level": level,
+                "message": {"text": line},
+                **({"locations": [{"physicalLocation": {
+                    "artifactLocation": {
+                        "uri": loc.group("path").replace("\\", "/")},
+                    "region": {"startLine": int(loc.group("line"))}}}]}
+                   if loc else {}),
+            })
+    return out
+
+
+def sarif_document(results):
+    """SARIF 2.1.0 log for zh findings: GitHub Code Scanning and
+    IDE SARIF viewers consume this; terminal text stays primary."""
+    findings = _sarif_findings(results)
+    rules = [{"id": rid, "name": rid.replace("/", "-"),
+              "shortDescription": {"text": f"SlopThreshold {rid}"}}
+             for rid in sorted({f["ruleId"] for f in findings})]
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "SlopThreshold",
+                "version": _zh_version() or "unknown",
+                "informationUri": "https://github.com/ZHEAISNSAABN/"
+                                  "ZhEaIsNsAaBn.SlopThreshold",
+                "rules": rules}},
+            "results": findings,
+        }],
+    }
+
+
+def _write_sarif(results, path):
+    try:
+        pathlib.Path(path).write_text(
+            json.dumps(sarif_document(results), indent=1) + "\n",
+            encoding="utf-8")
+    except OSError as exc:
+        print(f"zh: cannot write SARIF to {path} ({exc})",
+              file=sys.stderr)
+        return False
+    return True
+
+
+def emit(results, as_json, record=True, sarif_path=None):
     if record:
         _record_stats(results)
+    if sarif_path:
+        _write_sarif(results, sarif_path)
     first_run = not find_guide()
     if as_json:
         payload = {"results": results,
@@ -14486,6 +14561,7 @@ def _build_parser():
 
     ap.add_argument("--fix", action="store_true", help="format: apply fixes instead of verifying")
     ap.add_argument("--json", action="store_true", help="structured summary")
+    ap.add_argument("--sarif", metavar="PATH", help="also write findings as SARIF 2.1.0 (GitHub Code Scanning / IDE viewers)")
     ap.add_argument("--only", help="comma-separated subset for composites")
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
     ap.add_argument("--context", action="store_true", help="hook: print applicable guide rules instead of checking")
@@ -14521,7 +14597,7 @@ def _build_parser():
 
 def _run_msg(args):
     args.msg_file = args.kind
-    return emit([check_msg(args)], args.json)
+    return emit([check_msg(args)], args.json, sarif_path=args.sarif)
 
 
 def _run_adopt(args):
@@ -14573,10 +14649,12 @@ def _dispatch(args):
         return review_pack(args)
     if args.command in GRANULAR:
         return emit(_diff_downgrade(
-            [GRANULAR[args.command](args)], args), args.json)
+            [GRANULAR[args.command](args)], args), args.json,
+            sarif_path=args.sarif)
     names = _composite_names(args)
     return emit(_diff_downgrade(
-        [GRANULAR[n](args) for n in names], args), args.json)
+        [GRANULAR[n](args) for n in names], args), args.json,
+        sarif_path=args.sarif)
 
 
 def main(argv=None):
