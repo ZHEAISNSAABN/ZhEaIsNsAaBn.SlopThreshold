@@ -9504,7 +9504,7 @@ _ORACLE_CS_TAUTOLOGY = re.compile(
     r"([\w.]+)\s*,\s*\1\s*[,)]")
 _ORACLE_TS_TEST = re.compile(
     r"\b(it|test)(\.(?:only|skip|todo|each|concurrent))?\s*\(\s*"
-    r"(['\"`])((?:\\.|(?!\3).)*)\3")
+    r"(?:'([^'\n]*)'|\"([^\"\n]*)\"|`([^`\n]*)`)")
 _ORACLE_TS_OCCURRENCE = re.compile(
     r"\bexpect\s*\(|\bassert\s*(?:\.\w+)?\s*\(|\.should\b"
     r"|\bsinon\.assert\.\w+\s*\(")
@@ -9902,8 +9902,10 @@ def _oracle_ts_tests(rel, text, lines):
         graded = re.sub(r"//[^\n]*", "", body)
         start = text.count("\n", 0, match.start()) + 1
         end = text.count("\n", 0, close) + 1
+        name = next((g for g in match.groups()[2:]
+                     if g is not None), "")
         tests.append({
-            "name": match.group(4)[:60], "start": start,
+            "name": name[:60], "start": start,
             "end": end,
             "is_async": bool(re.search(r"\basync\b", header)),
             "empty": not graded.strip("{} \n\t;"),
