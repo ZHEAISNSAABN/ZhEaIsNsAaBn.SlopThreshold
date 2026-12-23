@@ -97,6 +97,8 @@ class FlakyHistoryLiveProofTests(LiveProofBase):
         self.write_history([{
             "test": "test_app.py::test_x",
             "reason": "clock race in fixture",
+            "owner": "hassan",
+            "issue": "https://example.com/issues/1",
             "expires": FUTURE}])
         result = _run_zh(self.root, "flaky")
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -107,6 +109,8 @@ class FlakyHistoryLiveProofTests(LiveProofBase):
         self.write_history([{
             "test": "test_app.py::test_x",
             "reason": "clock race in fixture",
+            "owner": "hassan",
+            "issue": "#1",
             "expires": PAST}])
         result = _run_zh(self.root, "flaky")
         self.assertEqual(result.returncode, 1, result.stdout)

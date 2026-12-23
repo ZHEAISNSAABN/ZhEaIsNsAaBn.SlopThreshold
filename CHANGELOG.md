@@ -5,6 +5,20 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- Test-oracle smells `zh test-oracle` (opt-in, in `pr`) plus
+  flaky lifecycle in `zh flaky`: assertion-free, empty,
+  tautological (`assert True`), snapshot-only, mock-only,
+  no-assert async and commented-out assertions in Python
+  (AST), C# (`[Fact]`/`[Test]`-family) and TS/JS
+  (`it`/`test`) tests warn whole-repo and fail when the diff
+  introduces them (ST-TEST-01/ST-TEST-06); separate from
+  `zh flaky` because the opt-in and severity differ. Flaky
+  quarantine now requires owner + issue link beside reason +
+  expiry (ST-TEST-14; expired still fails), recorded flips
+  at/past `flips_threshold` (default 3) carry an
+  auto-quarantine suggestion, and CI retry counts
+  (`max_attempts`, `--reruns`, retry actions) warn as
+  masking (docs/test-oracle.md).
 - Resolver binding `zh resolver` (opt-in, in `pr`): the
   manifest-to-artifact binding across NuGet, npm and Python,
   static and offline - package source mapping required for

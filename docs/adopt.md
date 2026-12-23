@@ -342,9 +342,17 @@ heuristics in test sources — sleep, wall clock, unseeded random,
 real network, order-dependence markers, shared mutable state or
 session/module fixtures — and grades the recorded CI history in
 `.slopthreshold/flaky.json`: a test whose recorded runs flip
-between pass and fail is flagged by name, quarantine entries park
-a test only with a reason and an expiry date, and an expired
-quarantine fails. The `flaky` feature group (minimal/full
+between pass and fail is flagged by name (past
+`flips_threshold`, default 3, with an auto-quarantine
+suggestion), quarantine entries park a test only with an
+owner, an issue link, a reason and an expiry date
+(ST-TEST-14), an expired quarantine fails, and CI retry
+counts warn as masking. The test oracle itself is a separate
+opt-in gate, `zh test-oracle` (in `pr` once a `test_oracle`
+block is declared): assertion-free, empty, tautological,
+snapshot-only, mock-only, no-assert async and commented-out
+assertions warn whole-repo and fail when the diff introduces
+them (docs/test-oracle.md). The `flaky` feature group (minimal/full
 templates) writes the starter, existing adopters get it as a
 pending decision, default off, and semi-smelly commits the file
 because CI needs the same verdict.
