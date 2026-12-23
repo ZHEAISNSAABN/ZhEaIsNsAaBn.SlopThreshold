@@ -995,6 +995,11 @@ def _pr_paths_filtered(lines):
     return False
 
 
+def _job_display_name(line):
+    name = re.match(r"^ {4}name:\s*(\S.*)$", line)
+    return name.group(1).strip("'\"") if name else None
+
+
 def _job_blocks(lines):
     """[(job_id, display_name, block_lines)] from the jobs: mapping."""
     jobs = []
@@ -1015,9 +1020,8 @@ def _job_blocks(lines):
             continue
         if current is not None:
             current[2].append(line)
-            name = re.match(r"^ {4}name:\s*(.+?)\s*$", line)
-            if name and current[1] is None:
-                current[1] = name.group(1).strip("'\"")
+            if current[1] is None:
+                current[1] = _job_display_name(line)
     return [(j[0], j[1] or j[0], j[2]) for j in jobs]
 
 
@@ -1038,15 +1042,19 @@ def _privileged_findings(path, lines, text):
                   if _trigger_block(lines, t)]
     if privileged:
         trig = privileged[0]
-        if "download-artifact" in text and re.search(
-                r"run:.*(\./|bash |sh |python3? )", text):
+        executes = any("run:" in ln and any(
+            tok in ln for tok in ("./", "bash ", "sh ", "python"))
+            for ln in lines)
+        if "download-artifact" in text and executes:
             findings.append((str(path), 1,
                 f"ERROR ST-CI-03: {trig} workflow downloads an "
                 "artifact and executes shell commands; artifacts "
                 "from unprivileged runs are untrusted code with "
                 "secrets - verify provenance/checksum first"))
-        if "secrets." in text and re.search(
-                r"ref:\s*.*(head|github\.event)", text):
+        event_ref = any(ln.strip().startswith("ref:") and
+                        ("head" in ln or "github.event" in ln)
+                        for ln in lines)
+        if "secrets." in text and event_ref:
             findings.append((str(path), 1,
                 f"ERROR ST-CI-03: {trig} workflow checks out an "
                 "event-derived ref while secrets are in scope"))
@@ -1063,36 +1071,41 @@ def _privileged_findings(path, lines, text):
     return findings
 
 
+def _pr_job_findings(path, lines, pr_jobs):
+    """Gate-reality warnings for one pull_request workflow."""
+    findings = []
+    if _pr_paths_filtered(lines):
+        findings.append((str(path), 1,
+            "WARN ST-CI-06: pull_request paths filter - a required "
+            "check from this workflow never reports on excluded "
+            "PRs; use a paths-aware aggregator job instead"))
+    for _job_id, display, block in _job_blocks(lines):
+        pr_jobs.setdefault(display, []).append(str(path))
+        never = _job_never_fails(block)
+        if never:
+            findings.append((str(path), 1,
+                f"WARN ST-CI-06: job '{display}' has {never} - as a "
+                "required check it can never block a merge"))
+    return findings
+
+
 def _cross_workflow_findings(files):
     """Trust-graph and gate-reality findings across all workflows."""
     findings = []
-    pr_jobs = {}  # display name -> [path]
+    pr_jobs = {}
     for path in files:
         lines = _read_lines_replace(path)
         if lines is None or is_action_file(path):
             continue
         if "packs" in path.parts:
-            continue  # shipped templates, not this repo workflows
+            continue
         text = "\n".join(lines)
         if classify_file(path, text) != "github":
             continue
         findings.extend(_privileged_findings(path, lines, text))
-        is_pr = _trigger_block(lines, "pull_request") or \
-            _trigger_block(lines, "pull_request_target")
-        if not is_pr:
-            continue
-        if _pr_paths_filtered(lines):
-            findings.append((str(path), 1,
-                "WARN ST-CI-06: pull_request paths filter - a required "
-                "check from this workflow never reports on excluded "
-                "PRs; use a paths-aware aggregator job instead"))
-        for _job_id, display, block in _job_blocks(lines):
-            pr_jobs.setdefault(display, []).append(str(path))
-            never = _job_never_fails(block)
-            if never:
-                findings.append((str(path), 1,
-                    f"WARN ST-CI-06: job '{display}' has {never} - as a "
-                    "required check it can never block a merge"))
+        if _trigger_block(lines, "pull_request") or \
+                _trigger_block(lines, "pull_request_target"):
+            findings.extend(_pr_job_findings(path, lines, pr_jobs))
     for display, paths in sorted(pr_jobs.items()):
         if len(paths) > 1:
             findings.append((paths[0], 1,
@@ -1101,7 +1114,6 @@ def _cross_workflow_findings(files):
                 "matching is ambiguous after a rename"))
     findings.extend(_required_check_findings(pr_jobs))
     return findings
-
 
 def _required_check_findings(pr_jobs):
     """Declared required checks must exist as PR job names."""
