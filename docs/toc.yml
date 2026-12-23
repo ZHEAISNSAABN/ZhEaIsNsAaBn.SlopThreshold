@@ -22,6 +22,8 @@
   href: ci-direction.md
 - name: Troubleshooting
   href: troubleshooting.md
+- name: Deprecation policy
+  href: deprecation.md
 - name: Style Guide
   href: style-guide.md
 - name: AI hooks

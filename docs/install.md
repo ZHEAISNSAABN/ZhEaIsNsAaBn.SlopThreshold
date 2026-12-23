@@ -178,3 +178,17 @@ is Markdown only — no scripts, hooks, or tool permissions — and the
 flag reacts to the security vocabulary a review guide must contain
 (secrets, tokens, CI credentials, prompt-injection rules). Read the
 installed files before trusting any scanner verdict, including ours.
+
+## SARIF and pre-commit
+
+`zh check --sarif zh.sarif` also writes findings as SARIF 2.1.0,
+which GitHub Code Scanning (`upload-sarif`) and IDE SARIF viewers
+consume; the terminal report stays primary. Rule IDs in SARIF are
+the guide IDs (`ST-FMT-13`) when a finding names one, else
+`zh/<check>`.
+
+The repo root carries `.pre-commit-hooks.yaml`, so the pre-commit
+framework can consume zh as a provider (`zh-check`, `zh-chars`,
+`zh-msg`). zh itself installs from PyPI at a pinned version
+(`pipx install slopthreshold==<version>`); keep that pin equal to
+the CI pin.

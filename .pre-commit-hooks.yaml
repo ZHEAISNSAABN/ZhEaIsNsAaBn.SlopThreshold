@@ -1,0 +1,22 @@
+# SlopThreshold as a pre-commit framework provider.
+# zh ships on PyPI (slopthreshold), not from this repo root, so the
+# hooks use language: system and need zh on PATH at a pinned version:
+#   pipx install slopthreshold==2.7.0   # or pip install in your venv
+# Pin the same version in CI (zh update --local rewrites CI pins).
+- id: zh-check
+  name: zh check (staged)
+  entry: zh check --staged
+  language: system
+  pass_filenames: false
+  always_run: true
+- id: zh-chars
+  name: zh chars (staged)
+  entry: zh chars --staged
+  language: system
+  pass_filenames: false
+  always_run: true
+- id: zh-msg
+  name: zh msg (commit message)
+  entry: zh msg
+  language: system
+  stages: [commit-msg]
