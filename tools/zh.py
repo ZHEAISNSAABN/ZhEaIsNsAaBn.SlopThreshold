@@ -187,6 +187,8 @@ SLOPTHRESHOLD_DIR = ".slopthreshold"
 CONFTEST_NAME = "conftest.py"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 MYPY_INI = "mypy.ini"
+TSCONFIG_NAMES = ("tsconfig.json", "tsconfig.app.json",
+                  "tsconfig.base.json")
 PYRIGHTCONFIG_JSON = "pyrightconfig.json"
 TYPE_EXEMPTIONS_REL = ".slopthreshold/type-exemptions.txt"
 # Pin parity (like ruff.toml): the generated Python CI template
@@ -2267,6 +2269,40 @@ def _tsconfig_data(path):
         return None
 
 
+def _is_angular_project():
+    for root in _node_app_roots():
+        pkg = pathlib.Path(root) / PACKAGE_JSON
+        try:
+            data = json.loads(pkg.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        deps = {**(data.get("dependencies") or {}),
+                **(data.get("devDependencies") or {})}
+        if "@angular/core" in deps:
+            return True
+    return False
+
+
+def _tsconfig_audit(path):
+    """(problems, warnings, strict_seen, templates_seen) per file."""
+    data = _tsconfig_data(path)
+    if data is None:
+        return [], [f"{path} is not parseable JSONC; strict "
+                    "flags not checked"], False, False
+    problems = []
+    opts = data.get("compilerOptions") or {}
+    if opts.get("strict") is False:
+        problems.append(f"{path}: compilerOptions.strict=false "
+                        "(type gate off)")
+    ng = data.get("angularCompilerOptions") or {}
+    for flag in ("strictTemplates", "strictInjectionParameters",
+                 "strictInputAccessModifiers"):
+        if ng.get(flag) is False:
+            problems.append(f"{path}: {flag}=false (ST-FE-NG-01)")
+    return (problems, [], opts.get("strict") is True,
+            ng.get("strictTemplates") is True)
+
+
 def _ts_type_audit():
     """(problems, warnings) for TypeScript/Angular strict config.
 
@@ -2277,41 +2313,18 @@ def _ts_type_audit():
     is named in zh check instead of hiding inside zh build."""
     problems, warnings = [], []
     configs = []
-    for name in ("tsconfig.json", "tsconfig.app.json",
-                 "tsconfig.base.json"):
+    for name in TSCONFIG_NAMES:
         configs += _discover_files(name)
-    angular = False
-    for root in _node_app_roots():
-        pkg = pathlib.Path(root) / PACKAGE_JSON
-        try:
-            data = json.loads(pkg.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        deps = {**(data.get("dependencies") or {}),
-                **(data.get("devDependencies") or {})}
-        angular = angular or "@angular/core" in deps
     seen_strict = seen_templates = False
     for path in configs:
-        data = _tsconfig_data(path)
-        if data is None:
-            warnings.append(f"{path} is not parseable JSONC; strict "
-                            "flags not checked")
-            continue
-        opts = data.get("compilerOptions") or {}
-        if opts.get("strict") is False:
-            problems.append(f"{path}: compilerOptions.strict=false "
-                            "(type gate off)")
-        seen_strict = seen_strict or opts.get("strict") is True
-        ng = data.get("angularCompilerOptions") or {}
-        for flag in ("strictTemplates", "strictInjectionParameters",
-                     "strictInputAccessModifiers"):
-            if ng.get(flag) is False:
-                problems.append(f"{path}: {flag}=false (ST-FE-NG-01)")
-        seen_templates = (seen_templates
-                          or ng.get("strictTemplates") is True)
+        found, notes, strict, templates = _tsconfig_audit(path)
+        problems += found
+        warnings += notes
+        seen_strict = seen_strict or strict
+        seen_templates = seen_templates or templates
     if configs and not seen_strict and not problems:
         warnings.append("no tsconfig sets compilerOptions.strict=true")
-    if angular and configs and not seen_templates:
+    if _is_angular_project() and configs and not seen_templates:
         warnings.append("Angular project without strictTemplates=true "
                         "(ST-FE-NG-01)")
     npm_problems, npm_warnings = _npm_typecheck_audit(bool(configs))
@@ -2354,8 +2367,7 @@ def check_types(args):
         problems += found_problems
         warnings += found_warnings
     audited = _has_csproj() or bool(_node_app_roots()) or any(
-        _discover_files(name) for name in
-        ("tsconfig.json", "tsconfig.app.json", "tsconfig.base.json"))
+        _discover_files(name) for name in TSCONFIG_NAMES)
     if not rows and not problems and not warnings and not audited:
         return result("types", "skip",
                       "no Python project detected and no .NET or "
@@ -9192,8 +9204,7 @@ FEATURE_GROUPS = (
         (EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS,
          DIRECTORY_BUILD_TARGETS, DIRECTORY_PACKAGES_PROPS,
          GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, RUFF_TOML,
-         DRIFT_ALLOWLIST_NAME, PACKAGE_JSON, "tsconfig.json",
-         "tsconfig.app.json", "tsconfig.base.json",
+         DRIFT_ALLOWLIST_NAME, PACKAGE_JSON, *TSCONFIG_NAMES,
          "tsconfig.spec.json", "eslint.config.mjs",
          "check-lockfile.mjs", "health-gate.json"),
         semi="committed", non_smelly="local",
@@ -9869,8 +9880,7 @@ _BUILD_INPUT_NAMES = {
     DIRECTORY_PACKAGES_PROPS.lower(),
     GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, PACKAGES_LOCK_JSON,
     PACKAGE_LOCK_JSON, RUFF_TOML, PACKAGE_JSON,
-    "tsconfig.json", "tsconfig.app.json", "tsconfig.base.json",
-    "tsconfig.spec.json", "eslint.config.mjs",
+    *TSCONFIG_NAMES, "tsconfig.spec.json", "eslint.config.mjs",
     "check-lockfile.mjs", "health-gate.json",
 }
 
