@@ -7641,8 +7641,15 @@ COMPOSITES = {
 
 
 _SARIF_RULE_RE = re.compile(r"\bST-[A-Z]+-\d+\b")
-_SARIF_LOC_RE = re.compile(
-    r"(?P<path>[\w./\\-]+\.[A-Za-z0-9]+):(?P<line>\d+)")
+def _sarif_location(line):
+    """First path:line token in a finding line, or None. Token scan,
+    no backtracking regex over untrusted detail text."""
+    for token in line.replace("\\", "/").split():
+        token = token.strip("(),;")
+        head, sep, tail = token.partition(":")
+        if sep and "." in head and tail.split(":")[0].isdigit():
+            return head, int(tail.split(":")[0])
+    return None
 
 
 def _sarif_findings(results):
@@ -7663,15 +7670,15 @@ def _sarif_findings(results):
         inherited = _SARIF_RULE_RE.search(r["detail"])
         for line in lines:
             rule = _SARIF_RULE_RE.search(line) or inherited
-            loc = _SARIF_LOC_RE.search(line)
+            loc = _sarif_location(line)
             out.append({
                 "ruleId": rule.group(0) if rule else f"zh/{r['check']}",
                 "level": level,
                 "message": {"text": line},
                 **({"locations": [{"physicalLocation": {
                     "artifactLocation": {
-                        "uri": loc.group("path").replace("\\", "/")},
-                    "region": {"startLine": int(loc.group("line"))}}}]}
+                        "uri": loc[0]},
+                    "region": {"startLine": loc[1]}}}]}
                    if loc else {}),
             })
     return out
@@ -7700,8 +7707,18 @@ def sarif_document(results):
 
 
 def _write_sarif(results, path):
+    # SARIF path is CLI-supplied: confine it to the repo (cwd),
+    # same resolve-under-root rule as check_msg (S8707).
+    root = pathlib.Path.cwd().resolve()
+    cand = pathlib.Path(path)
+    resolved = cand.resolve() if cand.is_absolute() \
+        else (root / cand).resolve()
+    if not resolved.is_relative_to(root):
+        print(f"zh: SARIF path escapes the repository: {path}",
+              file=sys.stderr)
+        return False
     try:
-        pathlib.Path(path).write_text(
+        resolved.write_text(
             json.dumps(sarif_document(results), indent=1) + "\n",
             encoding="utf-8")
     except OSError as exc:

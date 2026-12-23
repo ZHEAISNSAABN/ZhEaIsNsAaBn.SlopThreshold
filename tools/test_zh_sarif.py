@@ -42,7 +42,7 @@ class SarifTests(unittest.TestCase):
         self.assertEqual(doc["runs"][0]["tool"]["driver"]["rules"], [])
 
     def test_write_sarif_round_trip(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=".") as tmp:
             path = pathlib.Path(tmp) / "out.sarif"
             self.assertTrue(zh._write_sarif(
                 [zh.result("ci", "fail", "inline token (ST-SEC-15)")],
@@ -50,6 +50,10 @@ class SarifTests(unittest.TestCase):
             doc = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(
                 doc["runs"][0]["results"][0]["ruleId"], "ST-SEC-15")
+
+    def test_write_sarif_refuses_escape(self):
+        self.assertFalse(zh._write_sarif(
+            [zh.result("ci", "fail", "x")], "../escape.sarif"))
 
     def test_parser_accepts_sarif(self):
         args = zh._build_parser().parse_args(
