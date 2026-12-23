@@ -18,6 +18,10 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   deadline-bounded (`ZH_HEALTH_TIMEOUT_SECONDS`); chars never
   fails with empty detail; adopt plan annotates local-only
   (git-excluded) placement per file.
+- Wrapper truth: zh.cmd echo no longer breaks on unescaped
+  parentheses; doctor/self-install name an older zh shadowing
+  the wrapper on PATH; format failures always print detail;
+  non-smelly tracked-file guard is case-insensitive.
 - Package admission for NuGet/npm: new near-miss package names
   (slopsquat pattern) and npm install scripts piping a download
   into a shell fail `zh deps`, beside the Python gate.

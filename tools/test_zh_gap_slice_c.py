@@ -208,3 +208,56 @@ class AdmissionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AcigMoreFeedbackTests(unittest.TestCase):
+    def test_windows_wrapper_no_parenthesised_echo_block(self):
+        script = zh._wrapper_script_windows(
+            "C:\\Users\\x\\.zh\\venv\\Scripts\\zh.exe",
+            "C:\\Users\\x\\.zh\\version")
+        self.assertNotIn("if defined BYPASS (echo", script)
+        self.assertIn(":bypassmsg", script)
+        for line in script.splitlines():
+            if line.startswith("echo "):
+                self.assertNotIn("(", line)
+                self.assertNotIn(")", line)
+
+    def test_path_shadow_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = pathlib.Path(tmp) / "zh.cmd"
+            wrapper.write_text(zh.WRAPPER_MARKER, encoding="utf-8")
+            with mock.patch.object(zh.shutil, "which",
+                                   return_value="/old/zh"):
+                self.assertEqual(zh._zh_path_shadow(wrapper),
+                                 "/old/zh")
+            with mock.patch.object(zh.shutil, "which",
+                                   return_value=str(wrapper)):
+                self.assertEqual(zh._zh_path_shadow(wrapper), "")
+
+    def test_doctor_warns_on_shadow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = pathlib.Path(tmp) / "zh"
+            wrapper.write_text(zh.WRAPPER_MARKER, encoding="utf-8")
+            with mock.patch.object(zh, "_wrapper_path",
+                                   return_value=wrapper), \
+                    mock.patch.object(zh, "_zh_path_shadow",
+                                      return_value="/old/zh"):
+                row = zh._doctor_wrapper_row()
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("shadows", row["detail"])
+
+    def test_format_diagnostics_fallback_lines(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            zh._print_format_diagnostics(
+                "something odd happened\nsecond line", "fmt")
+        self.assertIn("something odd happened", buf.getvalue())
+
+    def test_non_smelly_guard_case_insensitive_tracked(self):
+        entry = {"dst": "docs/STYLE_GUIDE.md", "group": "style-guide"}
+        with mock.patch.object(zh, "_tracked_paths",
+                               return_value={"Docs/Style_Guide.md"}):
+            kept, notes = zh._non_smelly_guard(
+                [entry], {"smell": "non-smelly"}, pathlib.Path())
+        self.assertEqual(kept, [])
+        self.assertIn("refusing to edit tracked", notes[0])

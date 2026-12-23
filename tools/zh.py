@@ -1594,6 +1594,11 @@ def _print_format_diagnostics(out, label):
     lines = [line.strip() for line in out.splitlines()
              if re.search(r"\(\d+,\d+\):|\berror\b", line,
                           re.IGNORECASE)]
+    if not lines:
+        # Unrecognised failure shape: last output lines are still
+        # detail; a bare summary is never acceptable.
+        lines = [line.strip() for line in out.splitlines()
+                 if line.strip()][-10:]
     for line in lines[:50]:
         print(f"  {label}: {line}")
     if len(lines) > 50:
@@ -9634,7 +9639,7 @@ def _non_smelly_guard(entries, selection, target):
     is already tracked, with a note per refusal."""
     if selection["smell"] != "non-smelly":
         return entries, []
-    tracked = _tracked_paths(target)
+    tracked = {path.lower() for path in _tracked_paths(target)}
     kept, notes = [], []
     for entry in entries:
         dst = entry["dst"].replace("\\", "/")
@@ -9644,7 +9649,7 @@ def _non_smelly_guard(entries, selection, target):
                 f"non-smelly: refusing build input {dst} "
                 "(it would change the local build even untracked; "
                 "use semi-smelly/smelly or agree it with the team)")
-        elif dst in tracked:
+        elif dst.lower() in tracked:
             notes.append(
                 f"non-smelly: refusing to edit tracked {dst} "
                 "(nothing shared is touched)")
@@ -13311,13 +13316,18 @@ exit /b %ERRORLEVEL%
 if not exist "%GLOBAL_ZH%" goto missing
 set "VERSION="
 if exist "{version_file}" set /p VERSION=<"{version_file}"
-if defined BYPASS (echo zh: %BYPASS%using global zh %VERSION% (%GLOBAL_ZH%) 1>&2) else (echo zh: no repo pin found; using global zh %VERSION% (%GLOBAL_ZH%) 1>&2)
+if defined BYPASS goto bypassmsg
+echo zh: no repo pin found; using global zh %VERSION% - %GLOBAL_ZH% 1>&2
+goto run
+:bypassmsg
+echo zh: %BYPASS%using global zh %VERSION% - %GLOBAL_ZH% 1>&2
+:run
 set "ZH_WRAPPER=1"
 set "ZH_ANSWERED_BY=global: %GLOBAL_ZH%"
 call "%GLOBAL_ZH%" %*
 exit /b %ERRORLEVEL%
 :missing
-echo zh: global fallback missing at %GLOBAL_ZH% - run: zh self-install (or pipx run slopthreshold self-install) 1>&2
+echo zh: global fallback missing at %GLOBAL_ZH% - run: zh self-install 1>&2
 exit /b 2
 """
 
@@ -13933,6 +13943,11 @@ def cmd_self_install(args):
         print(f"zh self-install: {error}", file=sys.stderr)
         return 2
     print(f"zh wrapper installed: {target}")
+    shadow = _zh_path_shadow(target)
+    if shadow:
+        print(f"warning: {shadow} shadows the wrapper on PATH; "
+              "plain `zh` will answer with that older install - "
+              "remove it or move the wrapper dir earlier on PATH")
     print(f"global fallback: {_global_zh_exe(home)} (zh {detail})")
     if str(target.parent) not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"note: {target.parent} is not on PATH yet - add it, "
@@ -14286,6 +14301,23 @@ def _ensure_wrapper_for_adopt():
           "this repo's pin; zh self-install adds the global fallback)")
 
 
+def _zh_path_shadow(target=None):
+    """Resolved `zh` on PATH when it is not the wrapper, else "".
+
+    An older pip zh earlier on PATH shadows the wrapper silently:
+    plain `zh` then answers with the old install and none of the
+    repo-pin delegation. Doctor/self-install must name it."""
+    target = _wrapper_path() if target is None else pathlib.Path(target)
+    resolved = shutil.which("zh")
+    if not resolved:
+        return ""
+    try:
+        same = pathlib.Path(resolved).resolve() == target.resolve()
+    except OSError:
+        same = str(resolved).lower() == str(target).lower()
+    return "" if same else resolved
+
+
 def _doctor_wrapper_row():
     target = _wrapper_path()
     if not target.is_file():
@@ -14296,6 +14328,13 @@ def _doctor_wrapper_row():
     if WRAPPER_MARKER not in existing:
         return result("wrapper", "skip",
                       f"{target} exists but is not a zh wrapper")
+    shadow = _zh_path_shadow(target)
+    if shadow:
+        return result("wrapper", "warn",
+                      f"{shadow} shadows the zh wrapper at {target} "
+                      "on PATH; plain `zh` answers with that older "
+                      "install, not the repo pin - remove it or "
+                      "move the wrapper dir earlier on PATH")
     global_version = _global_zh_version()
     pin = _pinned_zh_version()
     if pin and global_version and pin != global_version:
