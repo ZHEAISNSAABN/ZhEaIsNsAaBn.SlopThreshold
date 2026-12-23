@@ -5,6 +5,16 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- Architecture dependency rules `zh arch` (opt-in, in `pr`):
+  declared `zh.json` `architecture.rules`
+  (`{from, deny}` / `{from, allow_only}`) graded on Python AST
+  imports, C# `using`/`ProjectReference` and TS/JS imports with
+  path-segment/namespace-prefix matching; violations fail at
+  file:line, malformed rules fail named, no rules skips with the
+  position (ArchUnitNET/import-linter/dependency-cruiser are the
+  deeper layer; zh ships no architecture engine,
+  docs/architecture.md).
+
 - SARIF output: `zh check --sarif <path>` writes findings as
   SARIF 2.1.0 for GitHub Code Scanning and IDE viewers.
 - `.pre-commit-hooks.yaml` provider manifest for the pre-commit

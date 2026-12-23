@@ -24,6 +24,8 @@
   href: sast.md
 - name: Diff coverage and mutation
   href: coverage.md
+- name: Architecture rules
+  href: architecture.md
 - name: Direction-aware CI
   href: ci-direction.md
 - name: Troubleshooting
