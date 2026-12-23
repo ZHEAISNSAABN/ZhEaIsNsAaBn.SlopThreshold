@@ -18,6 +18,8 @@
   href: live-proofs.md
 - name: SonarQube
   href: sonar.md
+- name: SAST position
+  href: sast.md
 - name: Direction-aware CI
   href: ci-direction.md
 - name: Troubleshooting

@@ -32,6 +32,14 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   declared `ci.required_checks` in `zh.json` must match real
   pull_request job names; `continue-on-error` jobs, paths-filtered
   pull_request workflows, and duplicate job names warn.
+- Named type gate across stacks: `zh types` also audits .NET
+  `AnalysisLevelSecurity`/`Nullable` (ST-DEP-11, ST-BUILD-03) and
+  TypeScript/Angular `strict`/`strictTemplates` (ST-FE-NG-01),
+  running a declared npm `typecheck` script; explicit disabling
+  fails, absence warns.
+- SAST gate `zh sast`: Semgrep CE with committed house rules in
+  `check`/`pr`/`release`; CodeQL stays the UAT/Prod deep scan,
+  Sonar taint the named compensating control (docs/sast.md).
 
 ## 2.7.0 (on Prod, not yet published)
 
