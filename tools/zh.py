@@ -129,6 +129,17 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  in Python/C#/TS tests warn whole-repo and
                  fail when the diff introduces them
                  (ST-TEST-01/ST-TEST-06, docs/test-oracle.md)
+  zh config-lint config lint pack (opt-in, in pr):
+                 YAML/JSON/TOML/XML validity (stdlib, PyYAML
+                 when installed), duplicate keys and YAML tab
+                 indentation fail; shell scripts fail on
+                 download-piped-to-shell (ST-CI-04), warn on
+                 missing set -euo pipefail / unquoted
+                 variables (ShellCheck when installed,
+                 built-in otherwise, missing tool named);
+                 .editorconfig/.gitattributes sanity;
+                 actionlint (zh lint) and zizmor (zh ci) keep
+                 workflow semantics (docs/config-lint.md)
   zh stats       local-only gate outcome counts (opt-in recording
                  to .slopthreshold/stats.jsonl; nothing leaves
                  this machine)
@@ -1021,6 +1032,7 @@ _INSTALL_HINTS = {
     "gitleaks": "install: https://github.com/gitleaks/gitleaks#installing",
     "zizmor": "install: pip install zizmor",
     "actionlint": "install: https://github.com/rhysd/actionlint#installation",
+    "shellcheck": "install: https://www.shellcheck.net",
     "hadolint": "install: https://github.com/hadolint/hadolint#install",
     "semgrep": "install: pip install semgrep",
 }
@@ -10005,6 +10017,857 @@ def check_test_oracle(args):
     return result("test-oracle", "pass", "; ".join(parts))
 
 
+# --- Config lint pack (zh config-lint) ------------------------------
+#
+# Extend, never duplicate: actionlint already runs in zh lint
+# (ST-CI-06), hadolint beside it, zizmor in zh ci (ST-CI-12), and
+# check_ci_config grades workflow semantics (pins, secrets, run:
+# interpolation). None of them grades the rest of the config
+# surface - a broken appsettings.json, a duplicated YAML key that
+# silently overrides, a tab-indented compose file, a shell script
+# piping curl into sh, a malformed .editorconfig/.gitattributes -
+# so this gate grades exactly that and cross-references the
+# workflow tools instead of rerunning them. Static and offline:
+# JSON/TOML/XML from the stdlib (json, tomllib, ElementTree);
+# YAML has no stdlib parser, so PyYAML grades full syntax when
+# installed and built-in tab/duplicate-key checks always run;
+# ShellCheck grades shell when installed, built-in checks
+# otherwise. A missing external tool is a named skip in the
+# detail, never silent, and never changes the verdict on its own
+# because the built-in coverage still ran. Opt-in, default off:
+# direct zh config-lint always runs; in pr it skips until a
+# config_lint block is declared in zh.json (docs/config-lint.md).
+
+_CONFIG_LINT_KEYS = {"enabled", "allow"}
+_CONFIG_LINT_POSITION = (
+    "position: config files are code - YAML/JSON/TOML/XML must "
+    "parse, duplicate keys and YAML tab indentation fail, shell "
+    "scripts never pipe a download into a shell (ST-CI-04) and "
+    "warn on missing set -euo pipefail / unquoted variables, "
+    ".editorconfig/.gitattributes sanity holds (ST-FMT-16); "
+    "actionlint (zh lint, ST-CI-06) and zizmor (zh ci, "
+    "ST-CI-12) keep workflow semantics/security, this gate "
+    "grades syntax and the non-workflow surface "
+    "(docs/config-lint.md)")
+_CONFIG_LINT_RULES = "ST-CI-06/ST-CI-04/ST-FMT-16"
+_CONFIG_LINT_SUFFIXES = {
+    ".yml": "yaml", ".yaml": "yaml",
+    ".json": "json", ".jsonc": "json",
+    ".toml": "toml",
+    ".xml": "xml", ".csproj": "xml", ".props": "xml",
+    ".targets": "xml", ".nuspec": "xml", ".resx": "xml",
+    ".config": "xml", ".slnx": "xml", ".fsproj": "xml",
+    ".vbproj": "xml",
+    ".sh": "shell", ".bash": "shell",
+}
+# Generated lockfiles: their own tool (and zh resolver/deps)
+# owns the binding; re-parsing megabytes of generated JSON/YAML
+# here would only duplicate that verdict.
+_CONFIG_LINT_SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml",
+                           "pipfile.lock", "composer.lock"}
+_CONFIG_LINT_MAX_BYTES = 2_000_000
+_YAML_KEY_RE = re.compile(
+    r"^(?P<indent> *)(?P<dash>- +)?"
+    r"(?P<key>\"[^\"]+\"|'[^']+'|[^\s:#][^:]*?)"
+    r"\s*:(?:\s+(?P<value>.*))?$")
+_SHELL_SHEBANG_RE = re.compile(
+    r"^#!.*\b(bash|sh|dash|ksh|zsh)\b")
+_SHELL_DOWNLOAD_EXEC_RE = re.compile(
+    r"\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?"
+    r"(?:ba|z|da|k)?sh\b"
+    r"|\b(?:ba|z|da|k)?sh\b[^\n]*<\(\s*(?:curl|wget)\b"
+    r"|\beval\b[^\n]*\$\(\s*(?:curl|wget)\b"
+    r"|\b(?:ba|z|da|k)?sh\s+-c\s+[\"']?\$\(\s*(?:curl|wget)\b")
+_SHELL_VAR_RE = re.compile(
+    r"\$(?:\{)?([A-Za-z_][A-Za-z0-9_]*|[@*]|[1-9])")
+_EDITORCONFIG_KEYS = {
+    "root", "indent_style", "indent_size", "tab_width",
+    "end_of_line", "charset", "trim_trailing_whitespace",
+    "insert_final_newline", "max_line_length",
+}
+_EDITORCONFIG_PREFIXES = ("dotnet_", "csharp_", "visual_basic_",
+                          "ij_", "resharper_", "spelling_")
+_EDITORCONFIG_ENUMS = {
+    "indent_style": {"space", "tab"},
+    "end_of_line": {"lf", "crlf", "cr"},
+    "charset": {"latin1", "utf-8", "utf-8-bom", "utf-16be",
+                "utf-16le"},
+    "trim_trailing_whitespace": {"true", "false"},
+    "insert_final_newline": {"true", "false"},
+    "root": {"true", "false"},
+}
+_GITATTRIBUTES_KNOWN = {
+    "text", "eol", "binary", "diff", "merge", "filter",
+    "export-subst", "export-ignore", "working-tree-encoding",
+    "ident", "delta", "crlf",
+}
+
+
+def _config_lint_config(config=None):
+    """(cfg, problems) from zh.json config_lint. Absent block is
+    the opt-out; a declared-but-malformed block is a named
+    problem, never silently ignored."""
+    cfg = {"declared": False, "enabled": False, "allow": set()}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("config_lint") \
+        if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ['zh.json config_lint must be an object like '
+                     '{"enabled": true}']
+    problems = []
+    unknown = sorted(set(block) - _CONFIG_LINT_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json config_lint has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: allow, enabled)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json config_lint.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    raw_allow = block.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            cfg["allow"].update(str(a) for a in raw_allow)
+        else:
+            problems.append(
+                "zh.json config_lint.allow must be a list")
+    return cfg, problems
+
+
+def _config_lint_category(rel):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    if name == EDITORCONFIG_NAME:
+        return "editorconfig"
+    if name == GITATTRIBUTES_NAME:
+        return "gitattributes"
+    if name in _CONFIG_LINT_SKIP_NAMES:
+        return None
+    return _CONFIG_LINT_SUFFIXES.get(
+        pathlib.PurePosixPath(rel).suffix.lower())
+
+
+def _config_lint_relevant(name):
+    if name == ZH_JSON_NAME:
+        return True
+    if _config_lint_category(name) is not None:
+        return True
+    # Extensionless files can be shell hooks/scripts; staged
+    # relevance stays generous, discovery confirms by shebang.
+    return "." not in pathlib.PurePosixPath(name).name
+
+
+def _config_lint_is_shell_script(path):
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(256)
+    except OSError:
+        return False
+    first = head.splitlines()[0].decode(
+        "utf-8", errors="ignore") if head else ""
+    return bool(_SHELL_SHEBANG_RE.match(first))
+
+
+def _config_lint_files():
+    """([(rel, category)], notes) for every gradable config
+    file, generated copies and oversized files named, not
+    silently dropped."""
+    found, notes = [], []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in _DISCOVERY_SKIP_DIRS]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if rel in _VENDORED_TOOL_FILES or rel.startswith(
+                    _SUPPRESSION_SKIP_PREFIXES):
+                continue
+            category = _config_lint_category(rel)
+            path = pathlib.Path(rel)
+            if category is None and "." not in name \
+                    and _config_lint_is_shell_script(path):
+                category = "shell"
+            if category is None:
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size > _CONFIG_LINT_MAX_BYTES:
+                notes.append(
+                    f"skipped: {rel} is {size} bytes "
+                    f"(over the {_CONFIG_LINT_MAX_BYTES}-byte "
+                    f"config-lint cap)")
+                continue
+            found.append((rel, category))
+    return sorted(found), notes
+
+
+def _config_finding(severity, rel, line, kind, message):
+    return {"severity": severity, "rel": rel,
+            "line": max(1, line), "kind": kind,
+            "message": message}
+
+
+def _config_lint_read(rel, findings):
+    """Decoded text or None; a BOM warns (it breaks shebangs
+    and strict JSON parsers), invalid UTF-8 fails named."""
+    try:
+        raw = pathlib.Path(rel).read_bytes()
+    except OSError as exc:
+        findings.append(_config_finding(
+            "fail", rel, 1, "unreadable", str(exc)))
+        return None
+    if raw.startswith(b"\xef\xbb\xbf"):
+        findings.append(_config_finding(
+            "warn", rel, 1, "bom",
+            "UTF-8 BOM present - breaks shebang execution and "
+            "strict parsers; save without BOM"))
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        findings.append(_config_finding(
+            "fail", rel, 1, "encoding",
+            f"not valid UTF-8 ({exc.reason} at byte "
+            f"{exc.start})"))
+        return None
+
+
+def _yaml_block_scalar_end(line, block_indent):
+    """True when a block-scalar body line ends the scalar."""
+    if block_indent is None or not line.strip():
+        return False
+    indent = len(line) - len(line.lstrip(" "))
+    return indent <= block_indent
+
+
+def _yaml_duplicate_findings(rel, lines):
+    """Duplicate keys in block mappings, by indentation stack.
+    Flow mappings ({a: 1, a: 2}) are not duplicate-checked -
+    PyYAML syntax grading covers their validity, not their
+    key uniqueness (docs/config-lint.md)."""
+    findings = []
+    stack = []  # [(indent, {key: first_line})]
+    block_indent = None
+    for lineno, line in enumerate(lines, 1):
+        if _yaml_block_scalar_end(line, block_indent):
+            block_indent = None
+        if block_indent is not None or not line.strip() \
+                or line.lstrip().startswith("#"):
+            continue
+        if line.strip() in ("---", "..."):
+            stack = []
+            continue
+        match = _YAML_KEY_RE.match(line)
+        if not match:
+            indent = len(line) - len(line.lstrip(" "))
+            if line.lstrip().startswith("- "):
+                stack = [f for f in stack if f[0] <= indent]
+            continue
+        indent = len(match.group("indent"))
+        if match.group("dash"):
+            stack = [f for f in stack if f[0] <= indent]
+            indent += len(match.group("dash"))
+        else:
+            stack = [f for f in stack if f[0] <= indent]
+        if not stack or stack[-1][0] < indent:
+            stack.append((indent, {}))
+        key = match.group("key").strip().strip("\"'")
+        frame = stack[-1][1]
+        if key != "<<" and key in frame:
+            findings.append(_config_finding(
+                "fail", rel, lineno, "yaml-duplicate-key",
+                f"key {key!r} already defined at line "
+                f"{frame[key]} - the later value silently "
+                f"overrides the earlier one"))
+        else:
+            frame.setdefault(key, lineno)
+        value = (match.group("value") or "").strip()
+        if re.match(r"^[|>][+-]?\d*\s*(?:#.*)?$", value):
+            block_indent = len(match.group("indent"))
+    return findings
+
+
+def _config_lint_yaml_module():
+    """PyYAML module or None. YAML has no stdlib parser; the
+    absence is a named skip, never a silent pass."""
+    if importlib.util.find_spec("yaml") is None:
+        return None
+    try:
+        import yaml
+    except ImportError:
+        return None
+    return yaml
+
+
+def _config_lint_yaml(rel, text, findings, notes):
+    lines = text.splitlines()
+    for lineno, line in enumerate(lines, 1):
+        leading = line[:len(line) - len(line.lstrip(" \t"))]
+        if "\t" in leading and line.strip():
+            findings.append(_config_finding(
+                "fail", rel, lineno, "yaml-tab",
+                "tab in YAML indentation - YAML forbids tabs "
+                "for indentation; use spaces"))
+    findings += _yaml_duplicate_findings(rel, lines)
+    module = _config_lint_yaml_module()
+    if module is None:
+        if not any("PyYAML" in note for note in notes):
+            notes.append(
+                "skipped: PyYAML not installed - full YAML "
+                "syntax not checked (install: pip install "
+                "pyyaml); built-in tab/duplicate-key checks "
+                "ran")
+        return
+    try:
+        list(module.safe_load_all(text))
+    except Exception as exc:  # yaml.YAMLError, named below
+        mark = getattr(exc, "problem_mark", None)
+        line = mark.line + 1 if mark is not None else 1
+        problem = getattr(exc, "problem", None) or str(exc)
+        findings.append(_config_finding(
+            "fail", rel, line, "yaml-invalid",
+            f"YAML does not parse: {problem}"))
+
+
+def _json_duplicate_hook(rel, findings):
+    def hook(pairs):
+        seen = {}
+        for key, _value in pairs:
+            if key in seen:
+                findings.append(_config_finding(
+                    "fail", rel, 1, "json-duplicate-key",
+                    f"key {key!r} appears more than once - "
+                    f"the later value silently overrides "
+                    f"the earlier one"))
+            seen[key] = True
+        return dict(pairs)
+    return hook
+
+
+def _jsonc_lenient(text):
+    """JSONC -> JSON: strip // and /* */ comments outside
+    strings, then trailing commas. tsconfig/.vscode files are
+    JSONC by design; strict JSON there would false-fail."""
+    out, index, in_string = [], 0, False
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            out.append(char)
+            if char == "\\" and index + 1 < len(text):
+                out.append(text[index + 1])
+                index += 2
+                continue
+            if char == "\"":
+                in_string = False
+            index += 1
+            continue
+        if char == "\"":
+            in_string = True
+            out.append(char)
+            index += 1
+        elif text.startswith("//", index):
+            newline = text.find("\n", index)
+            index = len(text) if newline == -1 else newline
+        elif text.startswith("/*", index):
+            close = text.find("*/", index + 2)
+            index = len(text) if close == -1 else close + 2
+        else:
+            out.append(char)
+            index += 1
+    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+
+
+def _config_lint_is_jsonc(rel):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    return name.endswith(".jsonc") \
+        or name.startswith("tsconfig") \
+        or name == "devcontainer.json" \
+        or "/.vscode/" in f"/{rel}"
+
+
+def _config_lint_json(rel, text, findings, notes):
+    if not text.strip():
+        findings.append(_config_finding(
+            "fail", rel, 1, "json-invalid", "file is empty"))
+        return
+    try:
+        json.loads(text, object_pairs_hook=_json_duplicate_hook(
+            rel, findings))
+        return
+    except ValueError as exc:
+        strict_error = exc
+    if _config_lint_is_jsonc(rel):
+        try:
+            json.loads(_jsonc_lenient(text),
+                       object_pairs_hook=_json_duplicate_hook(
+                           rel, findings))
+            if not any("JSONC" in note for note in notes):
+                notes.append(
+                    "JSONC files (tsconfig/.vscode/*.jsonc) "
+                    "graded leniently: comments and trailing "
+                    "commas allowed")
+            return
+        except ValueError:
+            pass
+    line = getattr(strict_error, "lineno", 1)
+    findings.append(_config_finding(
+        "fail", rel, line, "json-invalid",
+        f"JSON does not parse: {strict_error}"))
+
+
+def _config_lint_toml(rel, text, findings, notes):
+    try:
+        import tomllib
+    except ImportError:
+        if not any("tomllib" in note for note in notes):
+            notes.append(
+                "skipped: tomllib unavailable (Python < 3.11) "
+                "- TOML syntax not checked")
+        return
+    try:
+        tomllib.loads(text)
+    except ValueError as exc:
+        match = re.search(r"line (\d+)", str(exc))
+        findings.append(_config_finding(
+            "fail", rel,
+            int(match.group(1)) if match else 1,
+            "toml-invalid", f"TOML does not parse: {exc}"))
+
+
+def _config_lint_xml(rel, text, findings):
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if "<!ENTITY" in line:
+            findings.append(_config_finding(
+                "fail", rel, lineno, "xml-entity",
+                "DOCTYPE ENTITY declaration - XXE / entity-"
+                "expansion surface for parsers that resolve "
+                "it; remove the entity"))
+    if not text.strip():
+        findings.append(_config_finding(
+            "fail", rel, 1, "xml-invalid", "file is empty"))
+        return
+    try:
+        ET.fromstring(text.encode("utf-8"))  # noqa: S314
+    except ET.ParseError as exc:
+        line = exc.position[0] if exc.position else 1
+        findings.append(_config_finding(
+            "fail", rel, line, "xml-invalid",
+            f"XML does not parse: {exc}"))
+
+
+def _shell_logical_lines(lines):
+    """[(start_line, text)] with backslash continuations
+    joined, so a piped download split over lines still grades
+    as one command."""
+    logical, start, buffer = [], 1, ""
+    for lineno, line in enumerate(lines, 1):
+        if not buffer:
+            start = lineno
+        stripped = line.rstrip()
+        if stripped.endswith("\\") \
+                and not stripped.endswith("\\\\"):
+            buffer += stripped[:-1] + " "
+            continue
+        logical.append((start, buffer + line))
+        buffer = ""
+    if buffer:
+        logical.append((start, buffer))
+    return logical
+
+
+def _shell_download_exec(rel, lines, findings):
+    """ST-CI-04, graded whether or not ShellCheck is present:
+    ShellCheck does not flag curl|sh, so skipping this beside
+    it would lose the one security finding."""
+    heredoc = None
+    for lineno, line in _shell_logical_lines(lines):
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+            continue
+        match = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", line)
+        if match:
+            heredoc = match.group(1)
+        code = line.split("#", 1)[0] \
+            if not line.lstrip().startswith("#") else ""
+        if _SHELL_DOWNLOAD_EXEC_RE.search(code):
+            findings.append(_config_finding(
+                "fail", rel, lineno, "shell-download-exec",
+                "download piped into a shell (ST-CI-04) - "
+                "download a pinned, checksum-verified file "
+                "and run that instead"))
+
+
+def _shell_set_flags(lines):
+    flags = set()
+    for line in lines:
+        code = line.strip()
+        if code.startswith("#"):
+            continue
+        match = re.match(r"set\s+(.+)$", code)
+        if not match:
+            continue
+        for word in match.group(1).split("#")[0].split():
+            if re.match(r"^-[a-zA-Z]+$", word):
+                flags.update(word[1:])
+            elif word == "pipefail":
+                flags.add("pipefail")
+            elif word in ("errexit", "nounset"):
+                flags.add("e" if word == "errexit" else "u")
+    return flags
+
+
+def _shell_unquoted_vars(line):
+    """Variable names expanded unquoted on one line, with
+    quoted spans, [[ ]] tests, arithmetic, assignments and
+    comments removed first - the SC2086 shape, warn-only."""
+    code = line
+    for _ in range(3):
+        # Iterate: nested quotes ("$(dirname "$0")") only
+        # collapse once the outer span is gone.
+        code = re.sub(r"'[^']*'", "''", code)
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', code)
+    code = re.sub(r"\[\[.*?\]\]", " ", code)
+    code = re.sub(r"\$\(\(.*?\)\)", " ", code)
+    code = code.split("#", 1)[0]
+    if re.match(r"^\s*(?:export\s+|local\s+|readonly\s+|"
+                r"declare\s+(?:-\w+\s+)?)?"
+                r"[A-Za-z_][A-Za-z0-9_]*=", code) \
+            and ";" not in code and "&&" not in code:
+        return []
+    return sorted({m.group(1)
+                   for m in _SHELL_VAR_RE.finditer(code)})
+
+
+def _config_lint_shell_builtin(rel, text, findings):
+    lines = text.splitlines()
+    first = lines[0] if lines else ""
+    shebang = _SHELL_SHEBANG_RE.match(first)
+    if not first.startswith("#!"):
+        findings.append(_config_finding(
+            "warn", rel, 1, "shell-no-shebang",
+            "no shebang - the interpreter is whatever the "
+            "caller happens to use; add #!/usr/bin/env bash "
+            "(or allow-list a sourced library)"))
+        shell = "bash"
+    elif not shebang:
+        findings.append(_config_finding(
+            "warn", rel, 1, "shell-shebang",
+            f"shebang is not a shell ({first.strip()}) in a "
+            f"shell script"))
+        shell = "bash"
+    else:
+        shell = shebang.group(1)
+    flags = _shell_set_flags(lines)
+    wanted = {"e", "u"} | ({"pipefail"} if shell in
+                           ("bash", "ksh", "zsh") else set())
+    missing = sorted(wanted - flags)
+    if missing:
+        label = ", ".join(
+            "pipefail" if m == "pipefail" else f"-{m}"
+            for m in missing)
+        findings.append(_config_finding(
+            "warn", rel, 1, "shell-pipefail",
+            f"strict mode incomplete: missing {label} "
+            f"(want set -euo pipefail"
+            f"{'' if 'pipefail' in wanted else ' without pipefail on sh/dash'})"))
+    heredoc = None
+    for lineno, line in _shell_logical_lines(lines):
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+            continue
+        match = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", line)
+        if match:
+            heredoc = match.group(1)
+        if line.lstrip().startswith("#"):
+            continue
+        names = _shell_unquoted_vars(line)
+        if names:
+            findings.append(_config_finding(
+                "warn", rel, lineno, "shell-unquoted",
+                "unquoted variable expansion "
+                + ", ".join(f"${name}" for name in names)
+                + " - word splitting/globbing applies; "
+                  "quote it (SC2086 shape)"))
+
+
+def _config_lint_shellcheck(shell_files, findings, notes):
+    """True when ShellCheck graded the shell files (built-in
+    shell checks then skip, download-exec excepted)."""
+    if not shell_files:
+        return False
+    if not shutil.which("shellcheck"):
+        notes.append(
+            "skipped: shellcheck not installed - built-in "
+            "shell checks ran instead (install: "
+            "https://www.shellcheck.net)")
+        return False
+    code, out = run(["shellcheck", "-f", "gcc", "--",
+                     *shell_files], timeout=120)
+    notes.append(
+        f"shellcheck graded {len(shell_files)} shell file(s); "
+        f"built-in shell checks skipped (download-exec still "
+        f"graded, ST-CI-04)")
+    if code == 0:
+        return True
+    reported = 0
+    for line in out.splitlines():
+        match = re.match(r"^(.+?):(\d+):\d+: (error|warning): "
+                         r"(.*)$", line)
+        if match and reported < 20:
+            findings.append(_config_finding(
+                "fail", match.group(1).removeprefix("./"),
+                int(match.group(2)),
+                "shellcheck", match.group(4)))
+            reported += 1
+    if not reported:
+        findings.append(_config_finding(
+            "fail", shell_files[0], 1, "shellcheck",
+            f"shellcheck exited {code}: "
+            f"{out.splitlines()[0] if out else 'no output'}"))
+    return True
+
+
+def _editorconfig_value_problem(key, value):
+    if value == "unset":
+        return None
+    if key in _EDITORCONFIG_ENUMS \
+            and value.lower() not in _EDITORCONFIG_ENUMS[key]:
+        return (f"{key} = {value} is not one of "
+                + "|".join(sorted(_EDITORCONFIG_ENUMS[key])))
+    if key in ("indent_size", "tab_width") \
+            and value != "tab" and not value.isdigit():
+        return f"{key} = {value} is not a number or tab"
+    if key == "max_line_length" and value != "off" \
+            and not value.isdigit():
+        return f"max_line_length = {value} is not a number or off"
+    return None
+
+
+def _config_lint_editorconfig(rel, text, findings):
+    section, seen = None, set()
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line[0] in ";#":
+            continue
+        if line.startswith("["):
+            if not line.endswith("]") or len(line) < 3:
+                findings.append(_config_finding(
+                    "fail", rel, lineno, "editorconfig-syntax",
+                    f"malformed section header {line!r}"))
+                continue
+            section, seen = line[1:-1], set()
+            if section.count("{") != section.count("}"):
+                findings.append(_config_finding(
+                    "warn", rel, lineno, "editorconfig-glob",
+                    f"unbalanced braces in glob [{section}]"))
+            continue
+        match = re.match(r"^([^=:\s]+)\s*[=:]\s*(.*)$", line)
+        if not match:
+            findings.append(_config_finding(
+                "fail", rel, lineno, "editorconfig-syntax",
+                f"line is not key = value: {line!r}"))
+            continue
+        key = match.group(1).lower()
+        value = re.split(r"[;#]", match.group(2))[0].strip()
+        if section is None and key != "root":
+            findings.append(_config_finding(
+                "warn", rel, lineno, "editorconfig-preamble",
+                f"{key} before any section is ignored by "
+                f"editors - only root belongs in the preamble"))
+        if section is not None and key == "root":
+            findings.append(_config_finding(
+                "warn", rel, lineno, "editorconfig-root",
+                "root inside a section is ignored - it belongs "
+                "in the preamble"))
+        if key in seen:
+            findings.append(_config_finding(
+                "warn", rel, lineno, "editorconfig-duplicate",
+                f"{key} repeated in [{section}] - the later "
+                f"value silently wins"))
+        seen.add(key)
+        if key not in _EDITORCONFIG_KEYS and "." not in key \
+                and not key.startswith(_EDITORCONFIG_PREFIXES):
+            findings.append(_config_finding(
+                "warn", rel, lineno, "editorconfig-unknown-key",
+                f"unknown key {key} - editors ignore it "
+                f"(typo?)"))
+        problem = _editorconfig_value_problem(key, value)
+        if problem:
+            findings.append(_config_finding(
+                "warn", rel, lineno, "editorconfig-value",
+                problem))
+
+
+def _gitattributes_attr_problems(rel, lineno, attrs, macros,
+                                 findings):
+    for attr in attrs:
+        name, _, value = attr.partition("=")
+        bare = name.lstrip("-!")
+        if bare not in _GITATTRIBUTES_KNOWN \
+                and bare not in macros:
+            findings.append(_config_finding(
+                "warn", rel, lineno,
+                "gitattributes-unknown-attr",
+                f"unknown attribute {bare} - git ignores it "
+                f"(typo, or define [attr]{bare} first)"))
+        elif bare == "eol" and value not in ("lf", "crlf",
+                                             "native"):
+            findings.append(_config_finding(
+                "warn", rel, lineno, "gitattributes-value",
+                f"eol={value} is not lf|crlf|native"))
+        elif bare == "text" and value not in ("", "auto"):
+            findings.append(_config_finding(
+                "warn", rel, lineno, "gitattributes-value",
+                f"text={value} is not text or text=auto"))
+        elif bare == "binary" and value:
+            findings.append(_config_finding(
+                "warn", rel, lineno, "gitattributes-value",
+                "binary takes no value (it is -diff -merge "
+                "-text)"))
+
+
+def _config_lint_gitattributes(rel, text, findings):
+    macros, patterns = set(), {}
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        first, attrs = parts[0], parts[1:]
+        if first.startswith("[attr]"):
+            macros.add(first[len("[attr]"):])
+            _gitattributes_attr_problems(
+                rel, lineno, attrs, macros, findings)
+            continue
+        if not attrs:
+            findings.append(_config_finding(
+                "warn", rel, lineno, "gitattributes-no-attr",
+                f"pattern {first!r} sets no attribute - the "
+                f"line does nothing"))
+            continue
+        if first in patterns:
+            findings.append(_config_finding(
+                "warn", rel, lineno,
+                "gitattributes-duplicate-pattern",
+                f"pattern {first!r} already set at line "
+                f"{patterns[first]} - later attributes win "
+                f"per attribute"))
+        patterns.setdefault(first, lineno)
+        _gitattributes_attr_problems(
+            rel, lineno, attrs, macros, findings)
+
+
+def _config_lint_label(finding):
+    return (f"{finding['rel']}:{finding['line']} "
+            f"{finding['kind']} ({finding['message']})")
+
+
+def _config_lint_grade(rel, category, text, findings, notes,
+                       shellcheck_ran):
+    if category == "yaml":
+        _config_lint_yaml(rel, text, findings, notes)
+    elif category == "json":
+        _config_lint_json(rel, text, findings, notes)
+    elif category == "toml":
+        _config_lint_toml(rel, text, findings, notes)
+    elif category == "xml":
+        _config_lint_xml(rel, text, findings)
+    elif category == "editorconfig":
+        _config_lint_editorconfig(rel, text, findings)
+    elif category == "gitattributes":
+        _config_lint_gitattributes(rel, text, findings)
+    elif category == "shell":
+        _shell_download_exec(rel, text.splitlines(), findings)
+        if not shellcheck_ran:
+            _config_lint_shell_builtin(rel, text, findings)
+
+
+def check_config_lint(args):
+    """Config lint pack (docs/config-lint.md): YAML/JSON/TOML/
+    XML validity, duplicate keys, YAML tabs, shell download-
+    exec/strict-mode/quoting (ShellCheck when installed,
+    built-in otherwise), .editorconfig/.gitattributes sanity.
+    Opt-in, default off in composites; direct zh config-lint
+    always runs. actionlint/zizmor keep workflow semantics."""
+    cfg, problems = _config_lint_config()
+    if problems:
+        return result("config-lint", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "config-lint" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "config-lint", "skip",
+            "config-lint not agreed (opt-in, default off); "
+            "declare zh.json config_lint to grade it in pr; "
+            + _CONFIG_LINT_POSITION)
+    if not _staged_relevant(args, _config_lint_relevant):
+        return result(
+            "config-lint", "skip",
+            "no config/shell file or zh.json staged "
+            "(whole-repo run still grades config-lint)")
+    files, notes = _config_lint_files()
+    if not files:
+        return result(
+            "config-lint", "skip",
+            "no YAML/JSON/TOML/XML/shell/.editorconfig/"
+            ".gitattributes files to grade; "
+            + _CONFIG_LINT_POSITION)
+    findings, texts = [], {}
+    for rel, _category in files:
+        texts[rel] = _config_lint_read(rel, findings)
+    shell_files = [rel for rel, category in files
+                   if category == "shell"
+                   and texts.get(rel) is not None]
+    shellcheck_ran = _config_lint_shellcheck(
+        shell_files, findings, notes)
+    for rel, category in files:
+        text = texts.get(rel)
+        if text is not None:
+            _config_lint_grade(
+                rel, category, text, findings, notes,
+                shellcheck_ran)
+    findings = [f for f in findings
+                if not _flaky_allowed(f["rel"], f["kind"],
+                                      cfg["allow"])]
+    findings.sort(key=lambda f: (f["severity"] != "fail",
+                                 f["rel"], f["line"],
+                                 f["kind"]))
+    fails = [f for f in findings if f["severity"] == "fail"]
+    warns = [f for f in findings if f["severity"] == "warn"]
+    parts = [_config_lint_label(f)
+             for f in (fails[:10] + warns[:10])]
+    extra = len(findings) - len(parts)
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    counts = Counter(category for _rel, category in files)
+    scope = ("graded " + ", ".join(
+        f"{counts[name]} {name}" for name in sorted(counts))
+        + f" file(s) ({_CONFIG_LINT_RULES})")
+    parts.append(scope)
+    if any(rel.startswith(WORKFLOWS_DIR + "/")
+           or "/.github/workflows/" in rel
+           for rel, _category in files):
+        parts.append(
+            "workflow YAML syntax graded here; actionlint "
+            "(zh lint, ST-CI-06) and zizmor (zh ci, ST-CI-12) "
+            "own workflow semantics/security - not rerun")
+    parts += notes
+    if fails:
+        return result("config-lint", "fail", "; ".join(parts))
+    if warns:
+        return result("config-lint", "warn", "; ".join(parts))
+    parts.insert(0, "config files parse; shell, .editorconfig "
+                    "and .gitattributes sanity holds")
+    return result("config-lint", "pass", "; ".join(parts))
+
+
 # Docs drift (ST-GATE-08): README/docs claims that are mechanically
 # checkable must match reality - guide rule count, VERSION stamps,
 # zh subcommands, adopt template/smell names. Count/version/unknown
@@ -12007,7 +12870,7 @@ _DIFF_WHOLE_REPO_CHECKS = {
     "tags", "ci", "git", "drift", "agent-config", "docs-drift",
     "licenses", "deadcode", "complexity", "flaky", "packaging",
     "deps", "types", "health", "sast", "arch", "migrations",
-    "gate-semantics", "resolver", "test-oracle",
+    "gate-semantics", "resolver", "test-oracle", "config-lint",
 }
 
 
@@ -12017,13 +12880,19 @@ def _changed_file_set(args):
     return set(_changed_lines(False))
 
 
+_DIFF_RELEVANCE_PREDICATES = {
+    "ci": _ci_relevant,
+    "agent-config": _agent_relevant,
+    "gate-semantics": _gate_semantics_relevant,
+    "resolver": _resolver_relevant,
+    "test-oracle": _test_oracle_relevant,
+    "config-lint": _config_lint_relevant,
+}
+
+
 def _diff_relevant(check, changed):
     """True when a changed file can change this check's verdict."""
     names = [name.replace("\\", "/") for name in changed]
-    if check == "ci":
-        return any(_ci_relevant(name) for name in names)
-    if check == "agent-config":
-        return any(_agent_relevant(name) for name in names)
     if check == "tags":
         return any(name.endswith(STYLE_GUIDE_MD)
                    or name.endswith(ZH_JSON_NAME) for name in names)
@@ -12051,13 +12920,9 @@ def _diff_relevant(check, changed):
         return any(name.endswith((".py", ".cs", ".ts", ".tsx",
                                   ".js", ".jsx", CSPROJ_SUFFIX))
                    or name.endswith(ZH_JSON_NAME) for name in names)
-    if check == "gate-semantics":
-        return any(_gate_semantics_relevant(name)
-                   for name in names)
-    if check == "resolver":
-        return any(_resolver_relevant(name) for name in names)
-    if check == "test-oracle":
-        return any(_test_oracle_relevant(name) for name in names)
+    predicate = _DIFF_RELEVANCE_PREDICATES.get(check)
+    if predicate is not None:
+        return any(predicate(name) for name in names)
     if check in ("complexity", "deadcode", "flaky"):
         return any(name.endswith((".cs", ".py", ".ts", ".js"))
                    for name in names)
@@ -12135,6 +13000,7 @@ GRANULAR = {
     "gate-semantics": check_gate_semantics,
     "resolver": check_resolver,
     "test-oracle": check_test_oracle,
+    "config-lint": check_config_lint,
 }
 
 COMPOSITES = {
@@ -12142,7 +13008,7 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver", "test-oracle"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver", "test-oracle", "config-lint"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],
@@ -16702,7 +17568,7 @@ def _doctor_hook_row():
 
 def doctor(args):
     rows = []
-    for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "python3", "skillspector"]:
+    for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "shellcheck", "python3", "skillspector"]:
         path = shutil.which(tool)
         if not path:
             rows.append(result(tool, "skip", "not installed"))
