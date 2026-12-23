@@ -516,6 +516,12 @@ def _health_deadline():
         return 120
 
 
+def _health_timeout_detail(what):
+    return (f"health timed out after {_health_deadline()}s {what}; "
+            "remaining target(s) ungraded (set "
+            "ZH_HEALTH_TIMEOUT_SECONDS to raise the bound)")
+
+
 def _health_results(script, targets):
     worst = "pass"
     details = []
@@ -523,25 +529,15 @@ def _health_results(script, targets):
     for index, target in enumerate(targets):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            ungraded = len(targets) - index
-            details.append(
-                f"health timed out after {_health_deadline()}s; "
-                f"{ungraded} target(s) ungraded (set "
-                "ZH_HEALTH_TIMEOUT_SECONDS to raise the bound)")
-            if worst == "pass":
-                worst = "warn"
-            break
+            details.append(_health_timeout_detail(
+                f"with {len(targets) - index} target(s) left"))
+            return ("warn" if worst == "pass" else worst), details
         code, out = run([sys.executable, str(script), *target],
                         timeout=max(1, int(remaining)))
         if code == 124:
-            details.append(
-                f"health timed out after {_health_deadline()}s "
-                f"grading {target[1]}; remaining target(s) "
-                "ungraded (set ZH_HEALTH_TIMEOUT_SECONDS to "
-                "raise the bound)")
-            if worst == "pass":
-                worst = "warn"
-            break
+            details.append(_health_timeout_detail(
+                f"grading {target[1]}"))
+            return ("warn" if worst == "pass" else worst), details
         if code != 0:
             worst = "fail"
         detail = _health_detail(out)
@@ -677,20 +673,7 @@ def _check_health(args):
         outcome = _health_bootstrapped(script)
         if outcome is not None:
             return outcome
-        if getattr(args, "diff", False) and not getattr(args, "base", None):
-            # Diff mode is the stop-hook path: cache-only like staged,
-            # so it never waits on the network, and vs HEAD only.
-            previous = os.environ.get("ZH_HEALTH_CACHE_ONLY")
-            os.environ["ZH_HEALTH_CACHE_ONLY"] = "1"
-            try:
-                outcome = _health_vs_base(script, args, base_arg="HEAD")
-            finally:
-                if previous is None:
-                    os.environ.pop("ZH_HEALTH_CACHE_ONLY", None)
-                else:
-                    os.environ["ZH_HEALTH_CACHE_ONLY"] = previous
-        else:
-            outcome = _health_vs_base(script, args)
+        outcome = _health_default(script, args)
         if outcome is not None:
             return outcome
     targets = _health_targets(args.staged, [])
@@ -698,6 +681,23 @@ def _check_health(args):
         return result("health", "skip", "no Directory.Packages.props, .csproj, or package.json found (root or nested app roots)")
     worst, details = _health_results(script, targets)
     return result("health", worst, "; ".join(details))
+
+
+def _health_default(script, args):
+    """Vs-base health; diff mode is the stop-hook path: cache-only
+    like staged, so it never waits on the network, and vs HEAD."""
+    if not (getattr(args, "diff", False)
+            and not getattr(args, "base", None)):
+        return _health_vs_base(script, args)
+    previous = os.environ.get("ZH_HEALTH_CACHE_ONLY")
+    os.environ["ZH_HEALTH_CACHE_ONLY"] = "1"
+    try:
+        return _health_vs_base(script, args, base_arg="HEAD")
+    finally:
+        if previous is None:
+            os.environ.pop("ZH_HEALTH_CACHE_ONLY", None)
+        else:
+            os.environ["ZH_HEALTH_CACHE_ONLY"] = previous
 
 
 def _package_targets(changed):
@@ -3100,7 +3100,7 @@ def _npm_deps(text):
     return deps, scripts if isinstance(scripts, dict) else {}
 
 
-def _npm_admission(args, base):
+def _npm_admission(base):
     problems, notes = [], []
     for name in _npm_manifests():
         try:
@@ -3127,7 +3127,7 @@ def _npm_admission(args, base):
     return problems, notes
 
 
-def _nuget_admission(args, base):
+def _nuget_admission(base):
     problems, notes = [], []
     pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
     pin_files += [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
@@ -3155,8 +3155,8 @@ def _nuget_admission(args, base):
 def _package_admission(args):
     """(problems, notes) for new NuGet/npm packages + install scripts."""
     base, _degraded = _effective_base(args)
-    problems, notes = _npm_admission(args, base)
-    nuget_problems, nuget_notes = _nuget_admission(args, base)
+    problems, notes = _npm_admission(base)
+    nuget_problems, nuget_notes = _nuget_admission(base)
     return problems + nuget_problems, notes + nuget_notes
 
 

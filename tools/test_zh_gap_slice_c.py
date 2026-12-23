@@ -159,14 +159,41 @@ class AdmissionTests(unittest.TestCase):
             try:
                 with mock.patch.object(
                         zh, "run", return_value=(1, "")):
-                    problems, notes = zh._npm_admission(
-                        _args(diff=True), "HEAD")
+                    problems, notes = zh._npm_admission("HEAD")
             finally:
                 os.chdir(cwd)
         joined = "; ".join(problems)
         self.assertIn("pipes a download into a shell", joined)
         self.assertIn("one edit from popular lodash", joined)
         self.assertTrue(any("lodahs" in n for n in notes))
+
+    def test_nuget_admission_new_near_miss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "App.csproj").write_text(
+                '<Project><ItemGroup>'
+                '<PackageReference Include="Serilogg" '
+                'Version="1.0.0" /></ItemGroup></Project>',
+                encoding="utf-8")
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with mock.patch.object(
+                        zh, "run", return_value=(1, "")):
+                    problems, notes = zh._nuget_admission("HEAD")
+            finally:
+                os.chdir(cwd)
+        self.assertIn("one edit from popular serilog",
+                      "; ".join(problems))
+        self.assertTrue(any("serilogg" in n for n in notes))
+
+    def test_health_deadline_env(self):
+        with mock.patch.dict(os.environ,
+                             {"ZH_HEALTH_TIMEOUT_SECONDS": "x"}):
+            self.assertEqual(zh._health_deadline(), 120)
+        with mock.patch.dict(os.environ,
+                             {"ZH_HEALTH_TIMEOUT_SECONDS": "30"}):
+            self.assertEqual(zh._health_deadline(), 30)
 
     def test_deps_admission_only_without_python(self):
         with mock.patch.object(zh, "_python_root",
