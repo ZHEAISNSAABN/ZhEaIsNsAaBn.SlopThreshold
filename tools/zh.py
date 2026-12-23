@@ -68,6 +68,11 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  requires-python/engines.node/TargetFramework not
                  end-of-life, Dockerfile bases pinned, workflow
                  actions pinned by full SHA (ST-CI-01)
+  zh coverage    diff coverage (ST-TEST-06/ST-GATE-01, opt-in,
+                 in pr): changed lines vs Cobertura/lcov/
+                 coverage.py reports, shards merged, stale
+                 reports fail; default 80% warns, configured
+                 threshold fails
   zh mutation    mutation score (ST-GATE-11, opt-in, release/
                  nightly only, never pr): mutmut when installed,
                  Stryker when configured, else skip with reason;
@@ -7757,11 +7762,16 @@ _MUTATION_SCORE_RE = re.compile(
 _MUTATION_KILLED_RE = re.compile(
     r"\bkilled[:\s]+(\d+)\s*/\s*(\d+)", re.I)
 _STRYKER_CONFIGS = ("stryker-config.json", "stryker-config.js",
-                    "stryker-config.mjs", "stryker.conf.js",
+                    "stryker-config.mjs", "stryker-config.cjs",
+                    "stryker.conf.js", "stryker.conf.mjs",
                     ".stryker-config.json")
 _STRYKER_REPORTS = ("reports/mutation/mutation.json",
                     "reports/mutation-report.json",
                     "mutation-report.json")
+_STRYKER_REPORT_GLOBS = ("StrykerOutput/*/mutation-report.json",
+                         "StrykerOutput/**/mutation-report.json",
+                         "reports/mutation/**/mutation-report.json",
+                         "*/StrykerOutput/*/mutation-report.json")
 _MUTMUT_COUNTS = ("killed", "survived", "timeout", "suspicious")
 # mutmut 3 summary line: killed / no-tests / timeout / suspicious /
 # survived / skipped counts, each after its emoji (escapes keep this
@@ -7850,9 +7860,20 @@ def _mutmut_available():
         importlib.util.find_spec("mutmut") is not None
 
 
+def _stryker_config_files():
+    """Stryker config at root or in a project folder (Angular
+    workspace projects/*, .NET solution subfolder), depth 2."""
+    found = []
+    for name in _STRYKER_CONFIGS:
+        for pattern in (name, f"*/{name}", f"*/*/{name}"):
+            found.extend(p for p in pathlib.Path().glob(pattern)
+                         if p.is_file()
+                         and "node_modules" not in p.parts)
+    return sorted({p.as_posix() for p in found})
+
+
 def _stryker_configured():
-    if any(pathlib.Path(name).is_file()
-           for name in _STRYKER_CONFIGS):
+    if _stryker_config_files():
         return True
     for rel in ("package.json", ".config/dotnet-tools.json"):
         path = pathlib.Path(rel)
@@ -7900,11 +7921,22 @@ def _mutation_score_from_text(text):
     return None
 
 
-def _stryker_report_score():
-    for rel in _STRYKER_REPORTS:
-        path = pathlib.Path(rel)
-        if not path.is_file():
-            continue
+def _stryker_report_files(since=None):
+    """Newest Stryker report first; with `since`, only reports
+    written by this run count - a stale report from an older
+    run must never grade today's code."""
+    candidates = [pathlib.Path(rel) for rel in _STRYKER_REPORTS]
+    for pattern in _STRYKER_REPORT_GLOBS:
+        candidates.extend(pathlib.Path().glob(pattern))
+    files = [p for p in candidates if p.is_file()]
+    if since is not None:
+        files = [p for p in files if p.stat().st_mtime >= since - 2]
+    return sorted({p.as_posix(): p for p in files}.values(),
+                  key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def _stryker_report_score(since=None):
+    for path in _stryker_report_files(since):
         try:
             data = json.loads(path.read_text(
                 encoding="utf-8", errors="ignore"))
@@ -7934,6 +7966,35 @@ def _stryker_json_score(data):
     return 100.0 * killed / total if total else None
 
 
+def _stryker_survivor_note(since=None):
+    """Top files by survived/no-coverage mutants, or ''."""
+    for path in _stryker_report_files(since):
+        try:
+            data = json.loads(path.read_text(
+                encoding="utf-8", errors="ignore"))
+        except ValueError:
+            continue
+        files = data.get("files") if isinstance(data, dict) else None
+        if not isinstance(files, dict):
+            continue
+        counts = []
+        for name, entry in files.items():
+            mutants = entry.get("mutants") if isinstance(
+                entry, dict) else None
+            bad = sum(1 for m in mutants or []
+                      if str(m.get("status", "")).lower()
+                      in ("survived", "nocoverage", "no coverage"))
+            if bad:
+                counts.append((bad, name))
+        if counts:
+            counts.sort(reverse=True)
+            shown = ", ".join(f"{name} ({bad})"
+                              for bad, name in counts[:3])
+            return f"survived mutants most in: {shown}"
+        return ""
+    return ""
+
+
 def _run_mutmut(paths):
     py_paths = [p for p in paths if p.lower().endswith(".py")]
     cmd = ["mutmut", "run"]
@@ -7958,23 +8019,34 @@ def _run_mutmut(paths):
 
 
 def _run_stryker(paths):
-    dotnet = (pathlib.Path(".config/dotnet-tools.json").is_file()
-              and _stryker_configured()) or any(
-                  p.lower().endswith(".cs") for p in paths)
-    if dotnet:
+    cs_paths = [p for p in paths if p.lower().endswith(".cs")]
+    js_paths = [p for p in paths
+                if p.lower().endswith((".js", ".jsx", ".ts", ".tsx"))]
+    dotnet_tools = pathlib.Path(".config/dotnet-tools.json")
+    use_dotnet = bool(cs_paths) or (
+        not js_paths and dotnet_tools.is_file()
+        and "stryker" in dotnet_tools.read_text(
+            encoding="utf-8", errors="ignore").lower())
+    since = time.time()
+    if use_dotnet:
         cmd = ["dotnet", "stryker"]
+        for rel in cs_paths:
+            # Stryker.NET mutate patterns are glob-style; scope
+            # the expensive run to the changed files by name.
+            cmd += ["--mutate",
+                    "**/" + pathlib.PurePosixPath(rel).name]
     else:
         cmd = ["npx", "stryker", "run"]
-        js_paths = [p for p in paths
-                    if not p.lower().endswith((".py", ".cs"))]
         if js_paths:
             cmd += ["--mutate", ",".join(js_paths)]
     code, out = run(cmd)
-    score = _stryker_report_score()
+    score = _stryker_report_score(since)
+    note = _stryker_survivor_note(since) if score is not None else ""
     if score is None:
         score = _mutation_score_from_text(out)
+    if note:
+        out = out.rstrip() + "\n" + note
     return score, code, out.strip()
-
 
 def _mutation_engines(config):
     """[(name, runner)] the config/repo actually offers."""
@@ -8006,22 +8078,27 @@ def check_mutation(args):
                       "(Python) or configure Stryker (.NET/JS) "
                       f"({_MUTATION_RULE})")
     paths, scope = _mutation_paths(args, config)
-    scores, errors = [], []
+    scores, errors, notes = [], [], []
     for name, runner in engines:
         score, code, out = runner(paths)
+        notes.extend(line for line in out.splitlines()
+                     if line.startswith("survived mutants most in:"))
         if score is None:
             tail = out.splitlines()[-1] if out else "no output"
             errors.append(f"{name} produced no score "
                           f"(exit {code}): {tail}")
         else:
             scores.append((name, score))
-    return _mutation_verdict(config, scores, errors, scope, paths)
+    return _mutation_verdict(config, scores, errors, scope,
+                             paths, notes)
 
 
-def _mutation_verdict(config, scores, errors, scope, paths):
+def _mutation_verdict(config, scores, errors, scope, paths,
+                      notes=()):
     parts = [f"{name} score {score:.1f}%"
              for name, score in scores]
     parts += errors
+    parts += list(notes)
     parts.append(f"threshold {config['min_score']:.0f}%, "
                  f"{scope}: {len(paths)} path(s) "
                  f"({_MUTATION_RULE})")
@@ -8052,6 +8129,335 @@ def _doctor_mutation_row():
                   f"min score {config['min_score']:.0f}% "
                   f"({_MUTATION_RULE})")
 
+
+# --- Diff coverage gate (zh coverage, ST-TEST-06/ST-GATE-01) -----
+#
+# The guide already requires 80% coverage on new code; until now
+# only Sonar measured it, so a repo without Sonar had guide text
+# with no machine check. zh coverage grades the diff against the
+# coverage reports the repo's own test run already produced -
+# Cobertura XML (coverlet/.NET), lcov (Angular/Jest/Karma), and
+# coverage.py JSON - merging shards by union of hits. Report
+# integrity is part of the gate: a report older than a changed
+# source file is stale and fails by name, and a changed source
+# file absent from every report counts its changed lines as
+# uncovered instead of vanishing. Opt-in like mutation: direct
+# `zh coverage` always runs; in composites it skips until config
+# exists (zh.json "coverage" or .slopthreshold/coverage.json:
+# "min_diff_percent" default 80, "reports" path/glob list,
+# "exclude" glob list, "fail_below"). Default threshold warns;
+# an explicitly configured threshold fails below it.
+
+_COVERAGE_RULE = "ST-TEST-06"
+COVERAGE_REL = ".slopthreshold/coverage.json"
+_COVERAGE_DEFAULT_PERCENT = 80
+_COVERAGE_SUFFIXES = (".py", ".cs", ".ts", ".tsx", ".js", ".jsx")
+_COVERAGE_REPORT_GLOBS = (
+    "coverage.cobertura.xml", "*/coverage.cobertura.xml",
+    "TestResults/*/coverage.cobertura.xml",
+    "coverage/lcov.info", "lcov.info", "*/lcov.info",
+    "coverage.json", "coverage/coverage.json")
+_COVERAGE_SKIP_PARTS = {"bin", "obj", "node_modules", "migrations",
+                        "testresults", "coverage", ".angular"}
+
+
+def _coverage_config():
+    config = {"min_diff_percent": float(_COVERAGE_DEFAULT_PERCENT),
+              "configured": False, "fail_below": False,
+              "reports": [], "exclude": []}
+    problems = []
+    sources = []
+    if isinstance(ZH_CONFIG.get("coverage"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["coverage"]))
+    path = pathlib.Path(COVERAGE_REL)
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(
+                encoding="utf-8-sig", errors="ignore"))
+        except ValueError as exc:
+            problems.append(f"{COVERAGE_REL} does not parse ({exc})")
+            data = None
+        if isinstance(data, dict):
+            sources.append((COVERAGE_REL, data))
+        elif data is not None:
+            problems.append(f"{COVERAGE_REL} must be a JSON object")
+    for where, data in sources:
+        _coverage_apply(where, data, config, problems)
+    return config, problems
+
+
+def _coverage_apply(where, data, config, problems):
+    raw = data.get("min_diff_percent")
+    if raw is not None:
+        if isinstance(raw, (int, float)) \
+                and not isinstance(raw, bool) and 0 <= raw <= 100:
+            config["min_diff_percent"] = float(raw)
+            config["configured"] = True
+        else:
+            problems.append(
+                f"{where} coverage.min_diff_percent must be 0-100")
+    for key in ("reports", "exclude"):
+        raw = data.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, list) and all(
+                isinstance(item, str) for item in raw):
+            config[key] = list(raw)
+        else:
+            problems.append(
+                f"{where} coverage.{key} must be a list of paths")
+    raw = data.get("fail_below")
+    if raw is not None:
+        if isinstance(raw, bool):
+            config["fail_below"] = raw
+        else:
+            problems.append(
+                f"{where} coverage.fail_below must be true/false")
+
+
+def _coverage_opted_in(args):
+    if getattr(args, "command", None) == "coverage":
+        return True
+    return pathlib.Path(COVERAGE_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("coverage"), dict)
+
+
+def _coverage_report_files(config):
+    patterns = config["reports"] or list(_COVERAGE_REPORT_GLOBS)
+    found = []
+    for pattern in patterns:
+        if any(ch in pattern for ch in "*?["):
+            found.extend(p for p in pathlib.Path().glob(pattern)
+                         if p.is_file())
+        elif pathlib.Path(pattern).is_file():
+            found.append(pathlib.Path(pattern))
+    unique = {p.as_posix(): p for p in found}
+    return [unique[key] for key in sorted(unique)]
+
+
+def _coverage_norm(name):
+    text = str(name).replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _coverage_add(data, name, line, hits):
+    entry = data.setdefault(_coverage_norm(name), {})
+    entry[line] = max(entry.get(line, 0), hits)
+
+
+def _parse_cobertura(path):
+    data = {}
+    try:
+        # Local coverage report from the repo's own test run;
+        # stdlib parser, no external entities resolved.
+        root = ET.parse(path).getroot()  # noqa: S314
+    except (ET.ParseError, OSError):
+        return data
+    sources = [node.text.strip() for node in root.iter("source")
+               if node.text and node.text.strip()]
+    for cls in root.iter("class"):
+        name = cls.get("filename") or ""
+        if not name:
+            continue
+        for line in cls.iter("line"):
+            try:
+                number = int(line.get("number", ""))
+                hits = int(float(line.get("hits", "0")))
+            except ValueError:
+                continue
+            _coverage_add(data, name, number, hits)
+            for source in sources:
+                joined = _coverage_norm(source).rstrip("/") \
+                    + "/" + _coverage_norm(name)
+                _coverage_add(data, joined, number, hits)
+    return data
+
+
+def _parse_lcov(path):
+    data = {}
+    current = None
+    for raw in path.read_text(encoding="utf-8",
+                              errors="ignore").splitlines():
+        if raw.startswith("SF:"):
+            current = raw[3:].strip()
+        elif raw.startswith("DA:") and current:
+            parts = raw[3:].split(",")
+            if len(parts) >= 2 and parts[0].isdigit():
+                try:
+                    hits = int(float(parts[1]))
+                except ValueError:
+                    continue
+                _coverage_add(data, current, int(parts[0]), hits)
+        elif raw.strip() == "end_of_record":
+            current = None
+    return data
+
+
+def _parse_coverage_json(path):
+    data = {}
+    try:
+        payload = json.loads(path.read_text(
+            encoding="utf-8", errors="ignore"))
+    except ValueError:
+        return data
+    files = payload.get("files") if isinstance(payload, dict) \
+        else None
+    if not isinstance(files, dict):
+        return data
+    for name, entry in files.items():
+        if not isinstance(entry, dict):
+            continue
+        for line in entry.get("executed_lines") or []:
+            if isinstance(line, int):
+                _coverage_add(data, name, line, 1)
+        for line in entry.get("missing_lines") or []:
+            if isinstance(line, int):
+                _coverage_add(data, name, line, 0)
+    return data
+
+
+def _parse_coverage_report(path):
+    name = path.name.lower()
+    if name.endswith(".xml"):
+        return _parse_cobertura(path)
+    if name.endswith(".json"):
+        return _parse_coverage_json(path)
+    return _parse_lcov(path)
+
+
+def _coverage_entry(data, rel):
+    """Report lines for a changed path, suffix-matched because
+    coverlet/lcov paths are relative to their own roots."""
+    if rel in data:
+        return data[rel]
+    suffix = "/" + rel
+    for name, lines in data.items():
+        if name.endswith(suffix) or rel.endswith("/" + name):
+            return lines
+    return None
+
+
+def _coverage_is_source(rel, exclude):
+    lower = rel.lower()
+    if not lower.endswith(_COVERAGE_SUFFIXES):
+        return False
+    parts = {part.lower() for part in pathlib.PurePosixPath(rel).parts}
+    if parts & _COVERAGE_SKIP_PARTS:
+        return False
+    name = pathlib.PurePosixPath(rel).name.lower()
+    if ".spec." in name or ".test." in name \
+            or name.startswith("test_") or name.endswith("tests.cs") \
+            or name.endswith("test.cs"):
+        return False
+    return not any(fnmatch.fnmatch(rel, pattern)
+                   or fnmatch.fnmatch(lower, pattern.lower())
+                   for pattern in exclude)
+
+
+def _coverage_grade(changed, data, exclude):
+    """(covered, total, uncovered detail lines, absent files)."""
+    covered = total = 0
+    detail, absent = [], []
+    for rel in sorted(changed):
+        lines = changed[rel]
+        if not lines or not _coverage_is_source(rel, exclude):
+            continue
+        entry = _coverage_entry(data, rel)
+        if entry is None:
+            absent.append(rel)
+            total += len(lines)
+            detail.append(f"{rel}: absent from coverage report, "
+                          f"{len(lines)} changed line(s) uncovered")
+            continue
+        executable = sorted(line for line in lines if line in entry)
+        missed = [line for line in executable if entry[line] <= 0]
+        total += len(executable)
+        covered += len(executable) - len(missed)
+        if missed:
+            shown = ", ".join(str(line) for line in missed[:10])
+            detail.append(f"{rel}: uncovered changed line(s) {shown}")
+    return covered, total, detail, absent
+
+
+def _coverage_stale(reports, changed):
+    """Reports older than a changed source file they must grade."""
+    newest = 0.0
+    for rel in changed:
+        path = pathlib.Path(rel)
+        if path.is_file():
+            newest = max(newest, path.stat().st_mtime)
+    if not newest:
+        return []
+    return [p.as_posix() for p in reports
+            if p.stat().st_mtime < newest - 1]
+
+
+def check_coverage(args):
+    """Diff coverage vs the repo's own reports (ST-TEST-06)."""
+    if not _coverage_opted_in(args):
+        return result("coverage", "skip",
+                      "coverage gate not agreed (opt-in); add "
+                      "coverage config to zh.json or "
+                      f"{COVERAGE_REL} to opt in ({_COVERAGE_RULE})")
+    config, problems = _coverage_config()
+    if problems:
+        return result("coverage", "fail", "; ".join(problems))
+    reports = _coverage_report_files(config)
+    if not reports:
+        return result("coverage", "skip",
+                      "no coverage report found (Cobertura XML, "
+                      "lcov, or coverage.py JSON); run tests with "
+                      "coverage first, or set coverage.reports "
+                      f"({_COVERAGE_RULE})")
+    changed, base, _degraded = _governance_changed(args)
+    stale = _coverage_stale(reports, changed)
+    if stale:
+        return result("coverage", "fail",
+                      "stale coverage report(s) older than changed "
+                      "source, re-run tests with coverage: "
+                      + ", ".join(stale) + f" ({_COVERAGE_RULE})")
+    data = {}
+    for report in reports:
+        for name, lines in _parse_coverage_report(report).items():
+            for line, hits in lines.items():
+                _coverage_add(data, name, line, hits)
+    covered, total, detail, _absent = _coverage_grade(
+        changed, data, config["exclude"])
+    scope = f"{len(reports)} report(s), diff vs {base}"
+    if total == 0:
+        return result("coverage", "pass",
+                      f"no executable changed lines ({scope}, "
+                      f"{_COVERAGE_RULE})")
+    percent = 100.0 * covered / total
+    summary = (f"diff coverage {percent:.1f}% "
+               f"({covered}/{total} changed lines), threshold "
+               f"{config['min_diff_percent']:.0f}% ({scope}, "
+               f"{_COVERAGE_RULE})")
+    body = summary + ("\n  " + "\n  ".join(detail[:20])
+                      if detail else "")
+    if percent >= config["min_diff_percent"]:
+        return result("coverage", "pass", body)
+    if config["configured"] or config["fail_below"]:
+        return result("coverage", "fail", body)
+    return result("coverage", "warn",
+                  "below the default threshold (warn only until "
+                  "min_diff_percent is configured): " + body)
+
+
+def _doctor_coverage_row():
+    config, problems = _coverage_config()
+    if problems:
+        return result("coverage", "warn", "; ".join(problems))
+    reports = _coverage_report_files(config)
+    state = CONFIG_PRESENT if pathlib.Path(COVERAGE_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("coverage"), dict) \
+        else PENDING_DEFAULT_OFF
+    return result("coverage", "pass",
+                  f"{state}; {len(reports)} report(s) found; "
+                  f"min diff {config['min_diff_percent']:.0f}% "
+                  f"({_COVERAGE_RULE})")
 
 
 # Local gate stats: opt-in only, append-only JSONL beside the
@@ -8279,6 +8685,7 @@ GRANULAR = {
     "api-diff": check_api_diff,
     "packaging": check_packaging,
     "mutation": check_mutation,
+    "coverage": check_coverage,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
     "codeql": lambda a: check_codeql(),
@@ -8290,7 +8697,7 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast"],
@@ -12886,6 +13293,7 @@ def doctor(args):
     rows.append(_doctor_complexity_row())
     rows.append(_doctor_flaky_row())
     rows.append(_doctor_mutation_row())
+    rows.append(_doctor_coverage_row())
     rows.append(_doctor_stats_row())
     rows.append(_doctor_manifest_row())
     rows.extend(_doctor_profile_rows())
