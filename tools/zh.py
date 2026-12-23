@@ -8197,6 +8197,18 @@ def _coverage_config():
         _coverage_apply(where, data, config, problems)
     return config, problems
 
+def _coverage_apply_list(where, data, config, problems, key):
+    raw = data.get(key)
+    if raw is None:
+        return
+    if isinstance(raw, list) and all(
+            isinstance(item, str) for item in raw):
+        config[key] = list(raw)
+    else:
+        problems.append(
+            f"{where} coverage.{key} must be a list of paths")
+
+
 def _coverage_apply(where, data, config, problems):
     raw = data.get("min_diff_percent")
     if raw is not None:
@@ -8208,15 +8220,7 @@ def _coverage_apply(where, data, config, problems):
             problems.append(
                 f"{where} coverage.min_diff_percent must be 0-100")
     for key in ("reports", "exclude"):
-        raw = data.get(key)
-        if raw is None:
-            continue
-        if isinstance(raw, list) and all(
-                isinstance(item, str) for item in raw):
-            config[key] = list(raw)
-        else:
-            problems.append(
-                f"{where} coverage.{key} must be a list of paths")
+        _coverage_apply_list(where, data, config, problems, key)
     raw = data.get("fail_below")
     if raw is not None:
         if isinstance(raw, bool):
@@ -8224,7 +8228,6 @@ def _coverage_apply(where, data, config, problems):
         else:
             problems.append(
                 f"{where} coverage.fail_below must be true/false")
-
 
 def _coverage_opted_in(args):
     if getattr(args, "command", None) == "coverage":
