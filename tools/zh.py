@@ -109,6 +109,16 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  ceilings cap recorded warning debt and only
                  ratchet down vs the base ref
                  (docs/gate-semantics.md)
+  zh resolver    resolver binding (opt-in, in pr): NuGet
+                 package source mapping for multi-feed configs,
+                 cleartext feed credentials and http feeds
+                 fail, packages.lock.json present and fresh vs
+                 the csproj, CI restores --locked-mode; npm
+                 package-lock.json version/resolved/integrity
+                 binding and npm ci; Python lockfile/hash
+                 binding via zh deps lockfile findings;
+                 floating versions warn; static, offline, no
+                 restore or install runs (docs/resolver.md)
   zh stats       local-only gate outcome counts (opt-in recording
                  to .slopthreshold/stats.jsonl; nothing leaves
                  this machine)
@@ -3008,14 +3018,20 @@ def _missing_lockfile(declared, problems, notes):
             "reproducible")
 
 
-def _lockfile_findings(root, declared, quiet=False):
-    """(problems, notes, state) for lockfile presence/freshness."""
+def _lockfile_findings(root, declared, quiet=False, static=False):
+    """(problems, notes, state) for lockfile presence/freshness.
+    static=True (zh resolver) never runs a resolver binary: the
+    lock is noted as present and judged against the manifest
+    text by the caller, so the gate stays offline."""
     base = pathlib.Path(root)
     problems = []
     locks = [name for name in _LOCKFILE_NAMES
              if (base / name).is_file()]
     pinned_req, notes = _pinned_requirements(declared)
-    if UV_LOCK in locks:
+    if UV_LOCK in locks and static:
+        notes.append("uv.lock present (static binding check; "
+                     "uv lock --check not run)")
+    elif UV_LOCK in locks:
         _uv_lock_freshness(root, quiet, problems, notes)
     for lock in locks:
         if lock != UV_LOCK:
@@ -6726,6 +6742,986 @@ def check_gate_semantics(args):
 
 
 
+# --- Resolver binding (zh resolver) ---------------------------------
+#
+# zh deps grades Python declared-vs-imported truth and lockfile
+# freshness; zh health grades pin age. This gate grades the binding
+# between a manifest and the exact artifact a restore/install will
+# fetch, across NuGet, npm and Python (ST-DEP-07, ST-DEP-09,
+# ST-BUILD-02, ST-BUILD-04, ST-FE-DEP-03): which feed/registry may
+# answer for a package, whether a committed lockfile pins the
+# resolution and still matches the manifest, whether CI restores
+# in locked mode (dotnet --locked-mode, npm ci), and whether any
+# credential or plain-http endpoint is committed beside the
+# manifest. Everything is static and offline: files are parsed,
+# never restored, installed or fetched, and no resolver binary
+# (dotnet, npm, uv, pip) runs - a lockfile is judged against the
+# manifest text, so a stale lock fails here instead of in CI.
+# Floating declarations (NuGet 1.*, npm ^1.0.0/latest, Python
+# >=1.0) warn: the lock binds today, the declaration still invites
+# drift on the next lock regeneration (ST-BUILD-02). Opt-in,
+# default off: direct zh resolver always runs; in pr it skips
+# until a resolver block is declared in zh.json
+# (docs/resolver.md).
+
+_RESOLVER_KEYS = {"enabled"}
+_RESOLVER_POSITION = (
+    "position: resolution is bound before it runs - NuGet source "
+    "mapping per feed (ST-DEP-09), committed lockfiles matching "
+    "their manifests and CI restoring locked (ST-DEP-07, "
+    "ST-FE-DEP-03), exact pins over floating versions "
+    "(ST-BUILD-02), no cleartext feed credentials or http "
+    "registries (ST-BUILD-04); static and offline, no restore "
+    "or install runs (docs/resolver.md)")
+_RESOLVER_RULES = "ST-DEP-07/ST-DEP-09/ST-BUILD-02/ST-FE-DEP-03"
+_NPM_DEP_SECTIONS = ("dependencies", "devDependencies",
+                     "optionalDependencies")
+_NPM_EXACT_RE = re.compile(
+    r"^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+_NPM_INTEGRITY_RE = re.compile(
+    r"^sha(?:512|384|256|1)-[A-Za-z0-9+/]+={0,2}$")
+_URL_PASSWORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://"
+                              r"[^/@:]+:[^/@]+@")
+_RESOLVER_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+
+
+def _resolver_config(config=None):
+    """(cfg, problems) from zh.json resolver. Absent block is the
+    opt-out; a declared-but-malformed block is a named problem,
+    never silently ignored (a typo must not disable the gate)."""
+    cfg = {"declared": False, "enabled": False}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("resolver") \
+        if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ['zh.json resolver must be an object like '
+                     '{"enabled": true}']
+    problems = []
+    unknown = sorted(set(block) - _RESOLVER_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json resolver has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: enabled)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json resolver.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    return cfg, problems
+
+
+def _resolver_read(rel):
+    try:
+        return pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _resolver_is_local_http(url):
+    lowered = str(url).strip().lower()
+    if not lowered.startswith("http://"):
+        return False
+    host = lowered[len("http://"):].split("/")[0].split(":")[0]
+    return host in _RESOLVER_LOCAL_HOSTS or lowered.startswith(
+        "http://[::1]")
+
+
+def _resolver_http_problem(where, url, rule):
+    """Fail text for a plain-http endpoint, or ''. Localhost http
+    is a developer feed, not a network binding, and passes. The
+    URL is never echoed when it carries a password."""
+    text = str(url).strip()
+    if _URL_PASSWORD_RE.match(text):
+        return (f"{where} embeds a password in its URL - feed "
+                f"credentials never go in a repository config "
+                f"(ST-BUILD-04)")
+    if text.lower().startswith("http://") \
+            and not _resolver_is_local_http(text):
+        return (f"{where} uses plain http ({text}) - resolution "
+                f"over http can be rewritten in transit; use "
+                f"https ({rule})")
+    return ""
+
+
+def _resolver_manifests():
+    """Manifest/config files by ecosystem. Test and fixture trees
+    are excluded: their manifests are data for other gates, and
+    grading them would punish the suite for testing this one."""
+    found = {"csproj": [], "nuget_config": [], "package_json": [],
+             "pyproject": [], "requirements": [], "npmrc": [],
+             "pip_conf": []}
+    skip = _ARCH_SKIP_DIRS_LOWER | set(_AGENT_DIRS)
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in skip]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            parts = pathlib.PurePosixPath(rel).parts
+            if _is_test_source(rel) or "fixtures" in (
+                    p.lower() for p in parts[:-1]):
+                continue
+            _resolver_classify(found, rel, name)
+    return {key: sorted(value) for key, value in found.items()}
+
+
+def _resolver_classify(found, rel, name):
+    lowered = name.lower()
+    if lowered.endswith(CSPROJ_SUFFIX):
+        found["csproj"].append(rel)
+    elif lowered == NUGET_CONFIG_NAME:
+        found["nuget_config"].append(rel)
+    elif lowered == PACKAGE_JSON:
+        found["package_json"].append(rel)
+    elif lowered == PYPROJECT_TOML:
+        found["pyproject"].append(rel)
+    elif re.fullmatch(r"requirements[^/]*\.txt", lowered):
+        found["requirements"].append(rel)
+    elif lowered == ".npmrc":
+        found["npmrc"].append(rel)
+    elif lowered in ("pip.conf", "pip.ini"):
+        found["pip_conf"].append(rel)
+
+
+def _resolver_xml(rel, fails):
+    """Parsed XML root, or None with a named failure appended:
+    an unparsable manifest/config must fail loudly, never read
+    as 'nothing declared'."""
+    try:
+        # S314: parses local repo XML (csproj/props/config)
+        return ET.fromstring(_resolver_read(rel).encode("utf-8"))  # noqa: S314
+    except ET.ParseError as exc:
+        fails.append(f"{rel} does not parse as XML ({exc}); "
+                     "resolver binding cannot grade it")
+        return None
+
+
+def _xml_local(elem):
+    return elem.tag.rsplit("}", 1)[-1]
+
+
+def _resolver_ancestor_file(rel, names):
+    """Nearest ancestor (including the file's own folder, up to
+    the repo root) carrying one of names, or ''."""
+    folder = pathlib.PurePosixPath(rel).parent
+    while True:
+        for name in names:
+            candidate = (name if str(folder) == "."
+                         else f"{folder}/{name}")
+            if pathlib.Path(candidate).is_file():
+                return candidate
+        if str(folder) == ".":
+            return ""
+        folder = folder.parent
+
+
+def _resolver_cpm_pins(rel, cache, fails):
+    """{package id lower: version} from the nearest
+    Directory.Packages.props, parsed by the existing props
+    parser; malformed props fail named, once per file."""
+    props = _resolver_ancestor_file(rel, (DIRECTORY_PACKAGES_PROPS,))
+    if not props:
+        return {}
+    if props not in cache:
+        try:
+            pins = _props_pins(_resolver_read(props))
+            cache[props] = {key.lower(): value
+                            for key, value in pins.items()}
+        except ValueError as exc:
+            fails.append(f"{props}: {exc}; central pins cannot "
+                         "bind PackageReference versions")
+            cache[props] = {}
+    return cache[props]
+
+
+def _nuget_floating(version):
+    text = str(version).strip()
+    return ("*" in text or text.startswith(("[", "("))
+            or "," in text or text.lower() in ("", "latest"))
+
+
+def _csproj_refs_resolver(rel, fails):
+    """[(package id, declared version or '')] from one csproj:
+    Version attribute, Version child, or VersionOverride."""
+    root = _resolver_xml(rel, fails)
+    if root is None:
+        return []
+    refs = []
+    for elem in root.iter():
+        if _xml_local(elem) != "PackageReference":
+            continue
+        name = elem.get("Include") or elem.get("Update") or ""
+        if not name:
+            continue
+        version = elem.get("Version") \
+            or elem.get("VersionOverride") or ""
+        for child in elem:
+            if _xml_local(child) in ("Version", "VersionOverride") \
+                    and (child.text or "").strip():
+                version = child.text.strip()
+        refs.append((name, version.strip()))
+    return refs
+
+
+def _nuget_lock_direct(rel, fails):
+    """{package id lower: (id, resolved)} for Direct entries in
+    a packages.lock.json, or None when unparsable."""
+    try:
+        data = json.loads(_resolver_read(rel))
+    except ValueError as exc:
+        fails.append(f"{rel} does not parse as JSON ({exc}); "
+                     "regenerate it with dotnet restore "
+                     "(ST-DEP-07)")
+        return None
+    direct = {}
+    dependencies = data.get("dependencies") \
+        if isinstance(data, dict) else None
+    for tfm in (dependencies or {}).values():
+        if not isinstance(tfm, dict):
+            continue
+        for name, entry in tfm.items():
+            if isinstance(entry, dict) \
+                    and entry.get("type") == "Direct":
+                direct[name.lower()] = (
+                    name, str(entry.get("resolved") or ""))
+    return direct
+
+
+def _nuget_lock_stale(rel, lock_rel, declared, fails):
+    """Declared-vs-locked binding for one project: every direct
+    reference locked at its declared exact version, no direct
+    entry the project no longer declares."""
+    direct = _nuget_lock_direct(lock_rel, fails)
+    if direct is None:
+        return
+    for name, version in declared:
+        locked = direct.get(name.lower())
+        if locked is None:
+            fails.append(
+                f"{lock_rel} is stale vs {rel}: {name} is "
+                "declared but has no Direct lock entry; "
+                "regenerate the lock file (ST-DEP-07)")
+        elif version and not _nuget_floating(version) \
+                and locked[1].lower() != version.lower():
+            fails.append(
+                f"{lock_rel} is stale vs {rel}: {name} declares "
+                f"{version} but the lock resolves {locked[1]}; "
+                "regenerate the lock file (ST-DEP-07)")
+    declared_ids = {name.lower() for name, _v in declared}
+    for lowered, (name, _resolved) in sorted(direct.items()):
+        if lowered not in declared_ids:
+            fails.append(
+                f"{lock_rel} is stale vs {rel}: Direct entry "
+                f"{name} is locked but no longer declared; "
+                "regenerate the lock file (ST-DEP-07)")
+
+
+def _nuget_lock_property(rel, warns):
+    """RestorePackagesWithLockFile must be on (project or an
+    ancestor Directory.Build.props/targets) or the committed
+    lock is never regenerated and silently rots."""
+    texts = [_resolver_read(rel)]
+    props = _resolver_ancestor_file(
+        rel, (DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS))
+    if props:
+        texts.append(_resolver_read(props))
+    joined = "\n".join(texts)
+    if re.search(r"RestorePackagesWithLockFile\s*>\s*true",
+                 joined, re.IGNORECASE):
+        return
+    warns.append(
+        f"{rel}: RestorePackagesWithLockFile is not true in "
+        "the project or Directory.Build.props - the committed "
+        "packages.lock.json is not regenerated on restore "
+        "(ST-DEP-07)")
+
+
+def _resolver_nuget_project(rel, cache, fails, warns):
+    """One csproj: declared versions bound, floating warned,
+    lockfile present and fresh. Returns reference count."""
+    refs = _csproj_refs_resolver(rel, fails)
+    if not refs:
+        return 0
+    pins = _resolver_cpm_pins(rel, cache, fails)
+    declared = []
+    for name, version in refs:
+        bound = version or pins.get(name.lower(), "")
+        if not bound:
+            fails.append(
+                f"{rel}: PackageReference {name} declares no "
+                "Version and no Directory.Packages.props pin "
+                "binds it (ST-BUILD-02)")
+        elif _nuget_floating(bound):
+            warns.append(
+                f"{rel}: PackageReference {name} floats at "
+                f"'{bound}' - pin an exact version; the lock "
+                "binds today, the declaration invites drift "
+                "(ST-BUILD-02)")
+        declared.append((name, bound))
+    folder = pathlib.PurePosixPath(rel).parent
+    lock_rel = (PACKAGES_LOCK_JSON if str(folder) == "."
+                else f"{folder}/{PACKAGES_LOCK_JSON}")
+    if not pathlib.Path(lock_rel).is_file():
+        fails.append(
+            f"{rel} declares {len(refs)} PackageReference(s) "
+            f"but no {lock_rel} is committed - set "
+            "RestorePackagesWithLockFile and commit the lock "
+            "file (ST-DEP-07)")
+    else:
+        _nuget_lock_stale(rel, lock_rel, declared, fails)
+        _nuget_lock_property(rel, warns)
+    return len(refs)
+
+
+def _nuget_config_sections(rel, fails):
+    """(sources, disabled, mapping, credentials, cleared) from
+    one nuget.config, section-aware: _nuget_sources flattens
+    every <add>, credentials included, which is right for the
+    adopt merge and wrong for grading."""
+    root = _resolver_xml(rel, fails)
+    if root is None:
+        return None
+    sources, disabled, mapping, credentials = [], set(), {}, []
+    cleared = False
+    for section in root:
+        kind = _xml_local(section)
+        if kind == "packageSources":
+            cleared = any(_xml_local(c) == "clear"
+                          for c in section)
+            sources = [(c.get("key") or "", c.get("value") or "")
+                       for c in section
+                       if _xml_local(c) == "add"]
+        elif kind == "disabledPackageSources":
+            disabled = {(c.get("key") or "").lower()
+                        for c in section if _xml_local(c) == "add"}
+        elif kind == "packageSourceMapping":
+            for source in section:
+                if _xml_local(source) == "packageSource":
+                    mapping[source.get("key") or ""] = [
+                        c.get("pattern") or "" for c in source
+                        if _xml_local(c) == "package"]
+        elif kind == "packageSourceCredentials":
+            for source in section:
+                credentials.extend(
+                    (source.tag.rsplit("}", 1)[-1],
+                     c.get("key") or "", c.get("value") or "")
+                    for c in source if _xml_local(c) == "add")
+    return sources, disabled, mapping, credentials, cleared
+
+
+def _nuget_mapping_problems(rel, enabled, mapping):
+    """ST-DEP-09: with more than one feed, every feed carries a
+    package-source mapping, and mapping names only real feeds -
+    otherwise any feed may answer for any package ID
+    (dependency confusion)."""
+    problems = []
+    enabled_keys = {key.lower() for key, _v in enabled}
+    for key, patterns in sorted(mapping.items()):
+        if key.lower() not in enabled_keys:
+            problems.append(
+                f"{rel}: packageSourceMapping names source "
+                f"'{key}' which is not an enabled package "
+                "source (ST-DEP-09)")
+        if not any(pattern.strip() for pattern in patterns):
+            problems.append(
+                f"{rel}: packageSourceMapping for '{key}' "
+                "declares no package pattern (ST-DEP-09)")
+    if len(enabled) > 1:
+        mapped = {key.lower() for key in mapping}
+        for key, _value in enabled:
+            if key.lower() not in mapped:
+                problems.append(
+                    f"{rel}: {len(enabled)} package sources "
+                    f"but source '{key}' has no "
+                    "packageSourceMapping - any feed may "
+                    "answer for any package ID; map each "
+                    "pattern to its intended feed (ST-DEP-09)")
+    return problems
+
+
+def _resolver_nuget_config(rel, fails, warns):
+    """One nuget.config: source binding, mapping, credentials.
+    Returns enabled source count."""
+    sections = _nuget_config_sections(rel, fails)
+    if sections is None:
+        return 0
+    sources, disabled, mapping, credentials, cleared = sections
+    seen = set()
+    for key, _value in sources:
+        if key.lower() in seen:
+            fails.append(f"{rel}: duplicate package source key "
+                         f"'{key}' breaks restore binding")
+        seen.add(key.lower())
+    enabled = [(k, v) for k, v in sources
+               if k.lower() not in disabled]
+    for key, value in enabled:
+        problem = _resolver_http_problem(
+            f"{rel}: package source '{key}'", value, "ST-DEP-09")
+        if problem:
+            fails.append(problem)
+    fails.extend(_nuget_mapping_problems(rel, enabled, mapping))
+    if sources and not cleared:
+        warns.append(
+            f"{rel}: packageSources has no <clear /> - "
+            "inherited machine/user sources can still answer "
+            "for packages outside this binding (ST-DEP-09)")
+    for _source, key, value in credentials:
+        if key.lower() == "cleartextpassword" and value.strip() \
+                and not value.strip().startswith(("%", "$(")):
+            fails.append(
+                f"{rel}: ClearTextPassword credential committed "
+                "in packageSourceCredentials - user-level "
+                "config locally, secrets in CI, never the "
+                "repository (ST-BUILD-04)")
+    return len(enabled)
+
+
+def _npm_declared(data):
+    declared = {}
+    for section in _NPM_DEP_SECTIONS:
+        entries = data.get(section)
+        if isinstance(entries, dict):
+            for name, spec in entries.items():
+                declared.setdefault(name, str(spec))
+    return declared
+
+
+def _npm_lock_root_stale(rel, lock_rel, declared, lock, fails):
+    """The lock root entry must repeat package.json exactly;
+    a drifted root means the lock was not regenerated."""
+    packages = lock.get("packages")
+    root = packages.get("") if isinstance(packages, dict) \
+        else None
+    if not isinstance(root, dict):
+        fails.append(
+            f"{lock_rel} has no root packages entry binding it "
+            f"to {rel}; regenerate with npm install "
+            "(ST-FE-DEP-03)")
+        return
+    locked = {}
+    for section in _NPM_DEP_SECTIONS:
+        entries = root.get(section)
+        if isinstance(entries, dict):
+            locked.update({k: str(v) for k, v in entries.items()})
+    for name, spec in sorted(declared.items()):
+        if locked.get(name) != spec:
+            fails.append(
+                f"{lock_rel} is stale vs {rel}: {name} declares "
+                f"'{spec}' but the lock root records "
+                f"'{locked.get(name, 'nothing')}'; regenerate "
+                "the lockfile (ST-FE-DEP-03)")
+    for name in sorted(set(locked) - set(declared)):
+        fails.append(
+            f"{lock_rel} is stale vs {rel}: lock root records "
+            f"{name} which {rel} no longer declares; "
+            "regenerate the lockfile (ST-FE-DEP-03)")
+    if isinstance(packages, dict):
+        for name in sorted(declared):
+            if f"node_modules/{name}" not in packages:
+                fails.append(
+                    f"{lock_rel} is stale vs {rel}: direct "
+                    f"dependency {name} has no "
+                    f"node_modules/{name} lock entry "
+                    "(ST-FE-DEP-03)")
+
+
+def _npm_lock_entries(lock_rel, lock, fails):
+    """Every installed entry binds version + resolved +
+    integrity; http resolution fails. Workspace links and
+    non-node_modules entries are local, not registry-bound."""
+    packages = lock.get("packages")
+    if not isinstance(packages, dict):
+        return 0
+    graded = 0
+    for path, entry in sorted(packages.items()):
+        if "node_modules/" not in path \
+                or not isinstance(entry, dict) \
+                or entry.get("link"):
+            continue
+        graded += 1
+        _npm_lock_entry(lock_rel, path, entry, fails)
+    return graded
+
+
+def _npm_lock_entry(lock_rel, path, entry, fails):
+    name = path.rsplit("node_modules/", 1)[-1]
+    missing = [field for field in ("version", "resolved",
+                                   "integrity")
+               if not str(entry.get(field) or "").strip()]
+    if missing:
+        fails.append(
+            f"{lock_rel}: {name} lock entry lacks "
+            f"{', '.join(missing)} - the resolution is not "
+            "bound to an exact artifact (ST-FE-DEP-03)")
+        return
+    problem = _resolver_http_problem(
+        f"{lock_rel}: {name} resolved", entry["resolved"],
+        "ST-FE-DEP-03")
+    if problem:
+        fails.append(problem)
+    if not _NPM_INTEGRITY_RE.match(str(entry["integrity"])):
+        fails.append(
+            f"{lock_rel}: {name} integrity "
+            f"'{entry['integrity']}' is not a sha512/sha1 "
+            "digest npm can verify (ST-FE-DEP-03)")
+
+
+def _resolver_npm_package(rel, fails, warns):
+    """One package.json + its lockfile. Returns dep count."""
+    try:
+        data = json.loads(_resolver_read(rel))
+    except ValueError as exc:
+        fails.append(f"{rel} does not parse as JSON ({exc}); "
+                     "resolver binding cannot grade it")
+        return 0
+    declared = _npm_declared(data if isinstance(data, dict)
+                             else {})
+    for name, spec in sorted(declared.items()):
+        if not _NPM_EXACT_RE.match(spec.strip()):
+            warns.append(
+                f"{rel}: {name} floats at '{spec}' - the "
+                "lockfile binds today, the declaration invites "
+                "drift on regeneration (ST-BUILD-02/"
+                "ST-FE-DEP-03)")
+    if not declared:
+        return 0
+    folder = pathlib.PurePosixPath(rel).parent
+    prefix = "" if str(folder) == "." else f"{folder}/"
+    lock_rel = prefix + PACKAGE_LOCK_JSON
+    if not pathlib.Path(lock_rel).is_file():
+        alt = [name for name in ("yarn.lock", "pnpm-lock.yaml")
+               if pathlib.Path(prefix + name).is_file()]
+        if alt:
+            warns.append(
+                f"{rel}: {alt[0]} present instead of "
+                f"{PACKAGE_LOCK_JSON} - npm resolver binding "
+                "not graded for yarn/pnpm lockfiles")
+        else:
+            fails.append(
+                f"{rel} declares {len(declared)} dependencies "
+                f"but no {lock_rel} is committed - apps pin "
+                "through the committed lockfile and install "
+                "with npm ci (ST-FE-DEP-03)")
+        return len(declared)
+    try:
+        lock = json.loads(_resolver_read(lock_rel))
+    except ValueError as exc:
+        fails.append(f"{lock_rel} does not parse as JSON "
+                     f"({exc}); regenerate it (ST-FE-DEP-03)")
+        return len(declared)
+    version = lock.get("lockfileVersion") \
+        if isinstance(lock, dict) else None
+    if not isinstance(version, int) or version < 2:
+        fails.append(
+            f"{lock_rel} lockfileVersion is {version!r} - "
+            "version 2+ is required for resolved+integrity "
+            "binding per entry (ST-FE-DEP-03)")
+        return len(declared)
+    if version > 3:
+        warns.append(f"{lock_rel} lockfileVersion {version} is "
+                     "newer than this gate grades (2-3); "
+                     "entries still checked")
+    _npm_lock_root_stale(rel, lock_rel, declared, lock, fails)
+    _npm_lock_entries(lock_rel, lock, fails)
+    return len(declared)
+
+
+def _resolver_npmrc(rel, fails):
+    for lineno, line in enumerate(
+            _resolver_read(rel).splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")) \
+                or "=" not in stripped:
+            continue
+        key, _eq, value = stripped.partition("=")
+        key, value = key.strip().lower(), value.strip()
+        if key.endswith("registry"):
+            problem = _resolver_http_problem(
+                f"{rel}:{lineno} registry", value,
+                "ST-FE-DEP-03")
+            if problem:
+                fails.append(problem)
+        elif key.endswith(("_authtoken", "_auth", "password")) \
+                and value and "${" not in value:
+            fails.append(
+                f"{rel}:{lineno} commits a literal npm "
+                "credential - reference an environment variable "
+                "(${...}) or CI secret instead (ST-BUILD-04)")
+
+
+def _python_specs(root):
+    """Raw dependency spec strings from pyproject (all groups),
+    for floating-version grading; names alone cannot show it."""
+    text = _pyproject_text(root)
+    if not text.strip():
+        return []
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except (ImportError, ValueError):
+        return []
+    specs = []
+    project = data.get("project") or {}
+    specs += [s for s in project.get("dependencies") or []
+              if isinstance(s, str)]
+    for group in (project.get("optional-dependencies")
+                  or {}).values():
+        specs += [s for s in group or [] if isinstance(s, str)]
+    for group in (data.get("dependency-groups") or {}).values():
+        specs += [s for s in group or [] if isinstance(s, str)]
+    return specs
+
+
+def _python_floating(spec):
+    text = str(spec).split(";")[0].strip()
+    if " @ " in text:
+        return False
+    if "==" in text:
+        return ".*" in text.split("==", 1)[1]
+    return True
+
+
+def _resolver_python_floating(root, declared, warns):
+    specs = _python_specs(root)
+    for _rel, entries in declared["req_files"]:
+        specs += [entry["spec"] for entry in entries]
+    for spec in specs:
+        name = _req_name(spec)
+        if name and _python_floating(spec):
+            warns.append(
+                f"{root}: {name} floats at '{spec.strip()}' - "
+                "pin an exact version; the lock binds today, "
+                "the declaration invites drift (ST-BUILD-02)")
+
+
+def _resolver_requirements_file(root, rel, entries, locked,
+                                fails, warns):
+    """Hashes and index binding for one requirements file.
+    pip --require-hashes is all-or-nothing, and an extra index
+    lets any index answer for any package (confusion)."""
+    where = rel if root == "." else f"{root}/{rel}"
+    text = _resolver_read(where)
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith(("--extra-index-url",
+                                "-i http", "--index-url")):
+            _resolver_index_line(where, lineno, stripped, fails)
+    if not entries:
+        return
+    hashed = ["--hash=" in entry["spec"] for entry in entries]
+    if any(hashed) and not all(hashed):
+        missing = [entry["name"] for entry, has_hash
+                   in zip(entries, hashed, strict=True)
+                   if not has_hash]
+        fails.append(
+            f"{where}: hashes are all-or-nothing under pip "
+            f"--require-hashes; unhashed: {', '.join(missing)}")
+    elif not any(hashed) and not locked and all(
+            entry["pinned"] for entry in entries):
+        warns.append(
+            f"{where}: pinned without --hash entries and no "
+            "lockfile beside it - versions are bound, "
+            "artifact contents are not")
+
+
+def _resolver_index_line(where, lineno, stripped, fails):
+    parts = stripped.split()
+    url = parts[1] if len(parts) > 1 else ""
+    if stripped.startswith("--extra-index-url"):
+        fails.append(
+            f"{where}:{lineno} declares --extra-index-url - "
+            "pip picks the best version across indexes, so "
+            "any index may answer for any package; use one "
+            "index (dependency confusion)")
+        return
+    problem = _resolver_http_problem(
+        f"{where}:{lineno} index", url, "ST-BUILD-02")
+    if problem:
+        fails.append(problem)
+
+
+def _python_lock_names(root, lock_name):
+    """(normalized package names, text) from one Python lock."""
+    rel = lock_name if root == "." else f"{root}/{lock_name}"
+    text = _resolver_read(rel)
+    if lock_name == "Pipfile.lock":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return set(), text
+        names = set()
+        for section in ("default", "develop"):
+            names.update(_norm_dist(k) for k in
+                         (data.get(section) or {}))
+        return names, text
+    return {_norm_dist(name) for name in re.findall(
+        r'^\s*name\s*=\s*"([^"]+)"', text, re.MULTILINE)}, text
+
+
+def _resolver_python_lock(root, lock_name, declared, fails,
+                          warns):
+    """Static lock-vs-manifest binding: every declared package
+    locked, no http registry, hashes present somewhere."""
+    rel = lock_name if root == "." else f"{root}/{lock_name}"
+    names, text = _python_lock_names(root, lock_name)
+    wanted = (declared["main"] | declared["dev"]
+              | declared["optional"])
+    if declared["project_name"]:
+        wanted.discard(_norm_dist(declared["project_name"]))
+    for name in sorted(wanted - names):
+        fails.append(
+            f"{rel} is stale: {name} is declared but has no "
+            "lock entry; regenerate the lockfile")
+    for url in re.findall(r'(?:registry|url)\s*=\s*"(http://'
+                          r'[^"]+)"', text):
+        problem = _resolver_http_problem(
+            f"{rel} registry", url, "ST-BUILD-02")
+        if problem:
+            fails.append(problem)
+    if names and "hash" not in text.lower():
+        warns.append(
+            f"{rel} records no artifact hashes - versions are "
+            "bound, artifact contents are not")
+
+
+def _resolver_python_root(root, fails, warns, notes):
+    """One Python root, extending zh deps' lockfile findings in
+    static mode: presence/pinned-requirements logic is shared,
+    uv freshness is not run (no resolver binary, offline)."""
+    declared = _declared_deps(root)
+    problems, lock_notes, _state = _lockfile_findings(
+        root, declared, quiet=True, static=True)
+    prefix = "" if root == "." else f"{root}: "
+    fails.extend(prefix + problem for problem in problems)
+    for note in lock_notes:
+        if note.startswith("warn: "):
+            warns.append(prefix + note[len("warn: "):])
+        else:
+            notes.append(prefix + note)
+    _resolver_python_floating(root, declared, warns)
+    base = pathlib.Path(root)
+    locks = [name for name in _LOCKFILE_NAMES
+             if (base / name).is_file()]
+    for lock_name in locks:
+        _resolver_python_lock(root, lock_name, declared, fails,
+                              warns)
+    for rel, entries in declared["req_files"]:
+        _resolver_requirements_file(
+            root, rel, entries, bool(locks), fails, warns)
+    return len(declared["main"] | declared["dev"]
+               | declared["optional"])
+
+
+def _resolver_pip_conf(rel, fails):
+    for lineno, line in enumerate(
+            _resolver_read(rel).splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith("extra-index-url"):
+            fails.append(
+                f"{rel}:{lineno} declares extra-index-url - "
+                "any index may answer for any package; use "
+                "one index (dependency confusion)")
+        elif stripped.startswith("index-url"):
+            url = stripped.partition("=")[2].strip()
+            problem = _resolver_http_problem(
+                f"{rel}:{lineno} index", url, "ST-BUILD-02")
+            if problem:
+                fails.append(problem)
+
+
+def _resolver_workflow_lines(rel):
+    """(lineno, command) with backslash continuations joined;
+    comments and echo lines are not commands."""
+    lines = []
+    pending, start = "", 0
+    for lineno, raw in enumerate(
+            _resolver_read(rel).splitlines(), 1):
+        stripped = raw.strip()
+        if not pending and (not stripped
+                            or stripped.startswith("#")):
+            continue
+        if not pending:
+            start = lineno
+        pending = f"{pending} {stripped}".strip()
+        if pending.endswith("\\"):
+            pending = pending[:-1].strip()
+            continue
+        lines.append((start, pending))
+        pending = ""
+    if pending:
+        lines.append((start, pending))
+    return [(n, line) for n, line in lines
+            if not re.match(r"(?:-\s*)?(?:run:\s*)?"
+                            r"(?:echo|printf)\b", line)]
+
+
+def _resolver_ci(has_dotnet, has_npm, fails, warns):
+    """CI must restore the locked resolution, not re-resolve:
+    dotnet restore/build/publish/test/pack with --locked-mode
+    (or RestoreLockedMode=true), npm ci never npm install."""
+    workflows = sorted(
+        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob("*.yml"))
+    workflows += sorted(
+        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob("*.yaml"))
+    if not workflows:
+        if has_dotnet or has_npm:
+            warns.append(
+                "no CI workflows found - locked-mode restore "
+                "(ST-DEP-07) and npm ci (ST-FE-DEP-03) are "
+                "unverified")
+        return
+    found = {"dotnet": False, "npm": False}
+    for rel in workflows:
+        _resolver_ci_workflow(rel, found, fails)
+    if has_dotnet and not found["dotnet"]:
+        warns.append(
+            "CI workflows run no dotnet restore/build - "
+            "locked-mode restore is unverified (ST-DEP-07)")
+    if has_npm and not found["npm"]:
+        warns.append(
+            "CI workflows run no npm ci - locked install is "
+            "unverified (ST-FE-DEP-03)")
+
+
+def _resolver_ci_workflow(rel, found, fails):
+    text = _resolver_read(rel)
+    locked_env = bool(re.search(
+        r"RestoreLockedMode\s*[:=]\s*['\"]?true", text,
+        re.IGNORECASE))
+    for lineno, line in _resolver_workflow_lines(rel):
+        dotnet = re.search(
+            r"\bdotnet\s+(restore|build|publish|test|pack)\b",
+            line)
+        if dotnet:
+            found["dotnet"] = True
+            _resolver_ci_dotnet(rel, lineno, line, locked_env,
+                                fails)
+        npm = re.search(r"\bnpm\s+(ci|install|i|update)\b", line)
+        if npm:
+            found["npm"] = True
+            if npm.group(1) != "ci":
+                fails.append(
+                    f"{rel}:{lineno} runs 'npm {npm.group(1)}' "
+                    "- CI installs the locked resolution with "
+                    "npm ci, never a re-resolving install "
+                    "(ST-FE-DEP-03)")
+
+
+def _resolver_ci_dotnet(rel, lineno, line, locked_env, fails):
+    if "--no-restore" in line or "--no-build" in line:
+        return
+    if "--locked-mode" in line or locked_env or re.search(
+            r"RestoreLockedMode\s*=\s*true", line, re.IGNORECASE):
+        return
+    fails.append(
+        f"{rel}:{lineno} restores without --locked-mode - CI "
+        "must fail on a changed resolution instead of drifting "
+        "(ST-DEP-07)")
+
+
+def _resolver_relevant(name):
+    base = pathlib.PurePosixPath(name).name.lower()
+    return (base.endswith(CSPROJ_SUFFIX)
+            or base in (NUGET_CONFIG_NAME, PACKAGE_JSON,
+                        PACKAGE_LOCK_JSON, PACKAGES_LOCK_JSON,
+                        PYPROJECT_TOML, DIRECTORY_PACKAGES_PROPS,
+                        DIRECTORY_BUILD_PROPS, ".npmrc",
+                        "pip.conf", "pip.ini", ZH_JSON_NAME)
+            or base in _LOCKFILE_NAMES
+            or re.fullmatch(r"requirements[^/]*\.txt", base)
+            or name.startswith(WORKFLOWS_DIR + "/"))
+
+
+def check_resolver(args):
+    """Resolver binding (docs/resolver.md): NuGet source
+    mapping and lockfiles, npm lockfile binding, Python
+    lock/hash binding, floating-version warnings and CI
+    locked-mode, all static and offline. Opt-in, default off
+    in composites; direct zh resolver always runs."""
+    cfg, problems = _resolver_config()
+    if problems:
+        return result("resolver", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "resolver" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "resolver", "skip",
+            "resolver binding not agreed (opt-in, default "
+            "off); declare zh.json resolver to grade it in "
+            "pr; " + _RESOLVER_POSITION)
+    if not _staged_relevant(args, _resolver_relevant):
+        return result(
+            "resolver", "skip",
+            "no manifest, lockfile, feed config or workflow "
+            "staged (whole-repo run still grades resolver "
+            "binding)")
+    manifests = _resolver_manifests()
+    total = sum(len(value) for value in manifests.values())
+    if not total:
+        return result(
+            "resolver", "skip",
+            "no NuGet, npm or Python manifests to grade; "
+            + _RESOLVER_POSITION)
+    fails, warns, notes = [], [], []
+    cache = {}
+    refs = sum(_resolver_nuget_project(rel, cache, fails, warns)
+               for rel in manifests["csproj"])
+    sources = sum(_resolver_nuget_config(rel, fails, warns)
+                  for rel in manifests["nuget_config"])
+    npm_deps = sum(_resolver_npm_package(rel, fails, warns)
+                   for rel in manifests["package_json"])
+    for rel in manifests["npmrc"]:
+        _resolver_npmrc(rel, fails)
+    roots = _resolver_python_roots(manifests)
+    py_deps = sum(_resolver_python_root(root, fails, warns,
+                                        notes)
+                  for root in roots)
+    for rel in manifests["pip_conf"]:
+        _resolver_pip_conf(rel, fails)
+    _resolver_ci(bool(manifests["csproj"]),
+                 bool(manifests["package_json"]), fails, warns)
+    summary = (
+        f"{len(manifests['csproj'])} .NET project(s) "
+        f"({refs} reference(s), {sources} enabled source(s)), "
+        f"{len(manifests['package_json'])} npm package(s) "
+        f"({npm_deps} dependencies), {len(roots)} Python "
+        f"root(s) ({py_deps} dependencies) graded statically "
+        f"offline ({_RESOLVER_RULES})")
+    if notes:
+        summary += "; " + "; ".join(notes[:4])
+    parts = (fails + warns)[:20]
+    extra = len(fails) + len(warns) - 20
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    parts.append(summary)
+    if fails:
+        return result("resolver", "fail", "; ".join(parts))
+    if warns:
+        return result("resolver", "warn", "; ".join(parts))
+    parts.insert(0, "resolver binding holds: every resolution "
+                    "is bound to its feed, lockfile and locked "
+                    "CI restore")
+    return result("resolver", "pass", "; ".join(parts))
+
+
+def _resolver_python_roots(manifests):
+    roots = set()
+    for rel in manifests["pyproject"]:
+        roots.add(str(pathlib.PurePosixPath(rel).parent))
+    for rel in manifests["requirements"]:
+        folder = pathlib.PurePosixPath(rel).parent
+        if folder.name == "requirements":
+            folder = folder.parent
+        roots.add(str(folder))
+    return sorted(roots)
+
+
+
 # --- License allow-list (zh licenses, ST-DEP-13) --------------------
 #
 # Declared dependencies (Python pyproject/requirements, npm
@@ -10314,7 +11310,7 @@ _DIFF_WHOLE_REPO_CHECKS = {
     "tags", "ci", "git", "drift", "agent-config", "docs-drift",
     "licenses", "deadcode", "complexity", "flaky", "packaging",
     "deps", "types", "health", "sast", "arch", "migrations",
-    "gate-semantics",
+    "gate-semantics", "resolver",
 }
 
 
@@ -10361,6 +11357,8 @@ def _diff_relevant(check, changed):
     if check == "gate-semantics":
         return any(_gate_semantics_relevant(name)
                    for name in names)
+    if check == "resolver":
+        return any(_resolver_relevant(name) for name in names)
     if check in ("complexity", "deadcode", "flaky"):
         return any(name.endswith((".cs", ".py", ".ts", ".js"))
                    for name in names)
@@ -10436,6 +11434,7 @@ GRANULAR = {
     "arch": check_arch,
     "migrations": check_migrations,
     "gate-semantics": check_gate_semantics,
+    "resolver": check_resolver,
 }
 
 COMPOSITES = {
@@ -10443,7 +11442,7 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],
