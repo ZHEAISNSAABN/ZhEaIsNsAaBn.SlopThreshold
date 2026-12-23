@@ -180,6 +180,7 @@ scripts and binaries, so granular and composite runs can never disagree.
 Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --json prints one structured summary (for CI and AI review layers).
 --sarif PATH also writes findings as SARIF 2.1.0 for Code Scanning/IDEs.
+--junit PATH also writes results as JUnit XML for Azure/GitLab test reports.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
@@ -14044,16 +14045,24 @@ def sarif_document(results):
     }
 
 
-def _write_sarif(results, path):
-    # SARIF path is CLI-supplied: confine it to the repo (cwd),
-    # same resolve-under-root rule as check_msg (S8707).
+def _report_path(path, label):
+    """Resolve a CLI-supplied report path inside the repo (cwd),
+    same resolve-under-root rule as check_msg (S8707); None when
+    it escapes."""
     root = pathlib.Path.cwd().resolve()
     cand = pathlib.Path(path)
     resolved = cand.resolve() if cand.is_absolute() \
         else (root / cand).resolve()
     if not resolved.is_relative_to(root):
-        print(f"zh: SARIF path escapes the repository: {path}",
+        print(f"zh: {label} path escapes the repository: {path}",
               file=sys.stderr)
+        return None
+    return resolved
+
+
+def _write_sarif(results, path):
+    resolved = _report_path(path, "SARIF")
+    if resolved is None:
         return False
     try:
         resolved.write_text(
@@ -14066,11 +14075,77 @@ def _write_sarif(results, path):
     return True
 
 
-def emit(results, as_json, record=True, sarif_path=None):
+def _xml_text(text):
+    """Detail text safe for XML 1.0: drop control characters the
+    format cannot carry (findings may quote arbitrary file text)."""
+    return "".join(ch for ch in text
+                   if ch in "\t\n\r" or ord(ch) >= 0x20)
+
+
+def junit_document(results):
+    """JUnit XML for zh results: the test-report format Azure
+    Pipelines (PublishTestResults, testResultsFormat JUnit) and
+    GitLab (artifacts:reports:junit) ingest natively, where SARIF
+    needs an extension tab (Azure) or Ultimate (GitLab). One
+    testcase per check, so counts mirror the verdict: fail is a
+    failure, skip is skipped, pass passes. JUnit has no warning
+    state, so a warn passes with its detail in system-out; SARIF
+    is the format that preserves warning level."""
+    failures = sum(1 for r in results if r["status"] == "fail")
+    skipped = sum(1 for r in results if r["status"] == "skip")
+    suites = ET.Element("testsuites", {
+        "name": "SlopThreshold", "tests": str(len(results)),
+        "failures": str(failures), "errors": "0",
+        "skipped": str(skipped)})
+    suite = ET.SubElement(suites, "testsuite", {
+        "name": "SlopThreshold", "tests": str(len(results)),
+        "failures": str(failures), "errors": "0",
+        "skipped": str(skipped)})
+    for r in results:
+        case = ET.SubElement(suite, "testcase", {
+            "classname": f"zh.{r['check']}", "name": r["check"]})
+        detail = _xml_text(r["detail"])
+        if r["status"] == "fail":
+            first = detail.splitlines()[0] if detail else r["check"]
+            node = ET.SubElement(case, "failure", {
+                "message": first, "type": "zh-fail"})
+            node.text = detail
+        elif r["status"] == "skip":
+            ET.SubElement(case, "skipped", {
+                "message": detail or "skipped"})
+        elif detail:
+            node = ET.SubElement(case, "system-out")
+            node.text = (f"WARN {detail}" if r["status"] == "warn"
+                         else detail)
+    ET.indent(suites, space=" ")
+    body = ET.tostring(suites, encoding="unicode")
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            + body + "\n")
+
+
+def _write_junit(results, path):
+    resolved = _report_path(path, "JUnit")
+    if resolved is None:
+        return False
+    try:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text(junit_document(results),
+                            encoding="utf-8")
+    except OSError as exc:
+        print(f"zh: cannot write JUnit to {path} ({exc})",
+              file=sys.stderr)
+        return False
+    return True
+
+
+def emit(results, as_json, record=True, sarif_path=None,
+         junit_path=None):
     if record:
         _record_stats(results)
     if sarif_path:
         _write_sarif(results, sarif_path)
+    if junit_path:
+        _write_junit(results, junit_path)
     first_run = not find_guide()
     if as_json:
         payload = {"results": results,
@@ -20967,6 +21042,7 @@ def _build_parser():
     ap.add_argument("--fix", action="store_true", help="format: apply fixes instead of verifying")
     ap.add_argument("--json", action="store_true", help="structured summary")
     ap.add_argument("--sarif", metavar="PATH", help="also write findings as SARIF 2.1.0 (GitHub Code Scanning / IDE viewers)")
+    ap.add_argument("--junit", metavar="PATH", help="also write results as JUnit XML (Azure PublishTestResults / GitLab test reports)")
     ap.add_argument("--only", help="comma-separated subset for composites")
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
     ap.add_argument("--context", action="store_true", help="hook: print applicable guide rules instead of checking")
@@ -21003,7 +21079,8 @@ def _build_parser():
 
 def _run_msg(args):
     args.msg_file = args.kind
-    return emit([check_msg(args)], args.json, sarif_path=args.sarif)
+    return emit([check_msg(args)], args.json, sarif_path=args.sarif,
+                junit_path=args.junit)
 
 
 def _run_adopt(args):
@@ -21056,11 +21133,11 @@ def _dispatch(args):
     if args.command in GRANULAR:
         return emit(_diff_downgrade(
             [GRANULAR[args.command](args)], args), args.json,
-            sarif_path=args.sarif)
+            sarif_path=args.sarif, junit_path=args.junit)
     names = _composite_names(args)
     return emit(_diff_downgrade(
         [GRANULAR[n](args) for n in names], args), args.json,
-        sarif_path=args.sarif)
+        sarif_path=args.sarif, junit_path=args.junit)
 
 
 def main(argv=None):
