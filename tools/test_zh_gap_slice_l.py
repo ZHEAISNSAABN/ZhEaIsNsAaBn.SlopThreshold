@@ -61,7 +61,7 @@ class _TmpRepo(unittest.TestCase):
     def check_oracle(self, **overrides):
         return zh.check_test_oracle(_args(**overrides))
 
-    def check_flaky(self):
+    def _check_flaky(self):
         return zh.check_flaky(_args(command="flaky"))
 
     def write_flaky(self, data):
@@ -71,7 +71,7 @@ class _TmpRepo(unittest.TestCase):
         subprocess.run(["git", *argv], check=True,  # noqa: S607
                        capture_output=True, text=True)
 
-    def git_commit_all(self):
+    def _git_commit_all(self):
         self.git("init", "-q")
         self.git("add", "-A")
         self.git("-c", "user.email=t@example.com",
@@ -431,7 +431,7 @@ class TypeScriptOracleTests(_TmpRepo):
 class DiffIntroducedTests(_TmpRepo):
     def test_committed_smell_warns(self):
         self.write("test_app.py", "def test_x():\n    pass\n")
-        self.git_commit_all()
+        self._git_commit_all()
         res = self.check_oracle()
         self.assertEqual(res["status"], "warn")
         self.assertIn("empty-test", res["detail"])
@@ -439,7 +439,7 @@ class DiffIntroducedTests(_TmpRepo):
 
     def test_untracked_smell_fails(self):
         self.write("test_app.py", PY_CLEAN)
-        self.git_commit_all()
+        self._git_commit_all()
         self.write("test_new.py", "def test_y():\n    pass\n")
         res = self.check_oracle()
         self.assertEqual(res["status"], "fail")
@@ -448,14 +448,14 @@ class DiffIntroducedTests(_TmpRepo):
 
     def test_changed_smell_fails(self):
         self.write("test_app.py", PY_CLEAN)
-        self.git_commit_all()
+        self._git_commit_all()
         self.write("test_app.py", "def test_x():\n    pass\n")
         res = self.check_oracle()
         self.assertEqual(res["status"], "fail")
 
     def test_new_smell_fails_beside_pre_existing(self):
         self.write("test_old.py", "def test_old():\n    pass\n")
-        self.git_commit_all()
+        self._git_commit_all()
         self.write("test_new.py",
                    "def test_new():\n    assert True\n")
         res = self.check_oracle()
@@ -474,7 +474,7 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write_flaky({
             "history": {"t::x": ["fail", "pass"]},
             "quarantine": [base]})
-        return self.check_flaky()
+        return self._check_flaky()
 
     def test_valid_quarantine_parks(self):
         res = self.quarantine()
@@ -511,7 +511,7 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write("test_app.py", PY_CLEAN)
         self.write_flaky({"history": {
             "t::x": ["pass", "fail", "pass"]}})
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertEqual(res["status"], "warn")
         self.assertIn("flipped 2x", res["detail"])
         self.assertNotIn("auto-quarantine", res["detail"])
@@ -520,7 +520,7 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write("test_app.py", PY_CLEAN)
         self.write_flaky({"history": {
             "t::x": ["pass", "fail", "pass", "fail"]}})
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertEqual(res["status"], "warn")
         self.assertIn("auto-quarantine suggestion",
                       res["detail"])
@@ -531,7 +531,7 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write_flaky({
             "flips_threshold": 2,
             "history": {"t::x": ["pass", "fail", "pass"]}})
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertIn("auto-quarantine suggestion",
                       res["detail"])
 
@@ -539,14 +539,14 @@ class FlakyLifecycleTests(_TmpRepo):
         zh.ZH_CONFIG = {"flaky": {"flips_threshold": 1}}
         self.write("test_app.py", PY_CLEAN)
         self.write_flaky({"history": {"t::x": ["pass", "fail"]}})
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertIn("auto-quarantine suggestion",
                       res["detail"])
 
     def test_invalid_threshold_fails(self):
         self.write("test_app.py", PY_CLEAN)
         self.write_flaky({"flips_threshold": 0, "history": {}})
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertEqual(res["status"], "fail")
         self.assertIn("flips_threshold must be", res["detail"])
 
@@ -559,7 +559,7 @@ class FlakyLifecycleTests(_TmpRepo):
                 "test": "t::x", "reason": "clock race here",
                 "owner": "hassan", "issue": "#12",
                 "expires": FUTURE}]})
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertIn("quarantined until", res["detail"])
         self.assertNotIn("auto-quarantine", res["detail"])
 
@@ -570,7 +570,7 @@ class FlakyLifecycleTests(_TmpRepo):
                    "      - uses: nick-invision/retry@v3\n"
                    "        with:\n"
                    "          max_attempts: 3\n")
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertEqual(res["status"], "warn")
         self.assertIn("ci-retry x3", res["detail"])
 
@@ -578,14 +578,14 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write("test_app.py", PY_CLEAN)
         self.write(".github/workflows/ci.yml",
                    "      - run: pytest --reruns 2\n")
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertIn("ci-retry x2", res["detail"])
 
     def test_retry_action_without_count_warns(self):
         self.write("test_app.py", PY_CLEAN)
         self.write(".github/workflows/ci.yml",
                    "      - uses: some/retry-action@v1\n")
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertIn("ci-retry x1", res["detail"])
 
     def test_zero_retries_and_comments_pass(self):
@@ -594,7 +594,7 @@ class FlakyLifecycleTests(_TmpRepo):
                    "# retries: 3 was masking, removed\n"
                    "      - run: pytest\n"
                    "        env:\n          retries: 0\n")
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertEqual(res["status"], "pass")
 
     def test_azure_pipelines_retry_warns(self):
@@ -603,7 +603,7 @@ class FlakyLifecycleTests(_TmpRepo):
                    "steps:\n- script: dotnet test\n"
                    "  retryCountOnTaskFailure: 2\n"
                    "- script: pytest --reruns=1\n")
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertIn("azure-pipelines.yml", res["detail"])
         self.assertIn("ci-retry", res["detail"])
 
@@ -613,13 +613,13 @@ class FlakyLifecycleTests(_TmpRepo):
                    "      - run: pytest --reruns 2\n")
         self.write_flaky({"allow": [
             ".github/workflows/ci.yml:ci-retry"]})
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertEqual(res["status"], "pass")
 
     def test_retry_only_repo_warns_not_skips(self):
         self.write(".github/workflows/ci.yml",
                    "      - run: pytest --reruns 2\n")
-        res = self.check_flaky()
+        res = self._check_flaky()
         self.assertEqual(res["status"], "warn")
         self.assertIn("ci-retry", res["detail"])
 
