@@ -5,6 +5,28 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- Slice P (consumer feedback 2026-12-24): `zh chars <file>...`
+  honors its file arguments instead of scanning the repo;
+  `zh check --diff` chars targets changed files only and skips
+  with a named reason when nothing changed, so pre-existing
+  BOMs/smart quotes in untouched files no longer fail a diff;
+  `zh.json` `"message_files"` globs declare localization/message
+  files where raw language letters are expected content
+  (ST-FMT-15) while invisible/typographic characters still
+  error; new `zh pr-description` (in `pr`) flags AI-attribution
+  lines in PR descriptions (ST-GIT-10) from a body file, stdin,
+  or the GitHub event payload - warn by default,
+  `"pr_attribution": "block"` fails them where visible
+  attribution is a cost, `"allow"` passes explicitly.
+  Convention message files (`Messages*.cs`, `Localization/`,
+  `Resources/`, `i18n/`, `locales/`, `.resx`, `.arb`) are
+  built-in so the ST-FMT-15 exemption travels with the tool -
+  a stealth local-only `zh.json` exemption never reaches CI;
+  `"message_files_conventions": false` opts out. CRLF present
+  only in the working tree from autocrlf/eol checkout
+  conversion of an LF index blob is an info artifact, not a
+  finding; CRLF in the index still fails.
+
 Depth-4 gap closure, slices A-O (audit map in
 docs/gap-closure.md; A-G merged, H-O stacked awaiting merge in
 order, no release implied): A SARIF output, pre-commit provider
