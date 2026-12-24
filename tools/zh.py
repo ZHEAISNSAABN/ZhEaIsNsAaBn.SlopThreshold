@@ -11275,13 +11275,16 @@ def _iac_dockerfile(rel, text, findings):
 def _iac_dockerfile_line(rel, lineno, stripped, findings):
     env = re.match(r"(?i)(ENV|ARG)\s+(.+)$", stripped)
     if env:
-        pairs = re.findall(
-            r"([A-Za-z_]\w*)=(\S+)", env.group(2))
+        pairs = []
+        for token in env.group(2).split():
+            name, sep, value = token.partition("=")
+            if sep and re.fullmatch(r"[A-Za-z_]\w*", name):
+                pairs.append((name, value))
         if not pairs:
-            legacy = re.match(
-                r"([A-Za-z_]\w*)\s+(\S+)",
-                env.group(2))
-            pairs = [legacy.groups()] if legacy else []
+            parts = env.group(2).split(None, 1)
+            if len(parts) == 2 and re.fullmatch(
+                    r"[A-Za-z_]\w*", parts[0]):
+                pairs = [(parts[0], parts[1].split()[0])]
         for pair in pairs:
             if _iac_secret_literal(pair[0], pair[1]):
                 findings.append(_iac_finding(
@@ -11714,16 +11717,20 @@ def _iac_bicep(rel, text, findings):
                     severity, rel, lineno, kind, message))
         _iac_table_line(rel, lineno, line, _IAC_BICEP_WARNS,
                         "warn", findings)
-        secret = re.match(
-            r"(?:var|param)\s+([A-Za-z_]\w*)\s+"
-            r"(?:string\s*)?=\s*'([^']+)'", line)
-        if secret and _iac_secret_literal(secret.group(1),
-                                          secret.group(2)):
-            findings.append(_iac_finding(
-                "fail", rel, lineno, "bicep-secret-literal",
-                f"{secret.group(1)} is a literal secret in "
-                f"Bicep (ST-SEC-01) - use a @secure() param "
-                f"sourced from Key Vault"))
+        _iac_bicep_secret(rel, lineno, line, findings)
+
+
+def _iac_bicep_secret(rel, lineno, line, findings):
+    secret = re.match(
+        r"(?:var|param)\s+([A-Za-z_]\w*)\s+"
+        r"(?:string\s*)?=\s*'([^']+)'", line)
+    if secret and _iac_secret_literal(secret.group(1),
+                                      secret.group(2)):
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "bicep-secret-literal",
+            f"{secret.group(1)} is a literal secret in "
+            f"Bicep (ST-SEC-01) - use a @secure() param "
+            f"sourced from Key Vault"))
 
 
 def _iac_is_arm(rel, text):
