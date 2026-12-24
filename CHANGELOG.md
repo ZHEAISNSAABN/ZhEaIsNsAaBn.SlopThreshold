@@ -5,6 +5,20 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- Container/IaC lint `zh iac` (opt-in, in `pr`): Dockerfile
+  built-in checks (pinned base reusing the `zh packaging`
+  ST-DEP-14 verdict, non-root final stage, no secret
+  ENV/ARG literal, no download piped into a shell,
+  package-cache cleanup), compose privileged/host
+  network/capability and plaintext secret env
+  (ST-COMPOSE-01/02/05, `zh-compose-ok` justification),
+  Kubernetes privileged/hostNetwork/root/latest-image,
+  Terraform/Bicep/ARM public ingress (`0.0.0.0/0`),
+  public buckets and unencrypted storage heuristics;
+  hadolint (also in `zh lint`), tflint, Checkov and
+  Conftest (with a policy directory) run when installed,
+  missing tools are named skips, built-in coverage always
+  runs; static and offline (docs/iac.md).
 - Config lint pack `zh config-lint` (opt-in, in `pr`):
   YAML/JSON/TOML/XML validity (stdlib parsers; PyYAML for
   full YAML syntax when installed, built-in tab/duplicate-key
