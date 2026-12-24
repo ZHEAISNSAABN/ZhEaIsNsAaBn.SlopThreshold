@@ -8,8 +8,8 @@ without pytest. assertEqual(actual, expected) throughout.
 
 import json
 import os
-import shutil
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
