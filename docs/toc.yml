@@ -14,14 +14,38 @@
   href: profiles.md
 - name: Security and provenance
   href: security.md
+- name: Skill scanners and appeal packet
+  href: skill-scanners.md
 - name: Live proofs
   href: live-proofs.md
 - name: SonarQube
   href: sonar.md
+- name: SAST position
+  href: sast.md
+- name: Diff coverage and mutation
+  href: coverage.md
+- name: Architecture rules
+  href: architecture.md
+- name: Migration safety
+  href: migrations.md
+- name: Gate semantics (hold-the-line)
+  href: gate-semantics.md
+- name: Resolver binding
+  href: resolver.md
+- name: Test oracle and flaky lifecycle
+  href: test-oracle.md
+- name: Config lint pack
+  href: config-lint.md
+- name: Container and IaC lint
+  href: iac.md
 - name: Direction-aware CI
   href: ci-direction.md
+- name: Gap closure (slices A-O)
+  href: gap-closure.md
 - name: Troubleshooting
   href: troubleshooting.md
+- name: Deprecation policy
+  href: deprecation.md
 - name: Style Guide
   href: style-guide.md
 - name: AI hooks

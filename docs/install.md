@@ -51,7 +51,7 @@ front.
 
 The review skill judges code. The `zh` CLI enforces the rules
 automatically. It needs Python 3.11 or newer. Bootstrap it once
-(2.7.0), then plain `zh` works anywhere:
+(2.8.0), then plain `zh` works anywhere:
 
 ```bash
 pipx run slopthreshold self-install
@@ -137,11 +137,12 @@ never grade with different versions; a repo with only a CI pin and
 no local pin file is updated the same way.
 
 Beta pins are exact or nothing: a prerelease such as
-`2.6.0.dev119` sorts before the stable release, so
+`2.8.0.dev123` sorts before the stable release it precedes, so
 `pip install --pre slopthreshold` and an unpinned
 `zheaisnsaabn` meta-package both resolve the latest stable, not
-the beta. Install a beta with the exact pin
-(`pip install "slopthreshold==2.6.0.dev119"`); `zh doctor`'s pin
+the beta. Install a beta with the exact pin of the beta you
+mean (`pip install "slopthreshold==2.8.0.dev123"` is the shape);
+`zh doctor`'s pin
 row warns when a prerelease pin or a newer global version makes
 that trap live. `zh self-uninstall` removes the wrapper
 (`--purge` also removes `~/.zh`). `zh adopt` also installs the
@@ -172,9 +173,41 @@ Edition choice matters the same way: Core is the neutral reviewer;
 the ZhEaIsNsAaBn Libraries edition adds the house library map and is
 meant for ZhEaIsNsAaBn repos, not employer codebases.
 
-Some skill scanners flag this skill (Snyk has reported Critical
-Risk while Gen reported Safe and Socket reported 0 alerts). The skill
-is Markdown only — no scripts, hooks, or tool permissions — and the
-flag reacts to the security vocabulary a review guide must contain
-(secrets, tokens, CI credentials, prompt-injection rules). Read the
-installed files before trusting any scanner verdict, including ours.
+Some skill scanners flag this skill. Dated status, per scanner:
+Snyk reported Critical Risk at Claude Code install time on
+2026-12-15, judged a false positive; Gen reported Safe and Socket
+reported 0 alerts, with no date recorded in this repo, so neither
+is quoted as current. The skill is Markdown only — no scripts,
+hooks, or tool permissions — and the flag reacts to the security
+vocabulary a review guide must contain (secrets, tokens, CI
+credentials, prompt-injection rules). Read the installed files
+before trusting any scanner verdict, including ours. The trust
+boundary, pre-publish scanner pair, stale-audit rule, and appeal
+packet live in [Skill scanners](skill-scanners.md).
+
+## Report formats and pre-commit
+
+`zh check --sarif zh.sarif` also writes findings as SARIF 2.1.0,
+which GitHub Code Scanning (`upload-sarif`), GitLab Ultimate
+SARIF ingestion (`artifacts:reports:sarif`, producing job must
+succeed, so capture the `zh` exit code and gate separately) and
+IDE SARIF viewers consume. Azure Pipelines has no native SARIF
+code-scanning ingestion (the SARIF SAST Scans Tab extension
+renders a `CodeAnalysisLogs` artifact), so for Azure - and for
+GitLab test reports on every tier - `zh check --junit
+zh-junit.xml` writes JUnit XML: Azure `PublishTestResults@2`
+with `testResultsFormat: JUnit`, GitLab
+`artifacts:reports:junit`. One testcase per check, counts
+mirror the verdict, and a warn passes with its detail in
+`system-out` because JUnit has no warning state; SARIF keeps
+the warning level. The terminal report and exit code stay
+primary in every system. Rule IDs in SARIF are the guide IDs
+(`ST-FMT-13`) when a finding names one, else `zh/<check>`. The
+full position, with pipeline shapes, is in
+[Gap closure](gap-closure.md).
+
+The repo root carries `.pre-commit-hooks.yaml`, so the pre-commit
+framework can consume zh as a provider (`zh-check`, `zh-chars`,
+`zh-msg`). zh itself installs from PyPI at a pinned version
+(`pipx install slopthreshold==<version>`); keep that pin equal to
+the CI pin.

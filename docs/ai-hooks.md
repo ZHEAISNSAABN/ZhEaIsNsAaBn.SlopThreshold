@@ -38,6 +38,14 @@ still fails on that debt. The pre-push hook runs `zh pr --diff`, so
 pre-existing failures never block a push. Setting
 `"hook_scope": "whole-file"` in zh.json restores strict grading.
 
+`--diff` grades the working tree against `HEAD` by default; a stale
+upstream or default-branch merge-base never pulls committed history
+into the diff. Pass `--base <ref>` explicitly to grade a PR-sized
+range. Health in diff mode is cache-only (never waits on the
+network) and every health run is deadline-bounded
+(`ZH_HEALTH_TIMEOUT_SECONDS`, default 120): a timeout warns naming
+the ungraded targets instead of hanging the hook.
+
 Health debt can be bootstrapped without adopt:
 `zh baseline bootstrap-health --reason "why"` records the current
 NuGet pins in `.slopthreshold/baseline.json`; health then grades only

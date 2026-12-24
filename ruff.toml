@@ -56,3 +56,7 @@ max-statements = 60
 # literals in tests are not production smells.
 "tools/test_*.py" = ["S101", "PLR0913", "PLR0915", "S105", "S106", "S108",
                      "PT009", "PT027", "PTH109"]
+"tests/test_*.py" = ["S101", "PLR0913", "PLR0915", "S105", "S106", "S108",
+                     "PT009", "PT027", "PTH109"]
+"tests/**/test_*.py" = ["S101", "PLR0913", "PLR0915", "S105", "S106",
+                        "S108", "PT009", "PT027", "PTH109"]

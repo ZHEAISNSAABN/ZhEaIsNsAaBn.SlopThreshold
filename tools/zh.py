@@ -3,7 +3,16 @@
 
 Granular commands (one concern each; CI runs these in parallel jobs):
   zh tags        validate style-guide OVERRIDE/BYPASS tags
-  zh chars       human-characters check (ST-FMT-13/14/15/16/17/18)
+  zh chars       human-characters check (ST-FMT-13/14/15/16/17/18);
+                 zh chars <file>... grades only those files,
+                 --diff only changed files/lines vs HEAD
+  zh pr-description
+                 PR-description AI-attribution footer check
+                 (ST-GIT-10): zh pr-description [body-file|-],
+                 else the GitHub event payload; warns by default,
+                 zh.json "pr_attribution": "block" fails it where
+                 visible attribution is a cost (shared/employer
+                 repos), "allow" passes it explicitly
   zh git         repository hygiene check (ST-GIT-04..09)
   zh ci          CI config check (ST-SEC-15: no inline keys/hosts/tokens)
   zh hook        AI-agent edit hook: route checks by edited file, exit 2 with findings
@@ -15,8 +24,13 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh secrets     gitleaks scan
   zh build       build what the repo contains
   zh test        run the repo's tests
-  zh types       Python type gate (mypy default; pyright when the
-                 project configures it and it is installed)
+  zh types       type gate: Python (mypy default; pyright when the
+                 project configures it and it is installed), .NET
+                 analyzer/nullable config (ST-DEP-11, ST-BUILD-03),
+                 TypeScript/Angular strict config (ST-FE-NG-01)
+  zh sast        SAST gate: Semgrep CE with committed house rules
+                 (.semgrep.yml) when present; CodeQL stays the
+                 UAT/Prod deep scan (ST-SEC-16, zh codeql)
   zh deps        Python dependency truth (deptry or built-in import
                  check, lockfile freshness, anti-slopsquat gate
                  for packages added vs the base ref)
@@ -57,12 +71,20 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  order/shared-state heuristics in tests warn;
                  recorded pass/fail flips in
                  .slopthreshold/flaky.json are named, quarantine
-                 needs reason + expiry, expired quarantine fails
+                 needs owner + issue link + reason + expiry,
+                 expired quarantine fails, flips past the
+                 threshold suggest auto-quarantine, CI retry
+                 counts warn as masking
   zh packaging   packaging + EOL (ST-DEP-14, opt-in, in
                  check/release): pyproject/package.json metadata,
                  requires-python/engines.node/TargetFramework not
                  end-of-life, Dockerfile bases pinned, workflow
                  actions pinned by full SHA (ST-CI-01)
+  zh coverage    diff coverage (ST-TEST-06/ST-GATE-01, opt-in,
+                 in pr): changed lines vs Cobertura/lcov/
+                 coverage.py reports, shards merged, stale
+                 reports fail; default 80% warns, configured
+                 threshold fails
   zh mutation    mutation score (ST-GATE-11, opt-in, release/
                  nightly only, never pr): mutmut when installed,
                  Stryker when configured, else skip with reason;
@@ -70,6 +92,72 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  threshold fails below it
   zh codeql      CodeQL security scan (manual; CI runs it on UAT/Prod PRs)
   zh skillspector  SkillSpector agent-skill security scan (manual; CI gates on it)
+  zh skill-scan    skill-scanner flag packet (opt-in, in release):
+                 dated per-scanner audit record beside SkillSpector
+                 (Snyk agent-scan required pre-publish), stale
+                 auditedAt vs fix-commit check, appeal packet and
+                 trust-boundary presence (docs/skill-scanners.md)
+  zh arch        architecture dependency rules (opt-in, in pr):
+                 declared zh.json architecture.rules
+                 ({from, deny} / {from, allow_only}) graded on
+                 Python imports, C# using/ProjectReference and
+                 TS/JS imports; no rules skips with the position
+                 (docs/architecture.md)
+  zh migrations  EF Core/SQL Server migration safety (opt-in,
+                 in pr): Migrations/*.cs Up + Migrations/*.sql
+                 graded statically - drops/renames, non-nullable
+                 AddColumn without default, AlterColumn
+                 narrowing, raw Sql() and EnsureCreated fail or
+                 warn at file:line; destructive ops need a
+                 zh-migration-ack reason; no database connection
+                 (docs/migrations.md)
+  zh gate-semantics
+                 hold-the-line gate semantics (opt-in, in pr):
+                 every standing suppression (inline, baseline,
+                 type exemptions) carries a reason and an
+                 expiry date, expired fails; baseline
+                 fingerprints ignore line numbers; zh.json
+                 gate_semantics max_warnings / per-check
+                 ceilings cap recorded warning debt and only
+                 ratchet down vs the base ref
+                 (docs/gate-semantics.md)
+  zh resolver    resolver binding (opt-in, in pr): NuGet
+                 package source mapping for multi-feed configs,
+                 cleartext feed credentials and http feeds
+                 fail, packages.lock.json present and fresh vs
+                 the csproj, CI restores --locked-mode; npm
+                 package-lock.json version/resolved/integrity
+                 binding and npm ci; Python lockfile/hash
+                 binding via zh deps lockfile findings;
+                 floating versions warn; static, offline, no
+                 restore or install runs (docs/resolver.md)
+  zh test-oracle test-oracle smells (opt-in, in pr):
+                 assertion-free, empty, tautological
+                 (assert True), snapshot-only, mock-only,
+                 no-assert async and commented-out assertions
+                 in Python/C#/TS tests warn whole-repo and
+                 fail when the diff introduces them
+                 (ST-TEST-01/ST-TEST-06, docs/test-oracle.md)
+  zh config-lint config lint pack (opt-in, in pr):
+                 YAML/JSON/TOML/XML validity (stdlib, PyYAML
+                 when installed), duplicate keys and YAML tab
+                 indentation fail; shell scripts fail on
+                 download-piped-to-shell (ST-CI-04), warn on
+                 missing set -euo pipefail / unquoted
+                 variables (ShellCheck when installed,
+                 built-in otherwise, missing tool named);
+                 .editorconfig/.gitattributes sanity;
+                 actionlint (zh lint) and zizmor (zh ci) keep
+                 workflow semantics (docs/config-lint.md)
+  zh iac         container/IaC lint (opt-in, in pr):
+                 Dockerfile pinned base/non-root/no secret
+                 ENV/no curl|sh/package-cache cleanup,
+                 compose privileged/host network, Kubernetes
+                 privileged/hostNetwork/root/latest,
+                 Terraform/Bicep/ARM public ingress, public
+                 buckets, unencrypted storage; hadolint/
+                 tflint/Checkov/Conftest when installed,
+                 named skips when missing (docs/iac.md)
   zh stats       local-only gate outcome counts (opt-in recording
                  to .slopthreshold/stats.jsonl; nothing leaves
                  this machine)
@@ -100,6 +188,8 @@ Every command is a thin wrapper: the real work stays in the existing
 scripts and binaries, so granular and composite runs can never disagree.
 Exit code: 0 pass, 1 a check failed, 2 usage/setup problem.
 --json prints one structured summary (for CI and AI review layers).
+--sarif PATH also writes findings as SARIF 2.1.0 for Code Scanning/IDEs.
+--junit PATH also writes results as JUnit XML for Azure/GitLab test reports.
 --staged scopes file-based checks to staged files (pre-commit use).
 """
 import argparse
@@ -116,6 +206,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from collections import Counter
 
@@ -131,6 +222,7 @@ NUGET_CONFIG_NAME = "nuget.config"
 DIRECTORY_BUILD_PROPS = "Directory.Build.props"
 DIRECTORY_BUILD_TARGETS = "Directory.Build.targets"
 GLOBAL_JSON_NAME = "global.json"
+ANGULAR_CACHE_DIR = ".angular"
 GITATTRIBUTES_NAME = ".gitattributes"
 TOOLS_ZH_PY_REL = "tools/zh.py"
 PACKAGE_JSON = "package.json"
@@ -144,6 +236,12 @@ CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
 CHECK_GIT_HYGIENE_PY = "check_git_hygiene.py"
 GIT_HYGIENE_SCRIPT = "git-hygiene/check_git_hygiene.py"
 WORKFLOWS_DIR = ".github/workflows"
+YML_GLOB = "*.yml"
+YAML_GLOB = "*.yaml"
+# Scheme the resolver gate detects and rejects; built by
+# concatenation so the detector itself is not flagged as
+# using plain http.
+HTTP_SCHEME = "http" + "://"
 EDITORCONFIG_NAME = ".editorconfig"
 VENV_TOOLS_DIR = ".venv-tools"
 VENV_DIR = ".venv"
@@ -151,6 +249,7 @@ GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
 PACKAGES_LOCK_JSON = "packages.lock.json"
 PACKAGE_LOCK_JSON = "package-lock.json"
+PNPM_LOCK_YAML = "pnpm-lock.yaml"
 SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
@@ -164,11 +263,14 @@ ANGULAR_JSON = "angular.json"
 JSON_SUFFIX = ".json"
 TEST_PY_SUFFIX = "_test.py"
 YAML_SUFFIX = ".yaml"
+HADOLINT_CONFIG = ".hadolint.yaml"
+WEAK_TLS_MESSAGE = "minimum TLS version below 1.2"
 HTML_SUFFIX = ".html"
 PROPS_SUFFIX = ".props"
 ZH_JSON_NAME = "zh.json"
 CLAUDE_SETTINGS_REL = ".claude/settings.json"
 CODEX_HOOKS_REL = ".codex/hooks.json"
+CODEX_CONFIG_REL = ".codex/config.toml"
 AGENTS_MD_NAME = "AGENTS.md"
 CLAUDE_MD_NAME = "CLAUDE.md"
 SKILL_MD_NAME = "SKILL.md"
@@ -179,11 +281,14 @@ SLOPTHRESHOLD_DIR = ".slopthreshold"
 CONFTEST_NAME = "conftest.py"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 MYPY_INI = "mypy.ini"
+TSCONFIG_NAMES = ("tsconfig.json", "tsconfig.app.json",
+                  "tsconfig.base.json")
 PYRIGHTCONFIG_JSON = "pyrightconfig.json"
 TYPE_EXEMPTIONS_REL = ".slopthreshold/type-exemptions.txt"
 # Pin parity (like ruff.toml): the generated Python CI template
 # installs exactly this mypy; bump both together.
 MYPY_PIN = "mypy==2.4.1"
+RUFF_PIN = "ruff==0.14.5"
 PROFILE_JSON_NAME = "profile.json"
 PROFILE_USAGE_NAME = "usage.md"
 BUILTIN_PROFILE_NAME = "zheaisnsaabn"
@@ -227,14 +332,21 @@ def _resolve_cmd(cmd):
     return [resolved, *cmd[1:]]
 
 
-def run(cmd, cwd=None):
+def run(cmd, cwd=None, timeout=None):
     """Run a command; a missing/unrunnable tool is a result, not a crash.
 
     Doctor and the checks probe optional tools on adopter machines
     (Windows included): FileNotFoundError/OSError becomes exit 127 with
-    the reason, so callers render SKIP instead of a traceback."""
+    the reason, so callers render SKIP instead of a traceback. A
+    timeout is exit 124 with the bound named: a gate must never hang
+    a hook silently (health network stalls did exactly that)."""
     try:
-        proc = subprocess.run(_resolve_cmd(cmd), cwd=cwd, capture_output=True, text=True)
+        proc = subprocess.run(_resolve_cmd(cmd), cwd=cwd,
+                              capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, (f"timed out after {timeout}s: "
+                     f"{cmd[0] if cmd else ''}")
     except OSError as exc:
         return 127, f"could not run {cmd[0] if cmd else ''}: {exc}"
     return proc.returncode, (proc.stdout + proc.stderr).strip()
@@ -276,6 +388,17 @@ def _zh_config_state():
     return {}, "", None
 
 
+def _enum_shape_error(config):
+    """Enum-valued zh.json keys must hold a known value, or ""."""
+    for key, allowed in (("pr_attribution", ("warn", "block", "allow")),
+                         ("hook_scope", ("diff", "whole-file"))):
+        value = config.get(key)
+        if value is not None and value not in allowed:
+            choices = " or ".join(f'"{item}"' for item in allowed)
+            return f"zh.json {key} must be {choices}"
+    return ""
+
+
 def _zh_config_shape_error(config):
     """Wrong-shape zh.json is a parse error, not a config.
 
@@ -284,20 +407,22 @@ def _zh_config_shape_error(config):
     character, silently misapplying exemptions."""
     if not isinstance(config, dict):
         return f"zh.json must be a JSON object, got {type(config).__name__}"
-    for key in ("chars_allow", "languages", "drift_args"):
+    for key in ("chars_allow", "languages", "drift_args",
+                "message_files"):
         value = config.get(key)
         if value is not None and not (
                 isinstance(value, list)
                 and all(isinstance(item, str) for item in value)):
             return f"zh.json {key} must be a list of strings"
     for key in ("neutral_guide", "house_packages",
-                "agent_config_include_docs"):
+                "agent_config_include_docs",
+                "message_files_conventions"):
         value = config.get(key)
         if value is not None and not isinstance(value, bool):
             return f"zh.json {key} must be true or false"
-    hook_scope = config.get("hook_scope")
-    if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
-        return 'zh.json hook_scope must be "diff" or "whole-file"'
+    enum_error = _enum_shape_error(config)
+    if enum_error:
+        return enum_error
     format_error = _format_shape_error(config.get("format"))
     if format_error:
         return format_error
@@ -441,7 +566,7 @@ def _pin_applies(filename, staged_mode, staged):
 
 
 _DISCOVERY_SKIP_DIRS = {
-    ".git", "node_modules", "bin", "obj", "dist", ".angular", ".next",
+    ".git", "node_modules", "bin", "obj", "dist", ANGULAR_CACHE_DIR, ".next",
     VENV_DIR, VENV_TOOLS_DIR, "__pycache__", "artifacts", "coverage",
     "TestResults", ".vs", SLOPTHRESHOLD_DIR,
 }
@@ -496,17 +621,47 @@ def _health_detail(out):
     return out.splitlines()[0] if out else ""
 
 
+def _health_deadline():
+    """Overall health budget seconds (ZH_HEALTH_TIMEOUT_SECONDS)."""
+    try:
+        return max(5, int(os.environ.get(
+            "ZH_HEALTH_TIMEOUT_SECONDS", "120")))
+    except ValueError:
+        return 120
+
+
+def _health_timeout_detail(what):
+    return (f"health timed out after {_health_deadline()}s {what}; "
+            "remaining target(s) ungraded (set "
+            "ZH_HEALTH_TIMEOUT_SECONDS to raise the bound)")
+
+
+def _health_target_detail(target, out, targets):
+    detail = _health_detail(out)
+    if len(targets) > 1 or "/" in target[1]:
+        return f"{target[1]}: {detail}"
+    return detail
+
+
 def _health_results(script, targets):
     worst = "pass"
     details = []
-    for target in targets:
-        code, out = run([sys.executable, str(script), *target])
+    deadline = time.monotonic() + _health_deadline()
+    for index, target in enumerate(targets):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            details.append(_health_timeout_detail(
+                f"with {len(targets) - index} target(s) left"))
+            return ("warn" if worst == "pass" else worst), details
+        code, out = run([sys.executable, str(script), *target],
+                        timeout=max(1, int(remaining)))
+        if code == 124:
+            details.append(_health_timeout_detail(
+                f"grading {target[1]}"))
+            return ("warn" if worst == "pass" else worst), details
         if code != 0:
             worst = "fail"
-        detail = _health_detail(out)
-        if len(targets) > 1 or "/" in target[1]:
-            detail = f"{target[1]}: {detail}"
-        details.append(detail)
+        details.append(_health_target_detail(target, out, targets))
     return worst, details
 
 
@@ -636,7 +791,7 @@ def _check_health(args):
         outcome = _health_bootstrapped(script)
         if outcome is not None:
             return outcome
-        outcome = _health_vs_base(script, args)
+        outcome = _health_default(script, args)
         if outcome is not None:
             return outcome
     targets = _health_targets(args.staged, [])
@@ -644,6 +799,23 @@ def _check_health(args):
         return result("health", "skip", "no Directory.Packages.props, .csproj, or package.json found (root or nested app roots)")
     worst, details = _health_results(script, targets)
     return result("health", worst, "; ".join(details))
+
+
+def _health_default(script, args):
+    """Vs-base health; diff mode is the stop-hook path: cache-only
+    like staged, so it never waits on the network, and vs HEAD."""
+    if not (getattr(args, "diff", False)
+            and not getattr(args, "base", None)):
+        return _health_vs_base(script, args)
+    previous = os.environ.get("ZH_HEALTH_CACHE_ONLY")
+    os.environ["ZH_HEALTH_CACHE_ONLY"] = "1"
+    try:
+        return _health_vs_base(script, args, base_arg="HEAD")
+    finally:
+        if previous is None:
+            os.environ.pop("ZH_HEALTH_CACHE_ONLY", None)
+        else:
+            os.environ["ZH_HEALTH_CACHE_ONLY"] = previous
 
 
 def _package_targets(changed):
@@ -679,13 +851,15 @@ def _health_staged(script, staged):
     return result("health", worst, "; ".join(details))
 
 
-def _health_vs_base(script, args):
+def _health_vs_base(script, args, base_arg=None):
     """Default health: grade only pins changed vs the base ref.
 
     Returns None when no pin files exist (caller falls through to
     whole-file targets)."""
     changed, total, base, degraded, errors, drift = \
-        _changed_pins_vs_base(getattr(args, "base", None))
+        _changed_pins_vs_base(
+            base_arg if base_arg is not None
+            else getattr(args, "base", None))
     if errors:
         return result("health", "fail",
                       "unreadable pin file(s): " + ", ".join(errors))
@@ -738,6 +912,22 @@ def _health_base_ref(base_arg):
             # grade - say so instead of implying full coverage.
             return out.strip()[:12], out.strip() == head.strip()
     return "HEAD", True
+
+
+def _effective_base(args):
+    """(base, degraded) for diff-scoped grading.
+
+    --diff grades the working tree vs HEAD, matching _changed_lines:
+    a stale upstream/default-branch merge-base must not pull already
+    committed history into the diff (it flagged unrelated committed
+    files and made health grade hundreds of old pins). An explicit
+    --base still grades a PR-sized range; whole-repo check keeps
+    the merge-base default."""
+    if getattr(args, "staged", False):
+        return "HEAD", False
+    if getattr(args, "diff", False) and not getattr(args, "base", None):
+        return "HEAD", False
+    return _health_base_ref(getattr(args, "base", None))
 
 
 def _pin_drift(changed):
@@ -870,7 +1060,7 @@ def _workflow_mentions(needle):
     workflows = pathlib.Path(WORKFLOWS_DIR)
     if not workflows.is_dir():
         return False
-    for wf in list(workflows.glob("*.yml")) + list(workflows.glob("*.yaml")):
+    for wf in list(workflows.glob(YML_GLOB)) + list(workflows.glob(YAML_GLOB)):
         try:
             if needle in wf.read_text(encoding="utf-8", errors="ignore").lower():
                 return True
@@ -883,7 +1073,9 @@ _INSTALL_HINTS = {
     "gitleaks": "install: https://github.com/gitleaks/gitleaks#installing",
     "zizmor": "install: pip install zizmor",
     "actionlint": "install: https://github.com/rhysd/actionlint#installation",
+    "shellcheck": "install: https://www.shellcheck.net",
     "hadolint": "install: https://github.com/hadolint/hadolint#install",
+    "semgrep": "install: pip install semgrep",
 }
 
 
@@ -1175,14 +1367,52 @@ def _diff_scope_active(args):
     return bool(args.staged or getattr(args, "diff", False))
 
 
+def _explicit_char_files(args):
+    """Files named on the command line: zh chars <file>...
+
+    The shared parser parks positionals in kind/msg_file/hook_files;
+    composites pass none. Ignoring them scanned the whole repo when
+    the caller asked for two files (consumer feedback 2026-12-24)."""
+    if getattr(args, "command", None) != "chars":
+        return []
+    named = [getattr(args, "kind", None),
+             getattr(args, "msg_file", None),
+             *(getattr(args, "hook_files", None) or [])]
+    return [name for name in named if name]
+
+
 def check_chars(args):
-    """ST-FMT-13/14/15: human characters only (staged files in pre-commit)."""
+    """ST-FMT-13/14/15: human characters only (staged files in
+    pre-commit, named files when given, changed files in --diff)."""
     script = find_tool(CHECK_CHARACTERS_PY, HUMAN_CHARACTERS_SCRIPT)
     if not script:
         return result("chars", "skip", "chars tool not installed yet")
-    targets = staged_files() if args.staged else ["."]
-    if args.staged and not targets:
-        return result("chars", "skip", "nothing staged")
+    explicit = _explicit_char_files(args)
+    if explicit:
+        missing = [name for name in explicit
+                   if not pathlib.Path(name).is_file()]
+        if missing:
+            return result("chars", "fail",
+                          "named file(s) not found: "
+                          + ", ".join(missing[:5]))
+        targets = explicit
+    elif args.staged:
+        targets = staged_files()
+        if not targets:
+            return result("chars", "skip", "nothing staged")
+    elif _diff_scope_active(args):
+        # Diff scope grades the change, never the repo: target the
+        # changed files themselves. Scanning "." with an empty or
+        # path-mismatched changed-lines map failed repo-wide on
+        # pre-existing BOMs/smart quotes in untouched files.
+        changed = _changed_lines(False)
+        targets = sorted(name for name, lines in changed.items()
+                         if lines and pathlib.Path(name).is_file())
+        if not targets:
+            return result("chars", "skip",
+                          "no changed files vs HEAD (diff scope)")
+    else:
+        targets = ["."]
     cmd, tmp, index_dir = _chars_cmd(args, script, targets)
     try:
         code, out = run(cmd)
@@ -1198,7 +1428,8 @@ def _chars_cmd(args, script, targets):
     """(cmd, temp_json, index_dir) for the chars checker, diff-scoped
     to changed lines when hook scoping is active."""
     cmd = [sys.executable, str(script), *targets,
-           *_chars_allow_args(), *_chars_language_args()]
+           *_chars_allow_args(), *_chars_language_args(),
+           *_chars_message_args()]
     tmp = None
     index_dir = None
     if args.staged:
@@ -1215,7 +1446,8 @@ def _chars_cmd(args, script, targets):
         # No readable staged file: point at the empty export dir so
         # the checker never falls back to scanning the working tree.
         cmd = [sys.executable, str(script), *(paths or [index_dir]),
-               *_chars_allow_args(), *_chars_language_args()]
+               *_chars_allow_args(), *_chars_language_args(),
+               *_chars_message_args()]
         scoped = {str(pathlib.Path(index_dir) / p): ls
                   for p, ls in kept.items() if ls}
         if scoped:
@@ -1225,9 +1457,12 @@ def _chars_cmd(args, script, targets):
         return cmd, tmp, index_dir
     if _diff_scope_active(args):
         changed = _changed_lines(args.staged)
-        if changed:
-            tmp = _write_temp_json({p: sorted(ls) for p, ls in changed.items()})
-            cmd += ["--changed-lines-file", tmp]
+        # Always pass the map in diff scope: no map means whole-file
+        # grading, which is exactly the repo-wide failure diff mode
+        # exists to prevent.
+        tmp = _write_temp_json({p: sorted(ls)
+                                for p, ls in changed.items()})
+        cmd += ["--changed-lines-file", tmp]
     return cmd, tmp, index_dir
 
 
@@ -1268,12 +1503,19 @@ def _chars_verdict(args, code, out):
                   f"baseline ({BASELINE_REL}), not blocking")
             return result("chars", "pass",
                           detail + "; grandfathered by baseline")
+    if code != 0 and not detail:
+        detail = (f"chars checker exited {code} with no detail; "
+                  "run zh chars directly for the full output"
+                  + ("" if find_guide() else
+                     "; no project style guide found - run "
+                     "zh adopt first so chars has a guide and "
+                     "baseline to grade against"))
     return result("chars", "pass" if code == 0 else "fail", detail)
 
 
 def _chars_detail(out):
     """Grouped checker output -> one table line: buckets first, counts last."""
-    if not out:
+    if not out or not out.strip():
         return ""
     lines = out.splitlines()
     buckets = [ln for ln in lines if ln.startswith(("ERROR", "WARN", "INFO"))]
@@ -1511,6 +1753,11 @@ def _print_format_diagnostics(out, label):
     lines = [line.strip() for line in out.splitlines()
              if re.search(r"\(\d+,\d+\):|\berror\b", line,
                           re.IGNORECASE)]
+    if not lines:
+        # Unrecognised failure shape: last output lines are still
+        # detail; a bare summary is never acceptable.
+        lines = [line.strip() for line in out.splitlines()
+                 if line.strip()][-10:]
     for line in lines[:50]:
         print(f"  {label}: {line}")
     if len(lines) > 50:
@@ -1700,7 +1947,7 @@ def _lint_hadolint():
         return None
     if not shutil.which("hadolint"):
         return ("hadolint-not-installed", 0)
-    code, _ = run(["hadolint", "--config", ".hadolint.yaml", *dockerfiles])
+    code, _ = run(["hadolint", "--config", HADOLINT_CONFIG, *dockerfiles])
     return ("hadolint", code)
 
 
@@ -1957,7 +2204,7 @@ def _changed_py_lines(args):
     if getattr(args, "staged", False):
         changed = _changed_lines(True)
     else:
-        base, _degraded = _health_base_ref(getattr(args, "base", None))
+        base, _degraded = _effective_base(args)
         code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
                          "-U0", "--no-color", base, "--", "*.py"])
         changed = _parse_diff_hunks(out) if code == 0 else {}
@@ -2075,7 +2322,7 @@ def _type_checker_cmd(checker, root, strict_files):
     return cmds
 
 
-def check_types(args):
+def _check_python_types(args):
     """Python type gate: project config whole-root + strict changed."""
     root = _python_root()
     if root is None:
@@ -2110,6 +2357,188 @@ def check_types(args):
         parts.insert(len(problems), f"{checker} clean")
     detail = "; ".join(parts)
     return result("types", "fail" if problems else "pass", detail)
+
+
+def _dotnet_type_audit():
+    """(problems, warnings) for .NET analyzer/nullable config.
+
+    Guide ST-DEP-11 wants security analyzers at
+    AnalysisLevelSecurity=latest-all and ST-BUILD-03 wants Nullable
+    on; neither was machine-checked, so a repo could claim both
+    while the build enforced neither (CA security rules are mostly
+    off by default). Explicit disabling fails; absence warns by
+    name (adopters ratchet up, new repos start clean)."""
+    if not _has_csproj():
+        return [], []
+    texts = []
+    for name in (DIRECTORY_BUILD_PROPS,):
+        for path in _discover_files(name):
+            texts.append(pathlib.Path(path).read_text(
+                encoding="utf-8-sig", errors="ignore"))
+    for csproj in sorted(pathlib.Path().rglob(CSPROJ_GLOB)):
+        if not any(part in CSPROJ_SKIP_DIRS for part in csproj.parts):
+            texts.append(csproj.read_text(
+                encoding="utf-8-sig", errors="ignore"))
+    blob = "\n".join(texts)
+    problems, warnings = [], []
+    def _prop(name):
+        m = re.search(rf"<{name}>\s*([^<]+?)\s*</{name}>", blob,
+                      re.IGNORECASE)
+        return m.group(1).strip().lower() if m else None
+    nullable = _prop("Nullable")
+    if nullable == "disable":
+        problems.append("Nullable disabled (ST-BUILD-03: nullable "
+                        "reference types on)")
+    elif nullable is None:
+        warnings.append("Nullable not set in Directory.Build.props/"
+                        "csproj (ST-BUILD-03)")
+    level = _prop("AnalysisLevelSecurity")
+    if level in ("none", "0", "default"):
+        problems.append(f"AnalysisLevelSecurity={level} leaves CA "
+                        "security rules off (ST-DEP-11: latest-all)")
+    elif level is None:
+        warnings.append("AnalysisLevelSecurity not set; CA security "
+                        "rules mostly off by default (ST-DEP-11: "
+                        "latest-all)")
+    if _prop("EnableNETAnalyzers") == "false":
+        problems.append("EnableNETAnalyzers=false (ST-DEP-11)")
+    if _prop("TreatWarningsAsErrors") == "false":
+        warnings.append("TreatWarningsAsErrors=false; analyzer "
+                        "findings cannot block the build (ST-BUILD-03)")
+    return problems, warnings
+
+
+def _tsconfig_data(path):
+    """Parsed tsconfig (JSONC: // comments and trailing commas)."""
+    text = pathlib.Path(path).read_text(encoding="utf-8-sig",
+                                        errors="ignore")
+    text = re.sub(r"(?m)^\s*//.*$", "", text)
+    text = re.sub(r",\s*([}\]])", r"\1", text)
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _is_angular_project():
+    for root in _node_app_roots():
+        pkg = pathlib.Path(root) / PACKAGE_JSON
+        try:
+            data = json.loads(pkg.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        deps = {**(data.get("dependencies") or {}),
+                **(data.get("devDependencies") or {})}
+        if "@angular/core" in deps:
+            return True
+    return False
+
+
+def _tsconfig_audit(path):
+    """(problems, warnings, strict_seen, templates_seen) per file."""
+    data = _tsconfig_data(path)
+    if data is None:
+        return [], [f"{path} is not parseable JSONC; strict "
+                    "flags not checked"], False, False
+    problems = []
+    opts = data.get("compilerOptions") or {}
+    if opts.get("strict") is False:
+        problems.append(f"{path}: compilerOptions.strict=false "
+                        "(type gate off)")
+    ng = data.get("angularCompilerOptions") or {}
+    for flag in ("strictTemplates", "strictInjectionParameters",
+                 "strictInputAccessModifiers"):
+        if ng.get(flag) is False:
+            problems.append(f"{path}: {flag}=false (ST-FE-NG-01)")
+    return (problems, [], opts.get("strict") is True,
+            ng.get("strictTemplates") is True)
+
+
+def _ts_type_audit():
+    """(problems, warnings) for TypeScript/Angular strict config.
+
+    ST-FE-NG-01 requires strictTemplates and friends; tsc strict
+    is the TypeScript equivalent of the Python strict pass.
+    Explicit false fails, absence warns. A declared npm
+    typecheck script runs when node_modules exists, so the gate
+    is named in zh check instead of hiding inside zh build."""
+    problems, warnings = [], []
+    configs = []
+    for name in TSCONFIG_NAMES:
+        configs += _discover_files(name)
+    seen_strict = seen_templates = False
+    for path in configs:
+        found, notes, strict, templates = _tsconfig_audit(path)
+        problems += found
+        warnings += notes
+        seen_strict = seen_strict or strict
+        seen_templates = seen_templates or templates
+    if configs and not seen_strict and not problems:
+        warnings.append("no tsconfig sets compilerOptions.strict=true")
+    if _is_angular_project() and configs and not seen_templates:
+        warnings.append("Angular project without strictTemplates=true "
+                        "(ST-FE-NG-01)")
+    npm_problems, npm_warnings = _npm_typecheck_audit(bool(configs))
+    return problems + npm_problems, warnings + npm_warnings
+
+
+def _npm_typecheck_audit(has_tsconfig):
+    """(problems, warnings): run a declared npm typecheck script
+    when node_modules exists; name it when it cannot run."""
+    problems, warnings = [], []
+    for root in _node_app_roots():
+        if "typecheck" not in _npm_scripts(root):
+            if has_tsconfig:
+                warnings.append(
+                    f"no npm typecheck script in {_root_label('package.json', root)}; "
+                    "tsc is not gated")
+            continue
+        if not (pathlib.Path(root) / "node_modules").is_dir():
+            warnings.append(f"npm typecheck not run in {root} "
+                            "(node_modules missing; run npm ci)")
+            continue
+        code, _out = run(["npm", "run", "typecheck"], cwd=root)
+        if code != 0:
+            problems.append(f"npm typecheck failed in {root} "
+                            "(see above)")
+    return problems, warnings
+
+
+def check_types(args):
+    """Named type gate across stacks: Python checker, .NET
+    analyzer/nullable config, TypeScript/Angular strict config.
+    A stack with no surface contributes nothing; skip only when
+    no stack is present."""
+    rows = []
+    if _python_root() is not None:
+        rows.append(_check_python_types(args))
+    problems, warnings = [], []
+    for audit in (_dotnet_type_audit, _ts_type_audit):
+        found_problems, found_warnings = audit()
+        problems += found_problems
+        warnings += found_warnings
+    audited = _has_csproj() or bool(_node_app_roots()) or any(
+        _discover_files(name) for name in TSCONFIG_NAMES)
+    if not rows and not problems and not warnings and not audited:
+        return result("types", "skip",
+                      "no Python project detected and no .NET or "
+                      "TypeScript project detected")
+    details_note = (".NET/TypeScript type config clean"
+                    if audited and not problems and not warnings
+                    else "")
+    details = [r["detail"] for r in rows if r["detail"]]
+    details += problems + warnings
+    if details_note:
+        details.append(details_note)
+    if problems or any(r["status"] == "fail" for r in rows):
+        status = "fail"
+    elif warnings or any(r["status"] == "warn" for r in rows):
+        status = "warn"
+    elif rows and all(r["status"] == "skip" for r in rows):
+        status = "skip"
+    else:
+        status = "pass"
+    return result("types", status, "; ".join(details))
 
 
 def _types_no_checker_result(config, problems, scope, notes):
@@ -2695,14 +3124,20 @@ def _missing_lockfile(declared, problems, notes):
             "reproducible")
 
 
-def _lockfile_findings(root, declared, quiet=False):
-    """(problems, notes, state) for lockfile presence/freshness."""
+def _lockfile_findings(root, declared, quiet=False, static=False):
+    """(problems, notes, state) for lockfile presence/freshness.
+    static=True (zh resolver) never runs a resolver binary: the
+    lock is noted as present and judged against the manifest
+    text by the caller, so the gate stays offline."""
     base = pathlib.Path(root)
     problems = []
     locks = [name for name in _LOCKFILE_NAMES
              if (base / name).is_file()]
     pinned_req, notes = _pinned_requirements(declared)
-    if UV_LOCK in locks:
+    if UV_LOCK in locks and static:
+        notes.append("uv.lock present (static binding check; "
+                     "uv lock --check not run)")
+    elif UV_LOCK in locks:
         _uv_lock_freshness(root, quiet, problems, notes)
     for lock in locks:
         if lock != UV_LOCK:
@@ -2856,11 +3291,7 @@ def _new_packages(args, root, declared):
     if not paths:
         return set(), []
     staged = bool(getattr(args, "staged", False))
-    if staged:
-        base = "HEAD"
-    else:
-        base, _degraded = _health_base_ref(
-            getattr(args, "base", None))
+    base, _degraded = _effective_base(args)
     added_all, base_all, notes = set(), set(), []
     for path in paths:
         added, at_base, note = _new_in_manifest(path, base, staged)
@@ -2934,9 +3365,155 @@ def _new_package_findings(args, root, declared):
 
 def _deps_relevant(name):
     base = pathlib.Path(name).name
-    return (name.endswith(".py") or base == PYPROJECT_TOML
+    return (name.endswith(".py")
+            or base in (PYPROJECT_TOML, PACKAGE_JSON,
+                        DIRECTORY_PACKAGES_PROPS)
             or base.startswith("requirements")
-            or base in _LOCKFILE_NAMES)
+            or base in _LOCKFILE_NAMES
+            or base.endswith(CSPROJ_SUFFIX))
+
+
+# --- Package admission: NuGet/npm (gap slice C) ---------------------
+# Python new packages already pass the anti-slopsquat gate above.
+# NuGet/npm had none: a hallucinated or near-miss name, or an npm
+# install script piping a download into a shell, landed unjudged and
+# executes at install time, before any other rule runs. Static and
+# offline by default; existence only with --online/ZH_ONLINE=1.
+
+_POPULAR_NUGET = {
+    "newtonsoft.json", "serilog", "automapper", "dapper",
+    "microsoft.entityframeworkcore", "fluentvalidation", "mediatr",
+    "swashbuckle.aspnetcore", "xunit", "nunit", "mstest.testframework",
+    "moq", "coverlet.collector", "microsoft.net.test.sdk",
+    "system.text.json", "polly", "hangfire", "nlog", "log4net",
+    "castle.core", "fluentassertions", "bogus", "refit",
+    "microsoft.extensions.dependencyinjection",
+    "microsoft.extensions.logging", "microsoft.extensions.configuration",
+    "microsoft.aspnetcore.authentication.jwtbearer",
+    "microsoft.entityframeworkcore.sqlserver",
+    "microsoft.entityframeworkcore.design", "npgsql", "mongodb.driver",
+    "stackexchange.redis", "rabbitmq.client", "confluent.kafka",
+    "azure.storage.blobs", "awssdk.s3", "google.cloud.storage",
+    "openai", "azure.ai.openai", "semantic-kernel",
+    "microsoft.semantickernel", "grpc.net.client", "protobuf-net",
+    "messagepack", "memorypack", "spanjson", "utf8json",
+}
+_POPULAR_NPM = {
+    "react", "react-dom", "angular", "vue", "lodash", "axios",
+    "express", "typescript", "webpack", "vite", "eslint", "prettier",
+    "jest", "mocha", "chai", "sinon", "moment", "dayjs", "date-fns",
+    "uuid", "chalk", "commander", "yargs", "dotenv", "cors",
+    "body-parser", "jsonwebtoken", "bcrypt", "mongoose", "sequelize",
+    "prisma", "typeorm", "socket.io", "ws", "redis", "pg", "mysql2",
+    "mongodb", "firebase", "aws-sdk", "azure-storage", "openai",
+    "langchain", "zod", "yup", "formik", "redux", "zustand",
+    "tailwindcss", "sass", "less", "bootstrap", "jquery", "three",
+    "chart.js", "d3", "rxjs", "zone.js", "tslib", "core-js",
+    "regenerator-runtime", "whatwg-fetch", "node-fetch", "undici",
+    "glob", "rimraf", "mkdirp", "semver", "debug", "ms", "qs",
+}
+_INSTALL_SCRIPT_KEYS = ("preinstall", "install", "postinstall",
+                        "prepublish", "prepare")
+_DOWNLOAD_PIPE_RE = re.compile(
+    r"(curl|wget|invoke-webrequest|iwr)\b[^|]*\|\s*"
+    r"(sh|bash|zsh|powershell|pwsh|node|python)",
+    re.IGNORECASE)
+
+
+def _near_popular(name, popular, ecosystem):
+    """Admission problem for a near-miss new package name, or ""."""
+    norm = name.lower()
+    if norm in popular or len(norm) < 4:
+        return ""
+    nearest = min(
+        ((d, p) for p in popular if len(p) >= 4
+         for d in [_edit_distance(norm, p)] if d == 1),
+        default=None)
+    if not nearest:
+        return ""
+    return (f"new {ecosystem} package {name} is one edit from "
+            f"popular {nearest[1]} (slopsquat pattern); if you "
+            f"meant {nearest[1]}, spell it exactly, else record "
+            "the choice in review")
+
+
+def _npm_manifests():
+    return _discover_files(PACKAGE_JSON)
+
+
+def _npm_deps(text):
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}, {}
+    deps = {}
+    for key in ("dependencies", "devDependencies",
+                "peerDependencies", "optionalDependencies"):
+        value = data.get(key)
+        if isinstance(value, dict):
+            deps.update(value)
+    scripts = data.get("scripts")
+    return deps, scripts if isinstance(scripts, dict) else {}
+
+
+def _npm_admission(base):
+    problems, notes = [], []
+    for name in _npm_manifests():
+        try:
+            text = pathlib.Path(name).read_text(
+                encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        deps, scripts = _npm_deps(text)
+        for key in _INSTALL_SCRIPT_KEYS:
+            script = str(scripts.get(key, ""))
+            if _DOWNLOAD_PIPE_RE.search(script):
+                problems.append(
+                    f"{name} scripts.{key} pipes a download into "
+                    "a shell at install time; vendor the step or "
+                    "pin and verify the artifact instead")
+        code, old_text = run(["git", "show", f"{base}:{name}"])
+        old_deps, _old_scripts = _npm_deps(old_text) \
+            if code == 0 else ({}, {})
+        for dep in sorted(set(deps) - set(old_deps)):
+            problem = _near_popular(dep, _POPULAR_NPM, "npm")
+            if problem:
+                problems.append(problem)
+            notes.append(f"new npm package {dep} admitted vs {base}")
+    return problems, notes
+
+
+def _nuget_admission(base):
+    problems, notes = [], []
+    pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
+    pin_files += [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
+                  if not any(part in _DISCOVERY_SKIP_DIRS
+                             for part in p.parts)]
+    if not pin_files:
+        return problems, notes
+    new_props, old_props = _props_vs_base(base)
+    new_ids, old_ids = set(), set()
+    for name in pin_files:
+        outcome = _pins_vs_base_file(name, base, new_props, old_props)
+        if isinstance(outcome, str):
+            continue
+        new_pins, old_pins = outcome
+        new_ids.update(pid.lower() for pid in new_pins)
+        old_ids.update(pid.lower() for pid in old_pins)
+    for pid in sorted(new_ids - old_ids):
+        problem = _near_popular(pid, _POPULAR_NUGET, "NuGet")
+        if problem:
+            problems.append(problem)
+        notes.append(f"new NuGet package {pid} admitted vs {base}")
+    return problems, notes
+
+
+def _package_admission(args):
+    """(problems, notes) for new NuGet/npm packages + install scripts."""
+    base, _degraded = _effective_base(args)
+    problems, notes = _npm_admission(base)
+    nuget_problems, nuget_notes = _nuget_admission(base)
+    return problems + nuget_problems, notes + nuget_notes
 
 
 def check_deps(args):
@@ -2944,9 +3521,21 @@ def check_deps(args):
     freshness, and the new-package anti-slopsquat gate."""
     root = _python_root()
     if root is None:
-        return result("deps", "skip",
-                      "no Python project detected (no pyproject.toml, "
-                      "requirements*.txt, setup.py or src/.py layout)")
+        if not _staged_relevant(args, _deps_relevant):
+            return result("deps", "skip",
+                          "no Python/manifest file staged (whole-repo "
+                          "zh check still grades deps)")
+        problems, notes = _package_admission(args)
+        if not problems and not notes:
+            return result("deps", "skip",
+                          "no Python project detected (no pyproject.toml, "
+                          "requirements*.txt, setup.py or src/.py layout); "
+                          "no new NuGet/npm packages to admit")
+        parts = [*problems, "package admission (NuGet/npm)", *notes]
+        if not problems:
+            parts.insert(0, "package admission holds")
+        return result("deps", "fail" if problems else "pass",
+                      "; ".join(parts))
     if not _staged_relevant(args, _deps_relevant):
         return result("deps", "skip",
                       "no Python/manifest file staged (whole-repo "
@@ -2964,6 +3553,9 @@ def check_deps(args):
         args, root, declared)
     problems += new_problems
     notes += new_notes
+    adm_problems, adm_notes = _package_admission(args)
+    problems += adm_problems
+    notes += adm_notes
     scope = (f"python root {root}, kind {_deps_kind(declared)}, "
              f"{len(declared['main'])} main + "
              f"{len(declared['dev'])} dev declared")
@@ -3173,6 +3765,63 @@ def check_msg(args):
 
 
 
+SEMGREP_CONFIGS = (".semgrep.yml", ".semgrep.yaml", "semgrep.yml",
+                   ".semgrep/rules.yml")
+
+
+def check_sast(args):
+    """SAST gate (ST-SEC-16 companion): Semgrep CE with committed
+    house rules. Position: Semgrep is the fast, local, every-PR
+    taint/pattern layer; CodeQL stays the deep whole-program scan
+    on UAT/Prod PRs (zh codeql); Sonar taint rules are the named
+    compensating control where CodeQL licensing blocks private
+    repos. Rules must be committed in the repo - a remote or
+    auto config is unpinned code fetched at gate time, so zh
+    never passes one. No committed rules means skip with the
+    position stated, never a silent pass."""
+    config = next((name for name in SEMGREP_CONFIGS
+                   if pathlib.Path(name).is_file()), None)
+    if config is None:
+        return result("sast", "skip",
+                      "no committed Semgrep rules (.semgrep.yml); "
+                      "SAST position: Semgrep CE local/PR with house "
+                      "rules, CodeQL deep scan on UAT/Prod "
+                      "(ST-SEC-16), Sonar taint where CodeQL "
+                      "licensing blocks - see docs/sast.md")
+    cli = shutil.which("semgrep")
+    if not cli:
+        return result("sast", "skip",
+                      _not_checked_detail("semgrep", "semgrep", "SAST")
+                      + f"; rules present ({config}) but not run")
+    code, out = run([cli, "scan", "--config", config, "--json",
+                     "--quiet", "--error", "."])
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return result("sast", "fail",
+                      f"semgrep returned no JSON report (exit {code})")
+    findings = data.get("results") or []
+    errors = [f for f in findings
+              if (f.get("extra") or {}).get("severity") == "ERROR"]
+    lines = []
+    for finding in findings[:20]:
+        extra = finding.get("extra") or {}
+        lines.append(f"{finding.get('path', '?')}:"
+                     f"{(finding.get('start') or {}).get('line', '?')} "
+                     f"{finding.get('check_id', '?')} "
+                     f"[{extra.get('severity', '?')}]")
+    if errors:
+        return result("sast", "fail",
+                      "; ".join(lines)
+                      + f"; {len(errors)} ERROR finding(s) via {config}")
+    if findings:
+        return result("sast", "warn",
+                      "; ".join(lines)
+                      + f"; {len(findings)} non-ERROR finding(s) "
+                      f"via {config}")
+    return result("sast", "pass", f"semgrep clean ({config})")
+
+
 def check_codeql():
     """ST-SEC-16: CodeQL security scan. Manual/on-demand locally; CI runs it
     on PRs to UAT/Prod. Skips cleanly when the CodeQL CLI is not installed."""
@@ -3280,6 +3929,1047 @@ def cmd_skillspector(args):
     return emit(rows, args.json)
 
 
+# --- Architecture dependency rules (zh arch) -----------------------
+#
+# Declared dependency rules only: zh.json architecture.rules is a
+# list of {from, deny: [...]} / {from, allow_only: [...]} entries.
+# zh reads the imports a file actually declares (Python AST, C#
+# using + ProjectReference, TS/JS import/export/require) and fails
+# a dependency the rule forbids, at file:line. Selectors match by
+# path segment / namespace prefix, never substring. No rules means
+# skip with the position stated, never a silent pass. zh ships no
+# architecture engine: ArchUnitNET (.NET), import-linter (Python)
+# and dependency-cruiser (JS/TS) are the deeper layer for cycles,
+# transitive graphs and type-level rules (docs/architecture.md).
+# Opt-in: direct zh arch always runs; in pr it skips until rules
+# are declared.
+
+_ARCH_SUFFIXES = {".py", ".cs", ".ts", ".tsx", ".js", ".jsx",
+                  ".mjs", ".cjs", CSPROJ_SUFFIX}
+_ARCH_JS_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+_ARCH_SKIP_DIRS_LOWER = {d.lower() for d in _DISCOVERY_SKIP_DIRS} | {
+    ".agents", "skills"}
+_ARCH_RULE_KEYS = {"from", "deny", "allow_only"}
+_ARCH_POSITION = (
+    "position: zh arch enforces declared dependency rules only; "
+    "ArchUnitNET (.NET), import-linter (Python) and "
+    "dependency-cruiser (JS/TS) are the deeper layer, zh ships "
+    "no architecture engine (docs/architecture.md)")
+_ARCH_USING_RE = re.compile(
+    r"^\s*(?:global\s+)?using\s+(?:static\s+)?"
+    r"(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;",
+    re.MULTILINE)
+_ARCH_NAMESPACE_RE = re.compile(
+    r"^\s*namespace\s+([A-Za-z_][\w.]*)", re.MULTILINE)
+_ARCH_PROJECT_REF_RE = re.compile(
+    r"<ProjectReference\b[^>]*\bInclude\s*=\s*\"([^\"]+)\"")
+_ARCH_JS_RES = (
+    re.compile(r"\b(?:import|export)\b[^'\";]*?\bfrom\s*"
+               r"['\"]([^'\"]+)['\"]"),
+    re.compile(r"\bimport\s*['\"]([^'\"]+)['\"]"),
+    re.compile(r"\b(?:require|import)\s*\(\s*['\"]([^'\"]+)['\"]"),
+)
+
+
+def _arch_segments(text):
+    """Selector/target as lowercase segments: split on /, \\ and .,
+    drop empties and dot segments, strip a file extension and a
+    leading @ (npm scope). Matching is segment-wise, so 'domain'
+    matches src/domain/x and App.Domain but never 'domainx'."""
+    segments = []
+    for part in re.split(r"[/\\.]", str(text)):
+        part = part.strip().lstrip("@").lower()
+        if part and part not in ("..",):
+            segments.append(part)
+    return tuple(segments)
+
+
+def _arch_matches(selector, target):
+    """True when selector segments appear as a contiguous run in
+    target segments (a namespace prefix is the run at index 0)."""
+    if not selector or len(selector) > len(target):
+        return False
+    span = len(selector)
+    return any(target[i:i + span] == selector
+               for i in range(len(target) - span + 1))
+
+
+def _arch_selector_list(rule, key, where, problems):
+    raw = rule.get(key)
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not raw or not all(
+            isinstance(item, str) and item.strip() for item in raw):
+        problems.append(
+            f"{where}.{key} must be a non-empty list of "
+            "non-empty strings")
+        return []
+    return [(item, _arch_segments(item)) for item in raw]
+
+
+def _arch_rule(raw_rule, index, problems):
+    where = f"zh.json architecture.rules[{index}]"
+    if not isinstance(raw_rule, dict):
+        problems.append(f"{where} must be an object with from "
+                        "plus deny and/or allow_only")
+        return None
+    unknown = sorted(set(raw_rule) - _ARCH_RULE_KEYS)
+    if unknown:
+        problems.append(
+            f"{where} has unknown key(s) {', '.join(unknown)} "
+            "(allowed: from, deny, allow_only)")
+        return None
+    source = raw_rule.get("from")
+    if not isinstance(source, str) or not source.strip():
+        problems.append(f"{where}.from must be a non-empty string")
+        return None
+    if "deny" not in raw_rule and "allow_only" not in raw_rule:
+        problems.append(f"{where} must declare deny and/or "
+                        "allow_only")
+        return None
+    deny = _arch_selector_list(raw_rule, "deny", where, problems)
+    allow = _arch_selector_list(
+        raw_rule, "allow_only", where, problems)
+    if problems:
+        return None
+    return {"from": source, "from_segments": _arch_segments(source),
+            "deny": deny, "allow_only": allow}
+
+
+def _arch_rules():
+    """(rules, problems) from zh.json architecture.rules. Absent
+    architecture or an empty rules list is the opt-out (no rules,
+    no problems); a declared-but-malformed block is a named
+    problem, never silently ignored."""
+    arch = ZH_CONFIG.get("architecture")
+    if arch is None:
+        return [], []
+    if not isinstance(arch, dict):
+        return [], ["zh.json architecture must be an object with "
+                    "a rules list"]
+    unknown = sorted(set(arch) - {"rules"})
+    if unknown:
+        return [], [f"zh.json architecture has unknown key(s) "
+                    f"{', '.join(unknown)} (allowed: rules)"]
+    raw_rules = arch.get("rules")
+    if raw_rules is None or raw_rules == []:
+        return [], []
+    if not isinstance(raw_rules, list):
+        return [], ["zh.json architecture.rules must be a list of "
+                    "{from, deny} / {from, allow_only} objects"]
+    problems = []
+    rules = []
+    for index, raw_rule in enumerate(raw_rules):
+        rule = _arch_rule(raw_rule, index, problems)
+        if rule is not None:
+            rules.append(rule)
+    return rules, problems
+
+
+def _arch_source_files():
+    found = []
+    skip = _ARCH_SKIP_DIRS_LOWER | set(_AGENT_DIRS)
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in skip]
+        for name in filenames:
+            if pathlib.PurePosixPath(name).suffix.lower() \
+                    in _ARCH_SUFFIXES:
+                rel = (pathlib.Path(dirpath) / name).as_posix()
+                found.append(rel[2:] if rel.startswith("./")
+                             else rel)
+    return sorted(found)
+
+
+def _arch_py_deps(rel, text):
+    """(deps, problem): deps are (target, segments, line) from the
+    AST; relative imports resolve against the file's package."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        return [], f"{rel}:{exc.lineno or 1} does not parse " \
+                   f"({exc.msg}); architecture rules cannot grade it"
+    package = list(pathlib.PurePosixPath(rel).parts[:-1])
+    deps = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            deps.extend((alias.name, _arch_segments(alias.name),
+                         node.lineno) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = package[:max(len(package) - node.level + 1, 0)] \
+                if node.level else []
+            module = base + (node.module.split(".")
+                             if node.module else [])
+            for alias in node.names:
+                target = ".".join([*module, alias.name])
+                deps.append((target, _arch_segments(target),
+                             node.lineno))
+    return deps, ""
+
+
+def _arch_cs_deps(text):
+    deps = [(m.group(1), _arch_segments(m.group(1)),
+             text.count("\n", 0, m.start()) + 1)
+            for m in _ARCH_USING_RE.finditer(text)]
+    identities = [_arch_segments(m.group(1))
+                  for m in _ARCH_NAMESPACE_RE.finditer(text)]
+    return deps, identities
+
+
+def _arch_js_target(folder, spec):
+    """Repo-relative target of a JS/TS specifier: relative
+    specifiers resolve against the importing folder, bare
+    specifiers stand as written."""
+    if not spec.startswith("."):
+        return spec
+    parts = list(folder.parts)
+    for part in spec.split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part and part != ".":
+            parts.append(part)
+    return "/".join(parts)
+
+
+def _arch_js_deps(rel, text):
+    deps = []
+    seen = set()
+    folder = pathlib.PurePosixPath(rel).parent
+    for pattern in _ARCH_JS_RES:
+        for match in pattern.finditer(text):
+            spec = match.group(1)
+            line = text.count("\n", 0, match.start()) + 1
+            if (line, spec) in seen:
+                continue
+            seen.add((line, spec))
+            target = _arch_js_target(folder, spec)
+            deps.append((spec, _arch_segments(target), line))
+    return deps
+
+
+def _arch_file_deps(rel):
+    """(identities, deps, problem) for one source file. Identity
+    is the file's path segments plus, for C#, its declared
+    namespace(s); a rule applies when its from matches either."""
+    try:
+        text = pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return [], [], ""
+    suffix = pathlib.PurePosixPath(rel).suffix.lower()
+    identities = [_arch_segments(
+        rel[:len(rel) - len(suffix)] if suffix else rel)]
+    if suffix == ".py":
+        deps, problem = _arch_py_deps(rel, text)
+        return identities, deps, problem
+    if suffix == ".cs":
+        deps, namespaces = _arch_cs_deps(text)
+        return identities + namespaces, deps, ""
+    if suffix == CSPROJ_SUFFIX:
+        deps = [(m.group(1), _arch_segments(m.group(1)),
+                 text.count("\n", 0, m.start()) + 1)
+                for m in _ARCH_PROJECT_REF_RE.finditer(text)]
+        return identities, deps, ""
+    return identities, _arch_js_deps(rel, text), ""
+
+
+def _arch_dep_violations(rel, rule, dep):
+    target, segments, line = dep
+    lines = [
+        f"{rel}:{line} imports '{target}' denied by architecture "
+        f"rule from '{rule['from']}' (deny '{raw}')"
+        for raw, selector in rule["deny"]
+        if _arch_matches(selector, segments)]
+    allowed = _arch_matches(rule["from_segments"], segments) \
+        or any(_arch_matches(selector, segments)
+               for _, selector in rule["allow_only"])
+    if rule["allow_only"] and not allowed:
+        lines.append(
+            f"{rel}:{line} imports '{target}' outside allow_only "
+            f"of architecture rule from '{rule['from']}'")
+    return lines
+
+
+def _arch_violations(rel, identities, deps, rules):
+    lines = []
+    for rule in rules:
+        if not any(_arch_matches(rule["from_segments"], identity)
+                   for identity in identities):
+            continue
+        for dep in deps:
+            lines.extend(_arch_dep_violations(rel, rule, dep))
+    return lines
+
+
+def check_arch(args):
+    """Architecture gate: declared dependency rules from zh.json
+    architecture.rules, graded on the imports files declare.
+    Opt-in, default off: no rules skips with the position stated;
+    malformed rules fail named; a forbidden dependency fails at
+    file:line. In pr; direct zh arch always runs."""
+    rules, problems = _arch_rules()
+    if problems:
+        return result("arch", "fail", "; ".join(problems))
+    if not rules:
+        return result(
+            "arch", "skip",
+            "no architecture rules declared in zh.json "
+            "architecture.rules (opt-in); " + _ARCH_POSITION)
+    files = _arch_source_files()
+    if not files:
+        return result(
+            "arch", "skip",
+            f"{len(rules)} architecture rule(s) declared but no "
+            "Python/C#/TS/JS sources found to grade")
+    violations = []
+    for rel in files:
+        identities, deps, problem = _arch_file_deps(rel)
+        if problem:
+            violations.append(problem)
+        violations.extend(
+            _arch_violations(rel, identities, deps, rules))
+    if violations:
+        shown = "; ".join(violations[:20])
+        extra = (f"; and {len(violations) - 20} more"
+                 if len(violations) > 20 else "")
+        return result(
+            "arch", "fail",
+            f"{shown}{extra}; {len(violations)} architecture "
+            f"violation(s) across {len(files)} file(s)")
+    return result(
+        "arch", "pass",
+        f"architecture rules clean ({len(rules)} rule(s), "
+        f"{len(files)} file(s) checked)")
+
+
+
+# --- EF Core / SQL Server migration safety (zh migrations) ---------
+#
+# A migration runs once, against production data, usually while the
+# previous release is still serving traffic. The dangerous shapes
+# are known statically: drops and renames break the old code and
+# lose data, a non-nullable column without a default fails or locks
+# on existing rows, narrowing a column truncates, a plain index
+# build locks writes on a large table, raw SQL and bulk data ops
+# hide locking and irreversibility, and EnsureCreated bypasses
+# migrations entirely. This gate reads Migrations/*.cs (the Up
+# method only; Down drops are the rollback doing its job) and
+# Migrations/*.sql as text. It never connects to a database and
+# never runs a migration. Destructive ops fail unless the file
+# carries a zh-migration-ack comment with a reason; risky ops warn
+# at file:line. Opt-in, default off: direct zh migrations always
+# runs; in pr it skips until zh.json migrations.enabled is true,
+# so existing adopters are never surprised. No migrations found
+# skips with the position stated, never a silent pass
+# (docs/migrations.md).
+
+_MIG_POSITION = (
+    "position: zh migrations is static only - no database "
+    "connection, no migration run; expand-contract (add nullable, "
+    "backfill in batches, constrain/drop in a later release), "
+    "online/concurrent index builds, and a zh-migration-ack "
+    "reason for destructive ops (docs/migrations.md)")
+_MIG_ACK_RE = re.compile(r"zh-migration-ack\s*:\s*(\S.*)?$")
+_MIG_OP_RE = re.compile(
+    r"\bmigrationBuilder ?\. ?([A-Za-z_]\w*) ?(?:<([^>]*)>)? ?\(")
+_MIG_DESTRUCTIVE_OPS = {
+    "DropTable": "drops a table (data loss; old code still "
+                 "reading it breaks)",
+    "DropColumn": "drops a column (data loss; old code still "
+                  "reading it breaks)",
+    "DropIndex": "drops an index (query plans regress until it "
+                 "is rebuilt)",
+    "DropPrimaryKey": "drops a primary key (identity and "
+                      "referential guarantees go with it)",
+    "DropForeignKey": "drops a foreign key (referential "
+                      "guarantee goes with it)",
+    "DropUniqueConstraint": "drops a unique constraint "
+                            "(duplicates become possible)",
+    "DropCheckConstraint": "drops a check constraint (invalid "
+                           "rows become possible)",
+    "DropSequence": "drops a sequence (generated keys can "
+                    "collide or restart)",
+    "RenameTable": "renames a table (the previous release still "
+                   "queries the old name during rollout)",
+    "RenameColumn": "renames a column (the previous release "
+                    "still queries the old name during rollout)",
+    "RenameIndex": "renames an index (scripts and hints naming "
+                   "it break)",
+}
+_MIG_RISKY_OPS = {
+    "DeleteData": "bulk delete in a migration (locking, "
+                  "irreversible; batch it and state the row "
+                  "count expected)",
+    "UpdateData": "bulk update in a migration (locking; batch "
+                  "large backfills outside the schema change)",
+    "AddForeignKey": "adds a foreign key (validation scan and "
+                     "lock on large tables; consider NOT "
+                     "VALID / check-constraint staging where "
+                     "the provider supports it)",
+    "AddPrimaryKey": "adds a primary key (table rewrite and "
+                     "lock on large tables)",
+}
+_MIG_SQL_DESTRUCTIVE_RES = (
+    (re.compile(r"\bDROP\s+(TABLE|COLUMN|INDEX|CONSTRAINT|"
+                r"SEQUENCE|DATABASE)\b", re.IGNORECASE),
+     "DROP in raw SQL (data or guarantee loss)"),
+    (re.compile(r"\bTRUNCATE\s+TABLE\b", re.IGNORECASE),
+     "TRUNCATE in raw SQL (all rows, minimal logging, "
+     "irreversible)"),
+    (re.compile(r"\bsp_rename\b", re.IGNORECASE),
+     "sp_rename in raw SQL (the previous release still uses "
+     "the old name during rollout)"),
+    (re.compile(r"\bALTER\s+TABLE\s+[\w.\[\]]+\s+DROP\b",
+                re.IGNORECASE),
+     "ALTER TABLE ... DROP in raw SQL"),
+)
+_MIG_ENSURE_RE = re.compile(r"\b(EnsureCreated|EnsureDeleted)\s*\(")
+_MIG_LENGTH_RE = re.compile(
+    r"\b(?:n?var)?char\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
+
+
+def _mig_config():
+    """(opted_in, problems) from zh.json migrations. Absent is
+    the opt-out; a declared-but-malformed block is a named
+    problem, never silently ignored (a typo must not disable
+    or enable the gate by accident)."""
+    config = ZH_CONFIG.get("migrations")
+    if config is None:
+        return False, []
+    if not isinstance(config, dict):
+        return False, ["zh.json migrations must be an object "
+                       "like {\"enabled\": true}"]
+    unknown = sorted(set(config) - {"enabled"})
+    if unknown:
+        return False, [f"zh.json migrations has unknown key(s) "
+                       f"{', '.join(unknown)} (allowed: enabled)"]
+    enabled = config.get("enabled", False)
+    if not isinstance(enabled, bool):
+        return False, ["zh.json migrations.enabled must be "
+                       "true or false"]
+    return enabled, []
+
+
+def _mig_classify(rel, name):
+    parts = [p.lower() for p in pathlib.PurePosixPath(rel).parts]
+    suffix = pathlib.PurePosixPath(name).suffix.lower()
+    generated = name.lower().endswith(
+        (".designer.cs", "modelsnapshot.cs"))
+    if generated:
+        return ""
+    if "migrations" in parts[:-1]:
+        return "migration" if suffix in (".cs", ".sql") else ""
+    if suffix == ".cs" and not any("test" in p for p in parts):
+        return "prod"
+    return ""
+
+
+def _mig_files():
+    """(migration_files, prod_cs_files), repo-relative posix.
+    Migration files are .cs/.sql under a Migrations folder,
+    minus the generated designer/snapshot companions (they
+    describe the model, they run no operations). Prod C# is
+    everything else, minus test trees, for the EnsureCreated
+    scan."""
+    migrations, prod = [], []
+    skip = _ARCH_SKIP_DIRS_LOWER | set(_AGENT_DIRS)
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in skip]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            kind = _mig_classify(rel, name)
+            if kind == "migration":
+                migrations.append(rel)
+            elif kind == "prod":
+                prod.append(rel)
+    return sorted(migrations), sorted(prod)
+
+
+def _mig_read(rel):
+    try:
+        return pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _mig_blank(out, start, stop):
+    for j in range(start, stop):
+        if out[j] != "\n":
+            out[j] = " "
+
+
+def _mig_strip_comments(text):
+    """Blank // and /* */ comments, preserving offsets and
+    newlines, so an op named in a comment is not graded and
+    line numbers stay true. String literals are left alone:
+    raw SQL content is graded on purpose."""
+    out = list(text)
+    i, end = 0, len(text)
+    while i < end - 1:
+        pair = text[i:i + 2]
+        if pair == "//":
+            stop = text.find("\n", i)
+            stop = end if stop < 0 else stop
+        elif pair == "/*":
+            close = text.find("*/", i + 2)
+            stop = end if close < 0 else close + 2
+        else:
+            i += 1
+            continue
+        _mig_blank(out, i, stop)
+        i = stop
+    return "".join(out)
+
+
+def _mig_balanced(text, start, opener, closer):
+    """Index just past the closer matching text[start], or
+    len(text). String/char literals are skipped so a paren in
+    raw SQL cannot end a call early."""
+    depth, i, end = 0, start, len(text)
+    while i < end:
+        char = text[i]
+        if char in "\"'":
+            i = _mig_skip_literal(text, i, char)
+            continue
+        if char == opener:
+            depth += 1
+        elif char == closer:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return end
+
+
+def _mig_skip_literal(text, start, quote):
+    """Index just past the literal starting at start. Handles
+    backslash escapes and doubled quotes (verbatim strings and
+    SQL '' escapes)."""
+    i, end = start + 1, len(text)
+    while i < end:
+        if text[i] == "\\" and quote == "\"":
+            i += 2
+            continue
+        if text[i] == quote:
+            if i + 1 < end and text[i + 1] == quote:
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return end
+
+
+def _mig_up_span(text):
+    """(start, end) of the Up method body, or the whole file
+    when no Up is found. Down is never graded: dropping in
+    Down what Up created is the rollback working as designed."""
+    match = re.search(r"\bvoid\s+Up\s*\([^)]*\)\s*\{", text)
+    if not match:
+        return 0, len(text)
+    brace = text.index("{", match.start())
+    return brace, _mig_balanced(text, brace, "{", "}")
+
+
+def _mig_ack(text):
+    """(reason, problem): the zh-migration-ack comment. An ack
+    without a reason is a problem, not an acknowledgement."""
+    for line in text.splitlines():
+        match = _MIG_ACK_RE.search(line)
+        if match:
+            reason = (match.group(1) or "").strip()
+            if reason:
+                return reason, ""
+            return "", ("zh-migration-ack carries no reason; "
+                        "state why this destructive change is "
+                        "safe (zh-migration-ack: <reason>)")
+    return "", ""
+
+
+def _mig_line(text, offset):
+    return text.count("\n", 0, offset) + 1
+
+
+def _mig_add_column(rel, line, generic, block, fails, warns):
+    where = f"{rel}:{line} AddColumn"
+    if re.search(r"\bnullable\s*:\s*false\b", block):
+        if "defaultValue" not in block:
+            fails.append(
+                f"{where} is non-nullable without a default "
+                "(fails or locks on existing rows; add "
+                "nullable, backfill in batches, then "
+                "constrain - or give a defaultValue)")
+        return
+    if generic and "nullable" not in block \
+            and "defaultValue" not in block \
+            and not generic.rstrip().endswith("?") \
+            and generic.strip().lower() not in (
+                "string", "byte[]", "object"):
+        warns.append(
+            f"{where}<{generic.strip()}> declares no "
+            "nullable/default (a non-nullable column without "
+            "a default fails or locks on existing rows)")
+
+
+def _mig_int_arg(block, name):
+    match = re.search(rf"\b{name}\s*:\s*(\d+)", block)
+    return int(match.group(1)) if match else None
+
+
+def _mig_type_arg(block, name):
+    match = re.search(rf'\b{name}\s*:\s*"([^"]*)"', block)
+    return match.group(1) if match else ""
+
+
+def _mig_alter_narrowing(block):
+    """Why this AlterColumn narrows, or ''."""
+    new_len = _mig_int_arg(block, "maxLength")
+    old_len = _mig_int_arg(block, "oldMaxLength")
+    if new_len is not None and old_len is not None \
+            and new_len < old_len:
+        return (f"maxLength {old_len} -> {new_len} truncates "
+                "existing values")
+    new_type = _MIG_LENGTH_RE.search(
+        _mig_type_arg(block, "type"))
+    old_type = _MIG_LENGTH_RE.search(
+        _mig_type_arg(block, "oldType"))
+    if new_type and old_type and int(new_type.group(1)) \
+            < int(old_type.group(1)):
+        return (f"type length {old_type.group(1)} -> "
+                f"{new_type.group(1)} truncates existing "
+                "values")
+    if re.search(r"\bnullable\s*:\s*false\b", block) \
+            and re.search(r"\boldNullable\s*:\s*true\b", block):
+        return ("nullable -> non-nullable fails on existing "
+                "NULLs; backfill first, constrain in a later "
+                "release")
+    return ""
+
+
+def _mig_sql_block_findings(rel, line, block, fails):
+    """Grade one raw-SQL body (a Sql() call or a .sql file)."""
+    for pattern, why in _MIG_SQL_DESTRUCTIVE_RES:
+        for match in pattern.finditer(block):
+            fails.append(
+                f"{rel}:{line + _mig_line(block, match.start()) - 1} "
+                f"raw SQL: {why}")
+    delete = re.search(r"\bDELETE\s+(?:FROM\s+)?\w+",
+                       block, re.IGNORECASE)
+    if delete and not re.search(r"\bWHERE\b", block,
+                                 re.IGNORECASE):
+        fails.append(
+            f"{rel}:{line + _mig_line(block, delete.start()) - 1} "
+            "raw SQL: DELETE without WHERE (every row; batch "
+            "and bound it, or ack why all rows go)")
+
+
+def _mig_op_findings(rel, text, match, fails, warns):
+    op, generic = match.group(1), match.group(2) or ""
+    line = _mig_line(text, match.start())
+    paren = text.index("(", match.start())
+    block = text[paren:_mig_balanced(text, paren, "(", ")")]
+    if op in _MIG_DESTRUCTIVE_OPS:
+        fails.append(f"{rel}:{line} {op} "
+                     f"{_MIG_DESTRUCTIVE_OPS[op]}")
+    elif op == "AddColumn":
+        _mig_add_column(rel, line, generic, block, fails, warns)
+    elif op == "AlterColumn":
+        narrowing = _mig_alter_narrowing(block)
+        if narrowing:
+            fails.append(f"{rel}:{line} AlterColumn "
+                         f"{narrowing}")
+        else:
+            warns.append(
+                f"{rel}:{line} AlterColumn rewrites/locks on "
+                "large tables (state the table size or stage "
+                "it expand-contract)")
+    elif op == "Sql":
+        before = len(fails)
+        _mig_sql_block_findings(rel, line, block, fails)
+        if len(fails) == before:
+            warns.append(
+                f"{rel}:{line} raw Sql() is unreviewed by the "
+                "model (check idempotency, locking and "
+                "rollback by hand)")
+    elif op == "CreateIndex":
+        lowered = block.lower()
+        if "online" not in lowered \
+                and "concurrently" not in lowered:
+            warns.append(
+                f"{rel}:{line} CreateIndex without an "
+                "online/concurrent marker (plain index builds "
+                "lock writes on large tables; SQL Server "
+                "WITH (ONLINE = ON) or Postgres CREATE INDEX "
+                "CONCURRENTLY via raw SQL, or ack the table "
+                "is small)")
+    elif op in _MIG_RISKY_OPS:
+        warns.append(f"{rel}:{line} {op} {_MIG_RISKY_OPS[op]}")
+
+
+def _mig_apply_ack(rel, original, fails, warns):
+    """Destructive findings fail unless the file acks them
+    with a reason; acked ones stay visible as warnings so the
+    decision is reviewed, not buried."""
+    reason, problem = _mig_ack(original)
+    if problem:
+        fails.append(f"{rel}: {problem}")
+        return fails, warns
+    if reason and fails:
+        warns.extend(f"{finding} [acknowledged: {reason}]"
+                     for finding in fails)
+        return [], warns
+    return fails, warns
+
+
+def _mig_cs_findings(rel):
+    original = _mig_read(rel)
+    text = _mig_strip_comments(original)
+    start, end = _mig_up_span(text)
+    fails, warns = [], []
+    for match in _MIG_OP_RE.finditer(text, start, end):
+        _mig_op_findings(rel, text, match, fails, warns)
+    return _mig_apply_ack(rel, original, fails, warns)
+
+
+def _mig_sql_findings(rel):
+    original = _mig_read(rel)
+    fails, warns = [], []
+    _mig_sql_block_findings(rel, 1, original, fails)
+    if re.search(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\b", original,
+                 re.IGNORECASE) \
+            and not re.search(r"\bONLINE\s*=\s*ON\b|"
+                              r"\bCONCURRENTLY\b", original,
+                              re.IGNORECASE):
+        warns.append(
+            f"{rel}: CREATE INDEX without ONLINE = ON / "
+            "CONCURRENTLY (plain index builds lock writes on "
+            "large tables)")
+    return _mig_apply_ack(rel, original, fails, warns)
+
+
+def _mig_ensure_findings(prod_files):
+    """EnsureCreated/EnsureDeleted outside migrations and
+    tests: the schema then exists with no migration history,
+    and the first real migration collides with it."""
+    fails, warns = [], []
+    for rel in prod_files:
+        original = _mig_read(rel)
+        if "Ensure" not in original:
+            continue
+        text = _mig_strip_comments(original)
+        file_fails = []
+        for match in _MIG_ENSURE_RE.finditer(text):
+            line = _mig_line(text, match.start())
+            if match.group(1) == "EnsureDeleted":
+                file_fails.append(
+                    f"{rel}:{line} EnsureDeleted in production "
+                    "code drops the whole database")
+            else:
+                warns.append(
+                    f"{rel}:{line} EnsureCreated in production "
+                    "code bypasses migrations (no history "
+                    "table; the first real migration collides "
+                    "with the schema it made)")
+        acked_fails, warns = _mig_apply_ack(
+            rel, original, file_fails, warns)
+        fails.extend(acked_fails)
+    return fails, warns
+
+
+def check_migrations(args):
+    """EF Core/SQL Server migration safety gate
+    (docs/migrations.md). Opt-in, default off in composites;
+    direct zh migrations always runs."""
+    opted_in, problems = _mig_config()
+    if problems:
+        return result("migrations", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "migrations" \
+            and not opted_in:
+        return result(
+            "migrations", "skip",
+            "migration safety not agreed (opt-in, default "
+            "off); set zh.json migrations.enabled=true to "
+            "grade it in pr; " + _MIG_POSITION)
+    migration_files, prod_files = _mig_files()
+    fails, warns = _mig_ensure_findings(prod_files)
+    for rel in migration_files:
+        found_fails, found_warns = (
+            _mig_sql_findings(rel) if rel.endswith(".sql")
+            else _mig_cs_findings(rel))
+        fails.extend(found_fails)
+        warns.extend(found_warns)
+    if not migration_files and not fails and not warns:
+        return result(
+            "migrations", "skip",
+            "no EF Core Migrations/*.cs or Migrations/*.sql "
+            "found to grade; " + _MIG_POSITION)
+    shown = "; ".join((fails + warns)[:20])
+    total = len(fails) + len(warns)
+    extra = f"; and {total - 20} more" if total > 20 else ""
+    counted = (f"{len(migration_files)} migration file(s) "
+               "graded")
+    if fails:
+        return result(
+            "migrations", "fail",
+            f"{shown}{extra}; {len(fails)} destructive "
+            f"finding(s), {len(warns)} warning(s), {counted} "
+            "- fix expand-contract or add a "
+            "zh-migration-ack: <reason> comment to the file "
+            "(docs/migrations.md)")
+    if warns:
+        return result(
+            "migrations", "warn",
+            f"{shown}{extra}; {len(warns)} migration "
+            f"warning(s), {counted} (docs/migrations.md)")
+    return result(
+        "migrations", "pass",
+        f"migrations clean ({counted}; no destructive or "
+        "locking pattern found)")
+
+
+# --- Skill-scanner flag packet (zh skill-scan) ---------------------
+#
+# A scanner verdict is a dated observation about one commit, never a
+# standing property of the skill. This gate grades the recorded audit
+# packet, not the scanners themselves: SkillSpector runs in CI
+# (zh skillspector) and Snyk agent-scan is the pre-publish second
+# opinion (token + network, so zh never runs it silently). The packet
+# fails when a verdict is undated, when the required pre-publish pair
+# is incomplete, or when auditedAt predates the fix commit that
+# addressed the flag - that verdict is stale and must be re-scanned
+# or appealed with the packet in docs/skill-scanners.md, never
+# quoted as current. Opt-in like coverage: direct zh skill-scan
+# always runs; in release it skips until an audit record exists.
+
+SKILL_SCAN_AUDIT_REL = ".slopthreshold/skill-scanner-audit.json"
+_SKILL_SCAN_REQUIRED = (
+    ("skillspector", "SkillSpector (zh skillspector)"),
+    ("snyk", "Snyk agent-scan (uvx snyk-agent-scan@<pinned> "
+             "skills/<edition>/SKILL.md)"),
+)
+_SKILL_SCAN_FLAGGED = ("critical", "high", "fail", "flag", "risk",
+                       "unsafe", "malicious")
+_TRUST_BOUNDARY_MARKERS = ("never run what the change supplies",
+                           "trust boundary")
+
+
+def _skill_scan_audit_path():
+    config = ZH_CONFIG.get("skill_scan")
+    if isinstance(config, dict) and isinstance(
+            config.get("audit_file"), str):
+        return pathlib.Path(config["audit_file"])
+    for rel in (SKILL_SCAN_AUDIT_REL, "skill-scanner-audit.json"):
+        if pathlib.Path(rel).is_file():
+            return pathlib.Path(rel)
+    return None
+
+
+def _skill_scan_opted_in(args):
+    if getattr(args, "command", None) == "skill-scan":
+        return True
+    return _skill_scan_audit_path() is not None \
+        or isinstance(ZH_CONFIG.get("skill_scan"), dict)
+
+
+def _parse_audit_time(value):
+    """Aware datetime for an ISO date/datetime, or None."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed
+
+
+def _fix_commit_time(entry):
+    """(datetime|None, problem) for the entry's fix commit.
+
+    fixCommittedAt in the record wins; otherwise the commit date is
+    resolved from git. A named fix commit whose date cannot be
+    proven is a problem, never a silent pass (fail safe)."""
+    raw = entry.get("fixCommittedAt") or entry.get("fix_committed_at")
+    if raw:
+        parsed = _parse_audit_time(raw)
+        return parsed, "" if parsed else \
+            f"fixCommittedAt {raw!r} is not an ISO date/time"
+    sha = entry.get("fixCommit") or entry.get("fix_commit")
+    if not sha:
+        return None, ""
+    code, out = run(["git", "show", "-s", "--format=%cI", str(sha)])
+    parsed = _parse_audit_time(out.strip()) if code == 0 else None
+    if parsed is None:
+        return None, (f"fixCommit {str(sha)[:12]} date unresolvable; "
+                      "record fixCommittedAt so freshness is provable")
+    return parsed, ""
+
+
+def _skill_scan_stale_problem(entry, label, audited, audited_raw):
+    fix_time, fix_problem = _fix_commit_time(entry)
+    if fix_problem:
+        return f"{label}: {fix_problem}"
+    if audited is None or fix_time is None or audited >= fix_time:
+        return ""
+    sha = str(entry.get("fixCommit")
+              or entry.get("fix_commit") or "")[:12]
+    return (f"{label}: stale audit - auditedAt {audited_raw} "
+            f"predates fix commit {sha or '(recorded)'} "
+            f"({fix_time.date().isoformat()}); re-scan and update "
+            "auditedAt, or appeal with the packet "
+            "(docs/skill-scanners.md) - do not quote this verdict "
+            "as current")
+
+
+def _skill_scan_wording(entry, name, verdict, audited):
+    if not (name and verdict and audited is not None):
+        return ""
+    commit = str(entry.get("auditedCommit")
+                 or entry.get("audited_commit") or "")[:12]
+    return (f"{name}: {verdict} (audited "
+            f"{audited.date().isoformat()}"
+            + (f", commit {commit}" if commit else "") + ")")
+
+
+def _skill_scan_entry_problems(entry, index):
+    """(problems, warnings, dated_wording) for one scanner entry."""
+    if not isinstance(entry, dict):
+        return [f"scanners[{index}] must be an object"], [], ""
+    name = str(entry.get("name") or "").strip()
+    verdict = str(entry.get("verdict") or "").strip()
+    label = name or f"scanners[{index}]"
+    problems = []
+    if not name:
+        problems.append(f"scanners[{index}]: name missing")
+    if not verdict:
+        problems.append(f"{label}: verdict missing")
+    audited_raw = entry.get("auditedAt") or entry.get("audited_at")
+    audited = _parse_audit_time(audited_raw)
+    if audited is None:
+        problems.append(
+            f"{label}: auditedAt missing or not ISO - an undated "
+            "scanner status must never be quoted as current")
+    elif audited > datetime.datetime.now(datetime.timezone.utc):
+        problems.append(f"{label}: auditedAt {audited_raw} is in "
+                        "the future")
+    stale = _skill_scan_stale_problem(
+        entry, label, audited, audited_raw)
+    if stale:
+        problems.append(stale)
+    warnings = _skill_scan_appeal_warnings(entry, label, verdict)
+    wording = _skill_scan_wording(entry, name, verdict, audited)
+    return problems, warnings, wording
+
+
+def _skill_scan_appeal_warnings(entry, label, verdict):
+    flagged = any(word in verdict.lower()
+                  for word in _SKILL_SCAN_FLAGGED)
+    if not flagged:
+        return []
+    appeal = entry.get("appeal")
+    if not isinstance(appeal, dict) or not appeal:
+        return [f"{label}: flagged verdict has no appeal packet "
+                "recorded (appeal.status / appeal.packet); see "
+                "docs/skill-scanners.md"]
+    missing = [key for key in ("status", "packet")
+               if not str(appeal.get(key) or "").strip()]
+    if missing:
+        return [f"{label}: appeal packet missing "
+                + ", ".join(missing)]
+    return []
+
+
+def _skill_scan_trust_problems():
+    """Shipped SKILL.md files must state the trust boundary: a skill
+    that tells the agent never to run what a change supplies is the
+    evidence a scanner appeal stands on."""
+    problems = []
+    for skill_dir in _skill_dirs("skills"):
+        text = (skill_dir / SKILL_MD_NAME).read_text(
+            encoding="utf-8", errors="replace").lower()
+        if not any(marker in text
+                   for marker in _TRUST_BOUNDARY_MARKERS):
+            problems.append(
+                f"{skill_dir.as_posix()}/{SKILL_MD_NAME}: no "
+                "trust-boundary section (state what the skill "
+                "never runs/installs; docs/skill-scanners.md)")
+    return problems
+
+
+def _skill_scan_entries(path):
+    """(entries, error_row) parsed from the audit record."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return None, result("skill-scan", "fail",
+                            f"{path.as_posix()} does not parse "
+                            f"({exc})")
+    entries = data.get("scanners") if isinstance(data, dict) else data
+    if not isinstance(entries, list) or not entries:
+        return None, result("skill-scan", "fail",
+                            f"{path.as_posix()} must carry a "
+                            "non-empty scanners list (name, "
+                            "verdict, auditedAt)")
+    return entries, None
+
+
+def _skill_scan_grade(entries):
+    problems, warnings, wordings = [], [], []
+    for index, entry in enumerate(entries):
+        found, warned, wording = _skill_scan_entry_problems(
+            entry, index)
+        problems += found
+        warnings += warned
+        if wording:
+            wordings.append(wording)
+    names = " ".join(str(e.get("name") or "").lower()
+                     for e in entries if isinstance(e, dict))
+    for needle, guidance in _SKILL_SCAN_REQUIRED:
+        if needle not in names:
+            problems.append(
+                f"pre-publish pair incomplete: no {guidance} "
+                "entry in the audit record")
+    problems += _skill_scan_trust_problems()
+    return problems, warnings, "; ".join(wordings)
+
+
+def check_skill_scan(args):
+    """Skill-scanner flag packet gate (docs/skill-scanners.md)."""
+    if not _skill_scan_opted_in(args):
+        return result("skill-scan", "skip",
+                      "skill-scanner packet not agreed (opt-in); "
+                      f"record {SKILL_SCAN_AUDIT_REL} to opt in "
+                      "(docs/skill-scanners.md)")
+    path = _skill_scan_audit_path()
+    if path is None or not path.is_file():
+        return result("skill-scan", "warn",
+                      "no skill-scanner audit record found; "
+                      "pre-publish run zh skillspector and Snyk "
+                      "agent-scan, then record dated verdicts in "
+                      f"{SKILL_SCAN_AUDIT_REL} "
+                      "(docs/skill-scanners.md)")
+    entries, error = _skill_scan_entries(path)
+    if error is not None:
+        return error
+    problems, warnings, detail = _skill_scan_grade(entries)
+    if problems:
+        return result("skill-scan", "fail",
+                      "; ".join(problems + warnings)
+                      + (f" | dated status: {detail}" if detail
+                         else ""))
+    if warnings:
+        return result("skill-scan", "warn",
+                      "; ".join(warnings)
+                      + f" | dated status: {detail}")
+    return result("skill-scan", "pass",
+                  f"dated status: {detail} ({path.as_posix()})")
+
+
 def cmd_pdf():
     """Manual PDF export of the build report (reportlab; on demand only)."""
     script = find_tool("report_pdf.py", "tools/report_pdf.py")
@@ -3304,6 +4994,85 @@ def cmd_pdf():
     code, out = run(cmd)
     print(out.strip())
     return code
+
+
+
+# --- PR-description attribution (zh pr-description, ST-GIT-10) -----
+# Commit trailers are zh msg territory; PR descriptions are where
+# tools append "Generated with ..." footers that prompt instructions
+# fail to stop. The guide recognizes the footer by default; repos
+# where visible attribution is a cost (shared/employer) set
+# zh.json "pr_attribution": "block" and the line fails the gate.
+_PR_ATTRIBUTION_RES = (
+    re.compile(r"generated (with|by)\b", re.IGNORECASE),
+    re.compile(r"^(co-authored-by|assisted-by|generated-by|"
+               r"made-with)\s*:", re.IGNORECASE),
+    re.compile(r"created (with|by) (claude|copilot|chatgpt|codex|"
+               r"cursor|gemini|aider)\b", re.IGNORECASE),
+)
+
+
+def _pr_attribution_lines(body):
+    """(lineno, text) of AI-attribution lines in a PR body."""
+    hits = []
+    for lineno, line in enumerate(body.splitlines(), 1):
+        stripped = line.strip().lstrip("\U0001F916").strip()
+        if _is_pr_footer(stripped) or any(
+                pattern.search(stripped)
+                for pattern in _PR_ATTRIBUTION_RES):
+            hits.append((lineno, stripped[:80]))
+    return hits
+
+
+def _pr_body(args):
+    """(body, source) from a named file, stdin, or the GitHub
+    event payload; (None, reason) when no body is reachable."""
+    named = getattr(args, "kind", None) or getattr(args, "msg_file", None)
+    if named == "-":
+        return sys.stdin.read(), "stdin"
+    if named:
+        path = pathlib.Path(named)
+        if not path.is_file():
+            return None, f"body file not found: {named}"
+        return path.read_text(encoding="utf-8", errors="ignore"), named
+    event = os.environ.get("GITHUB_EVENT_PATH")
+    if event and pathlib.Path(event).is_file():
+        try:
+            payload = json.loads(pathlib.Path(event).read_text(
+                encoding="utf-8", errors="ignore"))
+        except ValueError:
+            return None, "GitHub event payload does not parse"
+        body = (payload.get("pull_request") or {}).get("body")
+        if isinstance(body, str):
+            return body, "GitHub event payload"
+        return None, "GitHub event payload carries no PR body"
+    return None, ("no PR body source - pass a body file "
+                  "(zh pr-description <file> or - for stdin) or run "
+                  "in CI where GITHUB_EVENT_PATH is set")
+
+
+def check_pr_description(args):
+    """ST-GIT-10: AI-attribution lines in the PR description."""
+    body, source = _pr_body(args)
+    if body is None:
+        return result("pr-description", "skip", source)
+    hits = _pr_attribution_lines(body)
+    if not hits:
+        return result("pr-description", "pass",
+                      f"no AI-attribution line in PR description "
+                      f"({source})")
+    named = "; ".join(f"line {n}: {text}" for n, text in hits[:3])
+    policy = ZH_CONFIG.get("pr_attribution", "warn")
+    if policy == "allow":
+        return result("pr-description", "pass",
+                      f"AI-attribution line present, allowed by "
+                      f"zh.json pr_attribution ({named})")
+    detail = (f"AI-attribution line(s) in PR description "
+              f"(ST-GIT-10): {named} - remove the footer, or set "
+              f'zh.json "pr_attribution": "allow" where visible '
+              f"attribution is welcome")
+    return result("pr-description",
+                  "fail" if policy == "block" else "warn", detail)
 
 
 def check_git(args):
@@ -3581,16 +5350,16 @@ def _claude_permission_warnings(base):
 
 def _codex_permission_warnings(base):
     warnings = []
-    codex = pathlib.Path(".codex/config.toml")
+    codex = pathlib.Path(CODEX_CONFIG_REL)
     if not codex.is_file():
         return warnings
     new_text = codex.read_text(encoding="utf-8", errors="ignore")
-    old_text = _base_text(base, ".codex/config.toml") or ""
+    old_text = _base_text(base, CODEX_CONFIG_REL) or ""
     for needle in ('approval_policy = "never"',
                    'sandbox_mode = "danger-full-access"'):
         if needle in new_text and needle not in old_text:
             warnings.append(
-                f"warn: .codex/config.toml adds {needle} - "
+                f"warn: {CODEX_CONFIG_REL} adds {needle} - "
                 "owner review required (CODEOWNERS)")
     return warnings
 
@@ -3620,6 +5389,171 @@ def _stealth_local_files(files):
     return ignored - tracked
 
 
+_SECRET_ENV_RE = re.compile(
+    r"(TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE[_-]?KEY)",
+    re.IGNORECASE)
+_PIPE_SHELL_RE = re.compile(
+    r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b")
+_RUNNER_COMMANDS = ("npx", "uvx", "pipx", "bunx", "pnpx")
+
+
+def _json_file(rel):
+    """Parsed JSON dict, None when absent, 'invalid' when broken."""
+    path = pathlib.Path(rel)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError:
+        return "invalid"
+    return data if isinstance(data, dict) else "invalid"
+
+
+def _mcp_env_problems(rel, name, spec):
+    problems = []
+    env = spec.get("env") or {}
+    if not isinstance(env, dict):
+        return problems
+    for key, value in sorted(env.items()):
+        text = str(value)
+        if (_SECRET_ENV_RE.search(str(key)) and text
+                and "${" not in text):
+            problems.append(
+                f"{rel} MCP server {name} carries a literal "
+                f"{key} value - reference the environment "
+                "(${VAR}), never commit the secret")
+    return problems
+
+
+def _mcp_server_warnings(rel, name, spec, command, args):
+    warnings = []
+    base = pathlib.PurePosixPath(command.replace("\\", "/")).name
+    if base in _RUNNER_COMMANDS and not any(
+            "@" in a or "==" in a for a in args):
+        warnings.append(
+            f"warn: {rel} MCP server {name} runs unpinned via "
+            f"{base} - pin the package version so the server "
+            "cannot change under review")
+    if base in ("sh", "bash", "zsh", "powershell", "pwsh") \
+            and any(a in ("-c", "-Command") for a in args):
+        warnings.append(
+            f"warn: {rel} MCP server {name} runs a shell "
+            "command line - prefer a direct executable")
+    url = str(spec.get("url", ""))
+    if url.startswith(HTTP_SCHEME) and not url.startswith(
+            (HTTP_SCHEME + "localhost", HTTP_SCHEME + "127.0.0.1")):
+        warnings.append(
+            f"warn: {rel} MCP server {name} uses plain http "
+            f"({url[:80]}) - credentials and tool calls travel "
+            "unencrypted")
+    return warnings
+
+
+def _mcp_server_audit(rel, name, spec):
+    args = [str(a) for a in spec.get("args") or []
+            if isinstance(a, (str, int))]
+    command = str(spec.get("command", ""))
+    problems = []
+    if _PIPE_SHELL_RE.search(" ".join([command, *args])):
+        problems.append(
+            f"{rel} MCP server {name} pipes a download into a "
+            "shell - install-time remote code execution")
+    problems += _mcp_env_problems(rel, name, spec)
+    warnings = _mcp_server_warnings(rel, name, spec, command, args)
+    return problems, warnings
+
+
+def _mcp_audit(rel):
+    """Standing audit of one MCP config: (problems, warnings)."""
+    data = _json_file(rel)
+    if data is None:
+        return [], []
+    if data == "invalid":
+        return [f"{rel} is not valid JSON - agents may silently "
+                "ignore or misread the MCP config"], []
+    raw = data.get("mcpServers") or data.get("servers") or {}
+    if not isinstance(raw, dict):
+        return [f"{rel} mcpServers is not an object"], []
+    problems, warnings = [], []
+    for name, spec in sorted(raw.items()):
+        if isinstance(spec, dict):
+            found_p, found_w = _mcp_server_audit(rel, name, spec)
+            problems += found_p
+            warnings += found_w
+    return problems, warnings
+
+
+def _hook_command_problems(rel, node):
+    problems = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "command" and isinstance(value, str) \
+                    and _PIPE_SHELL_RE.search(value):
+                problems.append(
+                    f"{rel} hook pipes a download into a shell - "
+                    "install-time remote code execution")
+            problems += _hook_command_problems(rel, value)
+    elif isinstance(node, list):
+        for item in node:
+            problems += _hook_command_problems(rel, item)
+    return problems
+
+
+def _claude_settings_audit():
+    rel = CLAUDE_SETTINGS_REL
+    data = _json_file(rel)
+    if data is None:
+        return [], []
+    if data == "invalid":
+        return [f"{rel} is not valid JSON - permission and hook "
+                "settings may be silently ignored"], []
+    problems = _hook_command_problems(rel, data.get("hooks") or {})
+    warnings = []
+    perms = data.get("permissions") or {}
+    allow = perms.get("allow") or []
+    for entry in allow if isinstance(allow, list) else []:
+        if str(entry).strip() in ("*", "Bash", "Bash(*)", "Bash(**)"):
+            problems.append(
+                f"{rel} permissions.allow grants {entry!r} - "
+                "unscoped shell access for every agent session")
+    if perms.get("defaultMode") == "bypassPermissions":
+        problems.append(
+            f"{rel} sets permissions.defaultMode to "
+            "bypassPermissions - committed config must not disable "
+            "approval for every clone")
+    if data.get("enableAllProjectMcpServers") is True:
+        warnings.append(
+            f"warn: {rel} enableAllProjectMcpServers trusts every "
+            "committed MCP server without per-server approval")
+    return problems, warnings
+
+
+def _standing_agent_audit():
+    """Audit what is committed now, not only what changed vs base:
+    a dangerous server or permission merged before this gate (or
+    copied in wholesale) is still an execution surface."""
+    problems, warnings = [], []
+    for rel in (MCP_JSON_NAME, ".cursor/mcp.json"):
+        found_p, found_w = _mcp_audit(rel)
+        problems += found_p
+        warnings += found_w
+    found_p, found_w = _claude_settings_audit()
+    problems += found_p
+    warnings += found_w
+    codex = pathlib.Path(CODEX_CONFIG_REL)
+    if codex.is_file():
+        text = codex.read_text(encoding="utf-8", errors="ignore")
+        for needle in ('approval_policy = "never"',
+                       'sandbox_mode = "danger-full-access"'):
+            if needle in text:
+                warnings.append(
+                    f"warn: {CODEX_CONFIG_REL} carries {needle} - "
+                    "committed config disables approval/sandbox "
+                    "for every clone")
+    return problems, warnings
+
+
 def check_agent_config(args):
     """Agent-config security: hidden instructions fail; execution-
     surface changes vs the base ref warn by name for owner review."""
@@ -3646,11 +5580,11 @@ def check_agent_config(args):
         if not _agent_allowlisted(rel):
             problems += _invisible_findings(rel, text)
         problems += _instruction_comment_findings(rel, text)
-    if getattr(args, "staged", False):
-        base, degraded = "HEAD", False
-    else:
-        base, degraded = _health_base_ref(getattr(args, "base", None))
-    warnings = (_mcp_diff_warnings(base) + _hook_diff_warnings(base)
+    base, degraded = _effective_base(args)
+    audit_problems, audit_warnings = _standing_agent_audit()
+    problems += audit_problems
+    warnings = (audit_warnings + _mcp_diff_warnings(base)
+                + _hook_diff_warnings(base)
                 + _permission_diff_warnings(base))
     scope = f"{len(files)} agent-config file(s) scanned"
     if stealth:
@@ -3750,6 +5684,9 @@ def _is_reason(text):
     a bare rule list. Two words minimum: 'legacy' alone explains
     nothing a reviewer can act on."""
     prose = (text or "").strip(_REASON_SEPARATORS)
+    # An expiry token is a date, not a justification: strip it so
+    # "zh-expires: 2999-01-01" alone never reads as a reason.
+    prose = re.sub(r"zh-expires\s*:\s*\S+", "", prose)
     prose = re.sub(r"\*/\s*$", "", prose).strip(_REASON_SEPARATORS)
     return len([w for w in prose.split() if any(c.isalnum()
                                                 for c in w)]) >= 2
@@ -4093,8 +6030,7 @@ def _exemption_governance_problems(args):
     if not pathlib.Path(TYPE_EXEMPTIONS_REL).is_file():
         return []
     entries, problems = _type_exemptions()
-    base_arg = "HEAD" if getattr(args, "staged", False) else \
-        getattr(args, "base", None)
+    base_arg = _effective_base(args)[0]
     return problems + _exemption_ratchet_problems(entries, base_arg)
 
 
@@ -4104,7 +6040,7 @@ def _governance_changed(args):
     untracked files counting as fully changed."""
     if getattr(args, "staged", False):
         return _changed_lines(True), "HEAD", False
-    base, degraded = _health_base_ref(getattr(args, "base", None))
+    base, degraded = _effective_base(args)
     code, out = run(["git", "-c", GIT_QUOTEPATH, "diff", "-U0",
                      "--no-color", base])
     changed = _parse_diff_hunks(out) if code == 0 else {}
@@ -4218,6 +6154,17 @@ def _baseline_bootstrap_health(args):
         reasons = {}
     reasons["health"] = args.reason
     data["reasons"] = reasons
+    expires = str(getattr(args, "expires", "") or "").strip()
+    if expires:
+        if _expiry_state(
+                expires, datetime.date.min)[0] == "invalid":
+            return result("baseline", "fail",
+                          "--expires must be a YYYY-MM-DD date")
+        expiries = data.get("expiries")
+        if not isinstance(expiries, dict):
+            expiries = {}
+        expiries["health"] = expires
+        data["expiries"] = expiries
     root = pathlib.Path.cwd().resolve()
     path = (root / BASELINE_REL).resolve()
     if root not in path.parents:
@@ -4315,7 +6262,7 @@ def _baseline_add(args):
             "baseline", "fail",
             "usage: zh baseline add <check> <file> <rule> "
             "<count> --reason \"why this debt is "
-            "grandfathered\"")
+            "grandfathered\" [--expires YYYY-MM-DD]")
     check, file, rule = str(rest[0]), str(rest[1]), str(rest[2])
     if _is_tracked_artifact(file):
         return result(
@@ -4329,11 +6276,21 @@ def _baseline_add(args):
     if count < 0:
         return result("baseline", "fail",
                       "count must be a non-negative integer")
+    expires = str(getattr(args, "expires", "") or "").strip()
+    if expires and _expiry_state(
+            expires, datetime.date.min)[0] == "invalid":
+        return result("baseline", "fail",
+                      "--expires must be a YYYY-MM-DD date")
     data = _load_baseline_data()
     entries = [e for e in _baseline_entries(data)
                if _baseline_entry_key(e) != (check, file, rule)]
-    entries.append({"check": check, "file": file, "rule": rule,
-                    "count": count, "reason": args.reason})
+    entry = {"check": check, "file": file, "rule": rule,
+             "count": count, "reason": args.reason,
+             "fingerprint": _baseline_fingerprint(
+                 check, file, rule)}
+    if expires:
+        entry["expires"] = expires
+    entries.append(entry)
     data.setdefault("version", 1)
     data["entries"] = sorted(entries, key=_baseline_entry_key)
     root = pathlib.Path.cwd().resolve()
@@ -4347,6 +6304,1657 @@ def _baseline_add(args):
     return result("baseline", "pass",
                   f"recorded {check} {file} {rule} {count} "
                   f"in {BASELINE_REL}")
+
+
+# --- Gate semantics: hold-the-line (zh gate-semantics) ------------
+#
+# zh suppressions judges the diff (new suppressions carry a reason);
+# this gate judges the standing contract the diff leaves behind
+# (ST-GATE-07). Every suppression carrier zh actually has - inline
+# suppressions in code, baseline.json counts/entries/health pins,
+# and type-exemptions.txt entries - must carry a reason and an
+# expiry date, so grandfathered debt is a dated decision, never a
+# permanent park: an expired suppression fails, a missing reason
+# or expiry warns or fails per zh.json gate_semantics.missing
+# (default warn, so adoption is a sweep the repo schedules, not a
+# surprise red build). zh.json has no suppression list and there
+# is no zh-suppress token to grade; zh.json gate_semantics is the
+# config, not a fourth carrier. Baseline fingerprints are stable
+# by construction (check/file/rule/normalized context, never a
+# line number or volatile text), so moving code does not re-raise
+# grandfathered debt. Hold-the-line ceilings
+# (gate_semantics.max_warnings and gate_semantics.ceilings per
+# check) cap the recorded warning debt in baseline.json - zh has
+# no persisted warning ledger, the baseline counts are that
+# record - and a ceiling may only ratchet down vs the base ref.
+# Opt-in, default off: direct zh gate-semantics always runs; in
+# pr it skips until a gate_semantics block is declared
+# (docs/gate-semantics.md).
+
+_GATE_SEMANTICS_KEYS = {"enabled", "missing", "max_warnings",
+                        "ceilings"}
+_GATE_POSITION = (
+    "position: suppressions and baseline debt carry a reason and "
+    "an expiry date, fingerprints ignore line numbers, and "
+    "warning ceilings only ratchet down (docs/gate-semantics.md)")
+_ZH_EXPIRES_RE = re.compile(r"zh-expires\s*:\s*(\S+)")
+_FINGERPRINT_LINE_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
+_FINGERPRINT_DATE_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b")
+_FINGERPRINT_HASH_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def _gate_ceiling_value(value):
+    """A ceiling is a non-negative int (bool is not an int here),
+    or None when the declared value is not one."""
+    if isinstance(value, int) and not isinstance(value, bool) \
+            and value >= 0:
+        return value
+    return None
+
+
+def _gate_semantics_config(config=None):
+    """(cfg, problems) from zh.json gate_semantics. Absent block
+    is the opt-out; a declared-but-malformed block is a named
+    problem, never silently ignored (a typo must not disable or
+    loosen the gate by accident)."""
+    cfg = {"declared": False, "enabled": False, "missing": "warn",
+           "max_warnings": None, "ceilings": {}}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("gate_semantics") \
+        if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ["zh.json gate_semantics must be an object "
+                     "like {\"missing\": \"warn\", "
+                     "\"max_warnings\": 0, \"ceilings\": {}}"]
+    problems = []
+    unknown = sorted(set(block) - _GATE_SEMANTICS_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json gate_semantics has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: ceilings, enabled, "
+            "max_warnings, missing)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json gate_semantics.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    missing = block.get("missing", "warn")
+    if missing not in ("warn", "fail"):
+        problems.append('zh.json gate_semantics.missing must be '
+                        '"warn" or "fail"')
+    else:
+        cfg["missing"] = missing
+    if "max_warnings" in block:
+        ceiling = _gate_ceiling_value(block["max_warnings"])
+        if ceiling is None:
+            problems.append(
+                "zh.json gate_semantics.max_warnings must be a "
+                "non-negative integer")
+        else:
+            cfg["max_warnings"] = ceiling
+    _gate_ceilings(block.get("ceilings", {}), cfg, problems)
+    return cfg, problems
+
+
+def _gate_ceilings(ceilings, cfg, problems):
+    if not isinstance(ceilings, dict):
+        problems.append("zh.json gate_semantics.ceilings must be "
+                        "an object mapping check names to "
+                        "non-negative integers")
+        return
+    for name in sorted(ceilings):
+        ceiling = _gate_ceiling_value(ceilings[name])
+        if ceiling is None:
+            problems.append(
+                f"zh.json gate_semantics.ceilings.{name} "
+                "must be a non-negative integer")
+        else:
+            cfg["ceilings"][str(name)] = ceiling
+
+
+def _expiry_state(value, today):
+    """("ok"|"missing"|"invalid"|"expired", date-text) for an
+    expiry value. Expired is strictly before today: expiring
+    today still holds, like the flaky quarantine."""
+    text = str(value or "").strip().strip(".,;)\"'")
+    if not text:
+        return "missing", ""
+    try:
+        expiry = datetime.date.fromisoformat(text)
+    except ValueError:
+        return "invalid", text
+    return ("expired" if expiry < today else "ok"), text
+
+
+def _expiry_finding(label, value, today, fails, missing, hint):
+    """Route one expiry to fails (expired/invalid, always) or
+    missing (absent; severity is the repo's config choice)."""
+    state, text = _expiry_state(value, today)
+    if state == "missing":
+        missing.append(f"{label} has no expiry date "
+                       f"({_SUPPRESSION_RULE}: {hint})")
+    elif state == "invalid":
+        fails.append(f"{label} expiry '{text}' is not a "
+                     f"YYYY-MM-DD date ({_SUPPRESSION_RULE})")
+    elif state == "expired":
+        fails.append(f"{label} expired {text} - fix the debt, "
+                     "remove the suppression, or renew it with "
+                     f"a reason ({_SUPPRESSION_RULE})")
+
+
+def _is_file_line_token(token):
+    """True for a path:line or path:line:col token, judged by
+    splitting on colons - no regex, no backtracking."""
+    parts = token.rstrip(".,;)").split(":")
+    if len(parts) not in (2, 3) or not parts[0]:
+        return False
+    return all(part.isdigit() for part in parts[1:])
+
+
+def _normalize_fingerprint_context(context):
+    """Context with volatile text removed: line numbers (bare
+    and file:line), dates/timestamps and hex hashes never enter
+    a fingerprint, and whitespace collapses, so moving or
+    re-indenting code keeps the same fingerprint."""
+    text = str(context or "")
+    # Location is volatile as a whole: file:line and bare line
+    # numbers drop out, the code that remains is the identity.
+    text = " ".join(
+        token for token in text.split()
+        if not _is_file_line_token(token))
+    text = _FINGERPRINT_LINE_RE.sub("", text)
+    text = _FINGERPRINT_DATE_RE.sub("<date>", text)
+    text = _FINGERPRINT_HASH_RE.sub("<hash>", text)
+    return " ".join(text.split())
+
+
+def _baseline_fingerprint(check, file, rule, context=""):
+    """Stable identity of one grandfathered finding:
+    sha256 over check/file/rule/normalized context. No line
+    number, no count, no reason, no expiry - editing those, or
+    moving the code within the file, keeps the fingerprint."""
+    normalized_file = str(file).replace("\\", "/")
+    if normalized_file.startswith("./"):
+        normalized_file = normalized_file[2:]
+    payload = "\0".join((
+        str(check), normalized_file, str(rule),
+        _normalize_fingerprint_context(context)))
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return f"sha256:{digest[:16]}"
+
+
+def _baseline_entry_fingerprint(entry):
+    check, file, rule = _baseline_entry_key(entry)
+    return _baseline_fingerprint(
+        check, file, rule, entry.get("context", ""))
+
+
+def _gate_source_files():
+    """Whole-repo sources for the inline scan. Test sources are
+    excluded: fixtures deliberately contain suppression shapes
+    as data, and grading them would punish the suite for
+    testing the gate; zh suppressions still grades a test file
+    the diff touches."""
+    found = []
+    skip = _ARCH_SKIP_DIRS_LOWER | set(_AGENT_DIRS)
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in skip]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if pathlib.PurePosixPath(rel).suffix.lower() \
+                    not in _SUPPRESSION_SUFFIXES:
+                continue
+            if rel in _VENDORED_TOOL_FILES or rel.startswith(
+                    _SUPPRESSION_SKIP_PREFIXES) \
+                    or _is_test_source(rel):
+                continue
+            found.append(rel)
+    return sorted(found)
+
+
+def _inline_suppression_scope(lines, lineno, window=1):
+    """Text an expiry token may live in: the suppression line,
+    the comment block directly above it (reason line plus
+    expiry line), and (SuppressMessage) the attribute window
+    below."""
+    start = max(lineno - 3, 0)
+    return "\n".join(lines[start:lineno - 1 + window])
+
+
+def _py_inline_suppressions(path, lines):
+    records = []
+    for lineno, comment in sorted(
+            _comment_text_by_line(path).items()):
+        labels = []
+        if _MYPY_IGNORE_ERRORS_RE.search(comment):
+            labels.append("# mypy: ignore-errors")
+        if _NOQA_RE.search(comment):
+            labels.append("# noqa")
+        if _TYPE_IGNORE_RE.search(comment):
+            labels.append("type ignore")
+        if _NOSONAR_RE.search(comment):
+            labels.append("NOSONAR")
+        records.extend(
+            (lineno, label,
+             _inline_suppression_scope(lines, lineno))
+            for label in labels)
+    return records
+
+
+def _cs_inline_suppressions(lines):
+    records = []
+    for lineno, line in enumerate(lines, 1):
+        if _PRAGMA_DISABLE_RE.match(line):
+            records.append(
+                (lineno, "#pragma warning disable",
+                 _inline_suppression_scope(lines, lineno)))
+        if _SUPPRESS_MESSAGE_RE.search(line):
+            records.append(
+                (lineno, "SuppressMessage",
+                 _inline_suppression_scope(lines, lineno, 4)))
+        match = _NOSONAR_RE.search(line)
+        if match and "//" in line[:match.start()]:
+            records.append(
+                (lineno, "NOSONAR",
+                 _inline_suppression_scope(lines, lineno)))
+    return records
+
+
+def _js_inline_suppressions(lines):
+    records = []
+    for lineno, line in enumerate(lines, 1):
+        scope = _inline_suppression_scope(lines, lineno)
+        match = _ESLINT_DISABLE_RE.search(line)
+        if match and _in_js_comment(line, match.start()):
+            records.append(
+                (lineno, "eslint/stylelint disable", scope))
+        match = _TS_SUPPRESSION_RE.search(line)
+        if match and _in_js_comment(line, match.start()):
+            kind = next((k for k in _TS_KINDS
+                         if line[match.end():].startswith(k)),
+                        None)
+            if kind is not None:
+                records.append((lineno, f"@ts-{kind}", scope))
+        match = _NOSONAR_RE.search(line)
+        if match and _in_js_comment(line, match.start()):
+            records.append((lineno, "NOSONAR", scope))
+    return records
+
+
+def _inline_suppressions(path, lines):
+    suffix = pathlib.Path(path).suffix.lower()
+    if suffix in _PY_SUFFIXES:
+        return _py_inline_suppressions(path, lines)
+    if suffix in _CS_SUFFIXES:
+        return _cs_inline_suppressions(lines)
+    return _js_inline_suppressions(lines)
+
+
+def _gate_inline_findings(today):
+    """(fails, missing, suppressions, files) for inline
+    suppressions across the repo. Reason/blanket grading reuses
+    the diff gate's own problems on every line, so the two
+    gates can never disagree on what a reason is; blanket
+    forms fail outright, a missing reason follows the config
+    severity, and expiry is graded here."""
+    fails, missing = [], []
+    suppressions = 0
+    files = _gate_source_files()
+    for path in files:
+        try:
+            lines = pathlib.Path(path).read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for problem in _suppression_file_problems(
+                path, set(range(1, len(lines) + 1))):
+            if "blanket" in problem:
+                fails.append(problem)
+            else:
+                missing.append(problem)
+        for lineno, label, scope in _inline_suppressions(
+                path, lines):
+            suppressions += 1
+            match = _ZH_EXPIRES_RE.search(scope)
+            _expiry_finding(
+                f"{path}:{lineno} {label} suppression",
+                match.group(1) if match else "", today,
+                fails, missing,
+                "add zh-expires: YYYY-MM-DD on the line or in "
+                "the comment block above")
+    return fails, missing, suppressions, len(files)
+
+
+def _gate_baseline_entry_findings(entries, reasons, today,
+                                  fails, missing):
+    seen_keys = set()
+    seen_fingerprints = {}
+    for entry in entries:
+        shape = _baseline_entry_shape(entry)
+        if shape:
+            fails.append(shape)
+            continue
+        check, file, rule = _baseline_entry_key(entry)
+        label = f"{BASELINE_REL} entry {check} {file} {rule}"
+        if (check, file, rule) in seen_keys:
+            fails.append(f"{label} is a duplicate entry "
+                         f"({_SUPPRESSION_RULE})")
+            continue
+        seen_keys.add((check, file, rule))
+        reason = str(entry.get("reason", "")) or str(
+            reasons.get(f"{check}:{file}:{rule}", ""))
+        if entry.get("count", 0) > 0 and not _is_reason(reason):
+            missing.append(
+                f"{label} has no reason ({_SUPPRESSION_RULE}: "
+                "add \"reason\" to the entry)")
+        if entry.get("count", 0) > 0:
+            _expiry_finding(
+                label, entry.get("expires", ""), today,
+                fails, missing,
+                "add \"expires\": \"YYYY-MM-DD\" to the entry")
+        _gate_fingerprint_findings(
+            entry, label, seen_fingerprints, fails, missing)
+
+
+def _gate_fingerprint_findings(entry, label, seen, fails,
+                               missing):
+    """A declared fingerprint must recompute exactly: a stale
+    or hand-edited one means the entry no longer names the
+    debt it grandfathers. Context without a fingerprint asks
+    for the stamp zh baseline add writes."""
+    declared = str(entry.get("fingerprint", "") or "")
+    computed = _baseline_entry_fingerprint(entry)
+    if declared and declared != computed:
+        fails.append(
+            f"{label} fingerprint {declared} does not match "
+            f"the stable fingerprint {computed} "
+            f"({_SUPPRESSION_RULE}: fingerprints cover "
+            "check/file/rule/context only, never line numbers; "
+            "re-record the entry with zh baseline add)")
+    elif not declared and entry.get("context"):
+        missing.append(
+            f"{label} declares context but no fingerprint "
+            f"({_SUPPRESSION_RULE}: record \"fingerprint\": "
+            f"\"{computed}\")")
+    if declared:
+        if declared in seen:
+            fails.append(
+                f"{label} fingerprint duplicates "
+                f"{seen[declared]} ({_SUPPRESSION_RULE}: the "
+                "same debt recorded twice)")
+        else:
+            seen[declared] = label
+
+
+def _gate_baseline_counts(counts, reasons, expiries, today,
+                          actual, fails, missing):
+    for name in sorted(counts):
+        count = counts[name]
+        if _gate_ceiling_value(count) is None:
+            fails.append(f"{BASELINE_REL} count for {name} is "
+                         f"not a non-negative integer "
+                         f"({_SUPPRESSION_RULE})")
+            continue
+        actual[name] = count
+        if count <= 0:
+            continue
+        if not _is_reason(str(reasons.get(name, ""))):
+            missing.append(
+                f"{BASELINE_REL} {name} baseline has no reason "
+                f"({_SUPPRESSION_RULE}: add \"reasons\": "
+                f"{{\"{name}\": \"why this debt is "
+                "grandfathered\"}})")
+        _expiry_finding(
+            f"{BASELINE_REL} {name} baseline",
+            expiries.get(name, ""), today, fails, missing,
+            f"add \"expiries\": {{\"{name}\": "
+            "\"YYYY-MM-DD\"}}")
+
+
+def _gate_baseline_findings(today):
+    """(fails, missing, actual, total, entries, graded) for
+    baseline.json. actual is the recorded warning debt per
+    check (counts, falling back to entry sums like
+    _baseline_covers); total never double-counts both; graded
+    counts every debt record judged (entries, counts, health
+    pins) so a counts-only baseline is graded, not skipped."""
+    path = pathlib.Path(BASELINE_REL)
+    if not path.is_file():
+        return [], [], {}, 0, 0, 0
+    counts, reasons, entries, error = _parse_baseline_text(
+        path.read_text(encoding="utf-8", errors="ignore"))
+    if error:
+        return ([f"{BASELINE_REL} {error} "
+                 f"({_SUPPRESSION_RULE}: a corrupt baseline "
+                 "grandfathers nothing)"], [], {}, 0, 0, 0)
+    data = _load_baseline_data()
+    expiries = data.get("expiries")
+    expiries = expiries if isinstance(expiries, dict) else {}
+    fails, missing = [], []
+    actual = {}
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(
+                entry.get("count"), int) and not isinstance(
+                entry.get("count"), bool):
+            check = str(entry.get("check", ""))
+            actual[check] = actual.get(check, 0) + entry["count"]
+    _gate_baseline_counts(counts, reasons, expiries, today,
+                          actual, fails, missing)
+    health_pins = data.get("health_pins")
+    if isinstance(health_pins, dict) and health_pins:
+        _expiry_finding(
+            f"{BASELINE_REL} health baseline",
+            expiries.get("health", ""), today, fails, missing,
+            "add \"expiries\": {\"health\": \"YYYY-MM-DD\"} or "
+            "re-run zh baseline bootstrap-health --expires")
+    _gate_baseline_entry_findings(
+        entries, reasons, today, fails, missing)
+    total = sum(counts[name] for name in counts
+                if _gate_ceiling_value(counts[name]) is not None) \
+        if counts else sum(actual.values())
+    graded = len(entries) + len(counts) + (
+        1 if isinstance(health_pins, dict) and health_pins
+        else 0)
+    return fails, missing, actual, total, len(entries), graded
+
+
+def _gate_exemption_findings(today):
+    """(fails, missing, count) for type-exemptions.txt: the
+    reason rule already exists there; expiry joins it as a
+    zh-expires token in the reason comment."""
+    entries, problems = _type_exemptions()
+    fails, missing = [], list(problems)
+    for exempt_path in sorted(entries):
+        if entries[exempt_path] and not _is_reason(
+                entries[exempt_path]):
+            missing.append(
+                f"{TYPE_EXEMPTIONS_REL} exemption {exempt_path} "
+                f"has no reason ({_SUPPRESSION_RULE}: an expiry "
+                "date alone is not a justification)")
+        match = _ZH_EXPIRES_RE.search(entries[exempt_path])
+        _expiry_finding(
+            f"{TYPE_EXEMPTIONS_REL} exemption {exempt_path}",
+            match.group(1) if match else "", today,
+            fails, missing,
+            "add zh-expires: YYYY-MM-DD to the reason comment")
+    return fails, missing, len(entries)
+
+
+def _gate_ceiling_findings(cfg, actual, total):
+    """Hold-the-line: recorded debt above a declared ceiling
+    fails. A ceiling for a check with no recorded debt holds
+    at zero."""
+    fails = []
+    if cfg["max_warnings"] is not None \
+            and total > cfg["max_warnings"]:
+        fails.append(
+            f"hold-the-line: {total} recorded warning(s) in "
+            f"{BASELINE_REL} above gate_semantics.max_warnings "
+            f"ceiling {cfg['max_warnings']} "
+            f"({_SUPPRESSION_RULE}: fix debt or shrink the "
+            "baseline; the ceiling only ratchets down)")
+    for name in sorted(cfg["ceilings"]):
+        ceiling = cfg["ceilings"][name]
+        count = actual.get(name, 0)
+        if count > ceiling:
+            fails.append(
+                f"hold-the-line: {name} recorded warnings "
+                f"{count} above gate_semantics.ceilings "
+                f"ceiling {ceiling} ({_SUPPRESSION_RULE}: fix "
+                f"{name} debt or shrink its baseline; the "
+                "ceiling only ratchets down)")
+    return fails
+
+
+def _gate_base_ceilings(args):
+    """(ceilings, base) recorded at the base ref, or (None,
+    base) when no ceiling is determinable there: no zh.json,
+    no gate_semantics block, or a malformed one. Adoption of
+    the first ceiling is allowed; only raising or removing a
+    recorded one fails."""
+    base, _degraded = _effective_base(args)
+    text = _base_text(base, ZH_JSON_NAME)
+    if text is None:
+        return None, base
+    try:
+        config = json.loads(text)
+    except ValueError:
+        return None, base
+    cfg, problems = _gate_semantics_config(config)
+    if problems or not cfg["declared"]:
+        return None, base
+    ceilings = dict(cfg["ceilings"])
+    if cfg["max_warnings"] is not None:
+        ceilings["max_warnings"] = cfg["max_warnings"]
+    return ceilings, base
+
+
+def _gate_ratchet_findings(args, cfg):
+    """(fails, note): a ceiling may only ratchet down vs the
+    base ref. Raising one, or removing one while the gate
+    stays declared, fails; deleting the whole block is the
+    reviewed opt-out and is visible in the config diff."""
+    current = dict(cfg["ceilings"])
+    if cfg["max_warnings"] is not None:
+        current["max_warnings"] = cfg["max_warnings"]
+    if not current and not cfg["declared"]:
+        return [], ""
+    recorded, base = _gate_base_ceilings(args)
+    if recorded is None:
+        if current:
+            return [], (f"ceiling ratchet not determinable vs "
+                        f"{base} (no ceiling recorded there; "
+                        "first ceiling adopted)")
+        return [], ""
+    fails = []
+    for name in sorted(recorded):
+        before = recorded[name]
+        now = current.get(name)
+        label = ("gate_semantics.max_warnings"
+                 if name == "max_warnings" else
+                 f"gate_semantics.ceilings.{name}")
+        if now is None:
+            fails.append(
+                f"hold-the-line: {label} ceiling {before} "
+                f"recorded at {base} was removed "
+                f"({_SUPPRESSION_RULE}: ceilings only ratchet "
+                "down; restore it or lower it)")
+        elif now > before:
+            fails.append(
+                f"hold-the-line: {label} ceiling raised "
+                f"{before} -> {now} vs {base} "
+                f"({_SUPPRESSION_RULE}: ceilings only ratchet "
+                "down; fix debt instead of raising the line)")
+    return fails, ""
+
+
+def _gate_semantics_relevant(name):
+    return (pathlib.Path(name).suffix.lower()
+            in _SUPPRESSION_SUFFIXES
+            or name in (BASELINE_REL, TYPE_EXEMPTIONS_REL,
+                        ZH_JSON_NAME))
+
+
+def check_gate_semantics(args):
+    """Gate semantics (docs/gate-semantics.md): every standing
+    suppression carries a reason and an expiry, baseline
+    fingerprints are line-number stable, and warning ceilings
+    hold the line and only ratchet down. Opt-in, default off
+    in composites; direct zh gate-semantics always runs."""
+    cfg, problems = _gate_semantics_config()
+    if problems:
+        return result("gate-semantics", "fail",
+                      "; ".join(problems))
+    if getattr(args, "command", None) != "gate-semantics" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "gate-semantics", "skip",
+            "gate semantics not agreed (opt-in, default off); "
+            "declare zh.json gate_semantics to grade it in pr; "
+            + _GATE_POSITION)
+    if not _staged_relevant(args, _gate_semantics_relevant):
+        return result(
+            "gate-semantics", "skip",
+            "no code, baseline, exemptions or zh.json staged "
+            "(whole-repo run still grades gate semantics)")
+    today = datetime.datetime.now(
+        datetime.timezone.utc).date()
+    fails, missing, inline, files = _gate_inline_findings(today)
+    base_fails, base_missing, actual, total, entries, \
+        baseline_graded = _gate_baseline_findings(today)
+    exempt_fails, exempt_missing, exemptions = \
+        _gate_exemption_findings(today)
+    fails += base_fails + exempt_fails
+    missing += base_missing + exempt_missing
+    fails += _gate_ceiling_findings(cfg, actual, total)
+    ratchet_fails, ratchet_note = _gate_ratchet_findings(
+        args, cfg)
+    fails += ratchet_fails
+    graded = inline + baseline_graded + exemptions
+    ceilings = len(cfg["ceilings"]) + (
+        1 if cfg["max_warnings"] is not None else 0)
+    if not graded and not ceilings and not fails \
+            and not missing:
+        return result(
+            "gate-semantics", "skip",
+            "no inline suppressions, baseline entries, type "
+            "exemptions or ceilings to grade; "
+            + _GATE_POSITION)
+    if cfg["missing"] == "fail":
+        fails += missing
+        missing = []
+    summary = (
+        f"{inline} inline suppression(s) in {files} file(s), "
+        f"{entries} baseline entr"
+        f"{'y' if entries == 1 else 'ies'}, {exemptions} type "
+        f"exemption(s), {total} recorded warning(s), "
+        f"{ceilings} ceiling(s) ({_SUPPRESSION_RULE})")
+    if ratchet_note:
+        summary += f"; {ratchet_note}"
+    parts = (fails + missing)[:20]
+    extra = len(fails) + len(missing) - 20
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    parts.append(summary)
+    if fails:
+        return result("gate-semantics", "fail",
+                      "; ".join(parts))
+    if missing:
+        return result("gate-semantics", "warn",
+                      "; ".join(parts))
+    parts.insert(0, "gate semantics hold: every suppression "
+                    "carries a reason and a live expiry")
+    return result("gate-semantics", "pass", "; ".join(parts))
+
+
+
+# --- Resolver binding (zh resolver) ---------------------------------
+#
+# zh deps grades Python declared-vs-imported truth and lockfile
+# freshness; zh health grades pin age. This gate grades the binding
+# between a manifest and the exact artifact a restore/install will
+# fetch, across NuGet, npm and Python (ST-DEP-07, ST-DEP-09,
+# ST-BUILD-02, ST-BUILD-04, ST-FE-DEP-03): which feed/registry may
+# answer for a package, whether a committed lockfile pins the
+# resolution and still matches the manifest, whether CI restores
+# in locked mode (dotnet --locked-mode, npm ci), and whether any
+# credential or plain-http endpoint is committed beside the
+# manifest. Everything is static and offline: files are parsed,
+# never restored, installed or fetched, and no resolver binary
+# (dotnet, npm, uv, pip) runs - a lockfile is judged against the
+# manifest text, so a stale lock fails here instead of in CI.
+# Floating declarations (NuGet 1.*, npm ^1.0.0/latest, Python
+# >=1.0) warn: the lock binds today, the declaration still invites
+# drift on the next lock regeneration (ST-BUILD-02). Opt-in,
+# default off: direct zh resolver always runs; in pr it skips
+# until a resolver block is declared in zh.json
+# (docs/resolver.md).
+
+_RESOLVER_KEYS = {"enabled"}
+_RESOLVER_POSITION = (
+    "position: resolution is bound before it runs - NuGet source "
+    "mapping per feed (ST-DEP-09), committed lockfiles matching "
+    "their manifests and CI restoring locked (ST-DEP-07, "
+    "ST-FE-DEP-03), exact pins over floating versions "
+    "(ST-BUILD-02), no cleartext feed credentials or http "
+    "registries (ST-BUILD-04); static and offline, no restore "
+    "or install runs (docs/resolver.md)")
+_RESOLVER_RULES = "ST-DEP-07/ST-DEP-09/ST-BUILD-02/ST-FE-DEP-03"
+_NPM_DEP_SECTIONS = ("dependencies", "devDependencies",
+                     "optionalDependencies")
+_NPM_EXACT_RE = re.compile(
+    r"^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
+_NPM_INTEGRITY_RE = re.compile(
+    r"^sha(?:512|384|256|1)-[A-Za-z0-9+/]+={0,2}$")
+_URL_PASSWORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://"
+                              r"[^/@:]+:[^/@]+@")
+_RESOLVER_LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+
+
+def _resolver_config(config=None):
+    """(cfg, problems) from zh.json resolver. Absent block is the
+    opt-out; a declared-but-malformed block is a named problem,
+    never silently ignored (a typo must not disable the gate)."""
+    cfg = {"declared": False, "enabled": False}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("resolver") \
+        if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ['zh.json resolver must be an object like '
+                     '{"enabled": true}']
+    problems = []
+    unknown = sorted(set(block) - _RESOLVER_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json resolver has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: enabled)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json resolver.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    return cfg, problems
+
+
+def _resolver_read(rel):
+    try:
+        return pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _resolver_is_local_http(url):
+    lowered = str(url).strip().lower()
+    if not lowered.startswith(HTTP_SCHEME):
+        return False
+    host = lowered[len(HTTP_SCHEME):].split("/")[0].split(":")[0]
+    return host in _RESOLVER_LOCAL_HOSTS or lowered.startswith(
+        HTTP_SCHEME + "[::1]")
+
+
+def _resolver_http_problem(where, url, rule):
+    """Fail text for a plain-http endpoint, or ''. Localhost http
+    is a developer feed, not a network binding, and passes. The
+    URL is never echoed when it carries a password."""
+    text = str(url).strip()
+    if _URL_PASSWORD_RE.match(text):
+        return (f"{where} embeds a password in its URL - feed "
+                f"credentials never go in a repository config "
+                f"(ST-BUILD-04)")
+    if text.lower().startswith(HTTP_SCHEME) \
+            and not _resolver_is_local_http(text):
+        return (f"{where} uses plain http ({text}) - resolution "
+                f"over http can be rewritten in transit; use "
+                f"https ({rule})")
+    return ""
+
+
+def _resolver_manifests():
+    """Manifest/config files by ecosystem. Test and fixture trees
+    are excluded: their manifests are data for other gates, and
+    grading them would punish the suite for testing this one."""
+    found = {"csproj": [], "nuget_config": [], "package_json": [],
+             "pyproject": [], "requirements": [], "npmrc": [],
+             "pip_conf": []}
+    skip = _ARCH_SKIP_DIRS_LOWER | set(_AGENT_DIRS)
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in skip]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            parts = pathlib.PurePosixPath(rel).parts
+            if _is_test_source(rel) or "fixtures" in (
+                    p.lower() for p in parts[:-1]):
+                continue
+            _resolver_classify(found, rel, name)
+    return {key: sorted(value) for key, value in found.items()}
+
+
+def _resolver_classify(found, rel, name):
+    lowered = name.lower()
+    if lowered.endswith(CSPROJ_SUFFIX):
+        found["csproj"].append(rel)
+    elif lowered == NUGET_CONFIG_NAME:
+        found["nuget_config"].append(rel)
+    elif lowered == PACKAGE_JSON:
+        found["package_json"].append(rel)
+    elif lowered == PYPROJECT_TOML:
+        found["pyproject"].append(rel)
+    elif re.fullmatch(r"requirements[^/]*\.txt", lowered):
+        found["requirements"].append(rel)
+    elif lowered == ".npmrc":
+        found["npmrc"].append(rel)
+    elif lowered in ("pip.conf", "pip.ini"):
+        found["pip_conf"].append(rel)
+
+
+def _resolver_xml(rel, fails):
+    """Parsed XML root, or None with a named failure appended:
+    an unparsable manifest/config must fail loudly, never read
+    as 'nothing declared'."""
+    try:
+        # S314: parses local repo XML (csproj/props/config)
+        return ET.fromstring(_resolver_read(rel).encode("utf-8"))  # noqa: S314
+    except ET.ParseError as exc:
+        fails.append(f"{rel} does not parse as XML ({exc}); "
+                     "resolver binding cannot grade it")
+        return None
+
+
+def _xml_local(elem):
+    return elem.tag.rsplit("}", 1)[-1]
+
+
+def _resolver_ancestor_file(rel, names):
+    """Nearest ancestor (including the file's own folder, up to
+    the repo root) carrying one of names, or ''."""
+    folder = pathlib.PurePosixPath(rel).parent
+    while True:
+        for name in names:
+            candidate = (name if str(folder) == "."
+                         else f"{folder}/{name}")
+            if pathlib.Path(candidate).is_file():
+                return candidate
+        if str(folder) == ".":
+            return ""
+        folder = folder.parent
+
+
+def _resolver_cpm_pins(rel, cache, fails):
+    """{package id lower: version} from the nearest
+    Directory.Packages.props, parsed by the existing props
+    parser; malformed props fail named, once per file."""
+    props = _resolver_ancestor_file(rel, (DIRECTORY_PACKAGES_PROPS,))
+    if not props:
+        return {}
+    if props not in cache:
+        try:
+            pins = _props_pins(_resolver_read(props))
+            cache[props] = {key.lower(): value
+                            for key, value in pins.items()}
+        except ValueError as exc:
+            fails.append(f"{props}: {exc}; central pins cannot "
+                         "bind PackageReference versions")
+            cache[props] = {}
+    return cache[props]
+
+
+def _nuget_floating(version):
+    text = str(version).strip()
+    return ("*" in text or text.startswith(("[", "("))
+            or "," in text or text.lower() in ("", "latest"))
+
+
+def _csproj_refs_resolver(rel, fails):
+    """[(package id, declared version or '')] from one csproj:
+    Version attribute, Version child, or VersionOverride."""
+    root = _resolver_xml(rel, fails)
+    if root is None:
+        return []
+    refs = []
+    for elem in root.iter():
+        if _xml_local(elem) != "PackageReference":
+            continue
+        name = elem.get("Include") or elem.get("Update") or ""
+        if not name:
+            continue
+        version = elem.get("Version") \
+            or elem.get("VersionOverride") or ""
+        for child in elem:
+            if _xml_local(child) in ("Version", "VersionOverride") \
+                    and (child.text or "").strip():
+                version = child.text.strip()
+        refs.append((name, version.strip()))
+    return refs
+
+
+def _nuget_lock_direct(rel, fails):
+    """{package id lower: (id, resolved)} for Direct entries in
+    a packages.lock.json, or None when unparsable."""
+    try:
+        data = json.loads(_resolver_read(rel))
+    except ValueError as exc:
+        fails.append(f"{rel} does not parse as JSON ({exc}); "
+                     "regenerate it with dotnet restore "
+                     "(ST-DEP-07)")
+        return None
+    direct = {}
+    dependencies = data.get("dependencies") \
+        if isinstance(data, dict) else None
+    for tfm in (dependencies or {}).values():
+        if not isinstance(tfm, dict):
+            continue
+        for name, entry in tfm.items():
+            if isinstance(entry, dict) \
+                    and entry.get("type") == "Direct":
+                direct[name.lower()] = (
+                    name, str(entry.get("resolved") or ""))
+    return direct
+
+
+def _nuget_lock_stale(rel, lock_rel, declared, fails):
+    """Declared-vs-locked binding for one project: every direct
+    reference locked at its declared exact version, no direct
+    entry the project no longer declares."""
+    direct = _nuget_lock_direct(lock_rel, fails)
+    if direct is None:
+        return
+    for name, version in declared:
+        locked = direct.get(name.lower())
+        if locked is None:
+            fails.append(
+                f"{lock_rel} is stale vs {rel}: {name} is "
+                "declared but has no Direct lock entry; "
+                "regenerate the lock file (ST-DEP-07)")
+        elif version and not _nuget_floating(version) \
+                and locked[1].lower() != version.lower():
+            fails.append(
+                f"{lock_rel} is stale vs {rel}: {name} declares "
+                f"{version} but the lock resolves {locked[1]}; "
+                "regenerate the lock file (ST-DEP-07)")
+    declared_ids = {name.lower() for name, _v in declared}
+    for lowered, (name, _resolved) in sorted(direct.items()):
+        if lowered not in declared_ids:
+            fails.append(
+                f"{lock_rel} is stale vs {rel}: Direct entry "
+                f"{name} is locked but no longer declared; "
+                "regenerate the lock file (ST-DEP-07)")
+
+
+def _nuget_lock_property(rel, warns):
+    """RestorePackagesWithLockFile must be on (project or an
+    ancestor Directory.Build.props/targets) or the committed
+    lock is never regenerated and silently rots."""
+    texts = [_resolver_read(rel)]
+    props = _resolver_ancestor_file(
+        rel, (DIRECTORY_BUILD_PROPS, DIRECTORY_BUILD_TARGETS))
+    if props:
+        texts.append(_resolver_read(props))
+    joined = "\n".join(texts)
+    if re.search(r"RestorePackagesWithLockFile\s*>\s*true",
+                 joined, re.IGNORECASE):
+        return
+    warns.append(
+        f"{rel}: RestorePackagesWithLockFile is not true in "
+        "the project or Directory.Build.props - the committed "
+        "packages.lock.json is not regenerated on restore "
+        "(ST-DEP-07)")
+
+
+def _resolver_nuget_project(rel, cache, fails, warns):
+    """One csproj: declared versions bound, floating warned,
+    lockfile present and fresh. Returns reference count."""
+    refs = _csproj_refs_resolver(rel, fails)
+    if not refs:
+        return 0
+    pins = _resolver_cpm_pins(rel, cache, fails)
+    declared = []
+    for name, version in refs:
+        bound = version or pins.get(name.lower(), "")
+        if not bound:
+            fails.append(
+                f"{rel}: PackageReference {name} declares no "
+                "Version and no Directory.Packages.props pin "
+                "binds it (ST-BUILD-02)")
+        elif _nuget_floating(bound):
+            warns.append(
+                f"{rel}: PackageReference {name} floats at "
+                f"'{bound}' - pin an exact version; the lock "
+                "binds today, the declaration invites drift "
+                "(ST-BUILD-02)")
+        declared.append((name, bound))
+    folder = pathlib.PurePosixPath(rel).parent
+    lock_rel = (PACKAGES_LOCK_JSON if str(folder) == "."
+                else f"{folder}/{PACKAGES_LOCK_JSON}")
+    if not pathlib.Path(lock_rel).is_file():
+        fails.append(
+            f"{rel} declares {len(refs)} PackageReference(s) "
+            f"but no {lock_rel} is committed - set "
+            "RestorePackagesWithLockFile and commit the lock "
+            "file (ST-DEP-07)")
+    else:
+        _nuget_lock_stale(rel, lock_rel, declared, fails)
+        _nuget_lock_property(rel, warns)
+    return len(refs)
+
+
+def _xml_add_pairs(section):
+    return [(c.get("key") or "", c.get("value") or "")
+            for c in section if _xml_local(c) == "add"]
+
+
+def _nuget_mapping_section(section):
+    return {source.get("key") or "":
+            [c.get("pattern") or "" for c in source
+             if _xml_local(c) == "package"]
+            for source in section
+            if _xml_local(source) == "packageSource"}
+
+
+def _nuget_credentials_section(section):
+    rows = []
+    for source in section:
+        rows.extend(
+            (source.tag.rsplit("}", 1)[-1],
+             c.get("key") or "", c.get("value") or "")
+            for c in source if _xml_local(c) == "add")
+    return rows
+
+
+def _nuget_config_sections(rel, fails):
+    """(sources, disabled, mapping, credentials, cleared) from
+    one nuget.config, section-aware: _nuget_sources flattens
+    every <add>, credentials included, which is right for the
+    adopt merge and wrong for grading."""
+    root = _resolver_xml(rel, fails)
+    if root is None:
+        return None
+    sources, disabled, mapping, credentials = [], set(), {}, []
+    cleared = False
+    for section in root:
+        kind = _xml_local(section)
+        if kind == "packageSources":
+            cleared = any(_xml_local(c) == "clear"
+                          for c in section)
+            sources = _xml_add_pairs(section)
+        elif kind == "disabledPackageSources":
+            disabled = {key.lower()
+                        for key, _v in _xml_add_pairs(section)}
+        elif kind == "packageSourceMapping":
+            mapping = _nuget_mapping_section(section)
+        elif kind == "packageSourceCredentials":
+            credentials = _nuget_credentials_section(section)
+    return sources, disabled, mapping, credentials, cleared
+
+def _nuget_mapping_problems(rel, enabled, mapping):
+    """ST-DEP-09: with more than one feed, every feed carries a
+    package-source mapping, and mapping names only real feeds -
+    otherwise any feed may answer for any package ID
+    (dependency confusion)."""
+    problems = []
+    enabled_keys = {key.lower() for key, _v in enabled}
+    for key, patterns in sorted(mapping.items()):
+        if key.lower() not in enabled_keys:
+            problems.append(
+                f"{rel}: packageSourceMapping names source "
+                f"'{key}' which is not an enabled package "
+                "source (ST-DEP-09)")
+        if not any(pattern.strip() for pattern in patterns):
+            problems.append(
+                f"{rel}: packageSourceMapping for '{key}' "
+                "declares no package pattern (ST-DEP-09)")
+    if len(enabled) > 1:
+        mapped = {key.lower() for key in mapping}
+        for key, _value in enabled:
+            if key.lower() not in mapped:
+                problems.append(
+                    f"{rel}: {len(enabled)} package sources "
+                    f"but source '{key}' has no "
+                    "packageSourceMapping - any feed may "
+                    "answer for any package ID; map each "
+                    "pattern to its intended feed (ST-DEP-09)")
+    return problems
+
+
+def _resolver_nuget_config(rel, fails, warns):
+    """One nuget.config: source binding, mapping, credentials.
+    Returns enabled source count."""
+    sections = _nuget_config_sections(rel, fails)
+    if sections is None:
+        return 0
+    sources, disabled, mapping, credentials, cleared = sections
+    seen = set()
+    for key, _value in sources:
+        if key.lower() in seen:
+            fails.append(f"{rel}: duplicate package source key "
+                         f"'{key}' breaks restore binding")
+        seen.add(key.lower())
+    enabled = [(k, v) for k, v in sources
+               if k.lower() not in disabled]
+    for key, value in enabled:
+        problem = _resolver_http_problem(
+            f"{rel}: package source '{key}'", value, "ST-DEP-09")
+        if problem:
+            fails.append(problem)
+    fails.extend(_nuget_mapping_problems(rel, enabled, mapping))
+    if sources and not cleared:
+        warns.append(
+            f"{rel}: packageSources has no <clear /> - "
+            "inherited machine/user sources can still answer "
+            "for packages outside this binding (ST-DEP-09)")
+    for _source, key, value in credentials:
+        if key.lower() == "cleartextpassword" and value.strip() \
+                and not value.strip().startswith(("%", "$(")):
+            fails.append(
+                f"{rel}: ClearTextPassword credential committed "
+                "in packageSourceCredentials - user-level "
+                "config locally, secrets in CI, never the "
+                "repository (ST-BUILD-04)")
+    return len(enabled)
+
+
+def _npm_declared(data):
+    declared = {}
+    for section in _NPM_DEP_SECTIONS:
+        entries = data.get(section)
+        if isinstance(entries, dict):
+            for name, spec in entries.items():
+                declared.setdefault(name, str(spec))
+    return declared
+
+
+def _npm_lock_root_stale(rel, lock_rel, declared, lock, fails):
+    """The lock root entry must repeat package.json exactly;
+    a drifted root means the lock was not regenerated."""
+    packages = lock.get("packages")
+    root = packages.get("") if isinstance(packages, dict) \
+        else None
+    if not isinstance(root, dict):
+        fails.append(
+            f"{lock_rel} has no root packages entry binding it "
+            f"to {rel}; regenerate with npm install "
+            "(ST-FE-DEP-03)")
+        return
+    locked = {}
+    for section in _NPM_DEP_SECTIONS:
+        entries = root.get(section)
+        if isinstance(entries, dict):
+            locked.update({k: str(v) for k, v in entries.items()})
+    for name, spec in sorted(declared.items()):
+        if locked.get(name) != spec:
+            fails.append(
+                f"{lock_rel} is stale vs {rel}: {name} declares "
+                f"'{spec}' but the lock root records "
+                f"'{locked.get(name, 'nothing')}'; regenerate "
+                "the lockfile (ST-FE-DEP-03)")
+    for name in sorted(set(locked) - set(declared)):
+        fails.append(
+            f"{lock_rel} is stale vs {rel}: lock root records "
+            f"{name} which {rel} no longer declares; "
+            "regenerate the lockfile (ST-FE-DEP-03)")
+    if isinstance(packages, dict):
+        for name in sorted(declared):
+            if f"node_modules/{name}" not in packages:
+                fails.append(
+                    f"{lock_rel} is stale vs {rel}: direct "
+                    f"dependency {name} has no "
+                    f"node_modules/{name} lock entry "
+                    "(ST-FE-DEP-03)")
+
+
+def _npm_lock_entries(lock_rel, lock, fails):
+    """Every installed entry binds version + resolved +
+    integrity; http resolution fails. Workspace links and
+    non-node_modules entries are local, not registry-bound."""
+    packages = lock.get("packages")
+    if not isinstance(packages, dict):
+        return 0
+    graded = 0
+    for path, entry in sorted(packages.items()):
+        if "node_modules/" not in path \
+                or not isinstance(entry, dict) \
+                or entry.get("link"):
+            continue
+        graded += 1
+        _npm_lock_entry(lock_rel, path, entry, fails)
+    return graded
+
+
+def _npm_lock_entry(lock_rel, path, entry, fails):
+    name = path.rsplit("node_modules/", 1)[-1]
+    missing = [field for field in ("version", "resolved",
+                                   "integrity")
+               if not str(entry.get(field) or "").strip()]
+    if missing:
+        fails.append(
+            f"{lock_rel}: {name} lock entry lacks "
+            f"{', '.join(missing)} - the resolution is not "
+            "bound to an exact artifact (ST-FE-DEP-03)")
+        return
+    problem = _resolver_http_problem(
+        f"{lock_rel}: {name} resolved", entry["resolved"],
+        "ST-FE-DEP-03")
+    if problem:
+        fails.append(problem)
+    if not _NPM_INTEGRITY_RE.match(str(entry["integrity"])):
+        fails.append(
+            f"{lock_rel}: {name} integrity "
+            f"'{entry['integrity']}' is not a sha512/sha1 "
+            "digest npm can verify (ST-FE-DEP-03)")
+
+
+def _npm_floating_warns(rel, declared, warns):
+    for name, spec in sorted(declared.items()):
+        if not _NPM_EXACT_RE.match(spec.strip()):
+            warns.append(
+                f"{rel}: {name} floats at '{spec}' - the "
+                "lockfile binds today, the declaration invites "
+                "drift on regeneration (ST-BUILD-02/"
+                "ST-FE-DEP-03)")
+
+
+def _npm_missing_lock(rel, prefix, lock_rel, declared,
+                      fails, warns):
+    alt = [name for name in ("yarn.lock", PNPM_LOCK_YAML)
+           if pathlib.Path(prefix + name).is_file()]
+    if alt:
+        warns.append(
+            f"{rel}: {alt[0]} present instead of "
+            f"{PACKAGE_LOCK_JSON} - npm resolver binding "
+            "not graded for yarn/pnpm lockfiles")
+    else:
+        fails.append(
+            f"{rel} declares {len(declared)} dependencies "
+            f"but no {lock_rel} is committed - apps pin "
+            "through the committed lockfile and install "
+            "with npm ci (ST-FE-DEP-03)")
+
+
+def _resolver_npm_package(rel, fails, warns):
+    """One package.json + its lockfile. Returns dep count."""
+    try:
+        data = json.loads(_resolver_read(rel))
+    except ValueError as exc:
+        fails.append(f"{rel} does not parse as JSON ({exc}); "
+                     "resolver binding cannot grade it")
+        return 0
+    declared = _npm_declared(data if isinstance(data, dict)
+                             else {})
+    _npm_floating_warns(rel, declared, warns)
+    if not declared:
+        return 0
+    folder = pathlib.PurePosixPath(rel).parent
+    prefix = "" if str(folder) == "." else f"{folder}/"
+    lock_rel = prefix + PACKAGE_LOCK_JSON
+    if not pathlib.Path(lock_rel).is_file():
+        _npm_missing_lock(rel, prefix, lock_rel, declared,
+                          fails, warns)
+        return len(declared)
+    try:
+        lock = json.loads(_resolver_read(lock_rel))
+    except ValueError as exc:
+        fails.append(f"{lock_rel} does not parse as JSON "
+                     f"({exc}); regenerate it (ST-FE-DEP-03)")
+        return len(declared)
+    version = lock.get("lockfileVersion") \
+        if isinstance(lock, dict) else None
+    if not isinstance(version, int) or version < 2:
+        fails.append(
+            f"{lock_rel} lockfileVersion is {version!r} - "
+            "version 2+ is required for resolved+integrity "
+            "binding per entry (ST-FE-DEP-03)")
+        return len(declared)
+    if version > 3:
+        warns.append(f"{lock_rel} lockfileVersion {version} is "
+                     "newer than this gate grades (2-3); "
+                     "entries still checked")
+    _npm_lock_root_stale(rel, lock_rel, declared, lock, fails)
+    _npm_lock_entries(lock_rel, lock, fails)
+    return len(declared)
+
+
+def _resolver_npmrc(rel, fails):
+    for lineno, line in enumerate(
+            _resolver_read(rel).splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")) \
+                or "=" not in stripped:
+            continue
+        key, _eq, value = stripped.partition("=")
+        key, value = key.strip().lower(), value.strip()
+        if key.endswith("registry"):
+            problem = _resolver_http_problem(
+                f"{rel}:{lineno} registry", value,
+                "ST-FE-DEP-03")
+            if problem:
+                fails.append(problem)
+        elif key.endswith(("_authtoken", "_auth", "password")) \
+                and value and "${" not in value:
+            fails.append(
+                f"{rel}:{lineno} commits a literal npm "
+                "credential - reference an environment variable "
+                "(${...}) or CI secret instead (ST-BUILD-04)")
+
+
+def _python_specs(root):
+    """Raw dependency spec strings from pyproject (all groups),
+    for floating-version grading; names alone cannot show it."""
+    text = _pyproject_text(root)
+    if not text.strip():
+        return []
+    try:
+        import tomllib
+        data = tomllib.loads(text)
+    except (ImportError, ValueError):
+        return []
+    specs = []
+    project = data.get("project") or {}
+    specs += [s for s in project.get("dependencies") or []
+              if isinstance(s, str)]
+    for group in (project.get("optional-dependencies")
+                  or {}).values():
+        specs += [s for s in group or [] if isinstance(s, str)]
+    for group in (data.get("dependency-groups") or {}).values():
+        specs += [s for s in group or [] if isinstance(s, str)]
+    return specs
+
+
+def _python_floating(spec):
+    text = str(spec).split(";")[0].strip()
+    if " @ " in text:
+        return False
+    if "==" in text:
+        return ".*" in text.split("==", 1)[1]
+    return True
+
+
+def _resolver_python_floating(root, declared, warns):
+    specs = _python_specs(root)
+    for _rel, entries in declared["req_files"]:
+        specs += [entry["spec"] for entry in entries]
+    for spec in specs:
+        name = _req_name(spec)
+        if name and _python_floating(spec):
+            warns.append(
+                f"{root}: {name} floats at '{spec.strip()}' - "
+                "pin an exact version; the lock binds today, "
+                "the declaration invites drift (ST-BUILD-02)")
+
+
+def _resolver_requirements_file(root, rel, entries, locked,
+                                fails, warns):
+    """Hashes and index binding for one requirements file.
+    pip --require-hashes is all-or-nothing, and an extra index
+    lets any index answer for any package (confusion)."""
+    where = rel if root == "." else f"{root}/{rel}"
+    text = _resolver_read(where)
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith(("--extra-index-url",
+                                "-i http", "--index-url")):
+            _resolver_index_line(where, lineno, stripped, fails)
+    if not entries:
+        return
+    hashed = ["--hash=" in entry["spec"] for entry in entries]
+    if any(hashed) and not all(hashed):
+        missing = [entry["name"] for entry, has_hash
+                   in zip(entries, hashed, strict=True)
+                   if not has_hash]
+        fails.append(
+            f"{where}: hashes are all-or-nothing under pip "
+            f"--require-hashes; unhashed: {', '.join(missing)}")
+    elif not any(hashed) and not locked and all(
+            entry["pinned"] for entry in entries):
+        warns.append(
+            f"{where}: pinned without --hash entries and no "
+            "lockfile beside it - versions are bound, "
+            "artifact contents are not")
+
+
+def _resolver_index_line(where, lineno, stripped, fails):
+    parts = stripped.split()
+    url = parts[1] if len(parts) > 1 else ""
+    if stripped.startswith("--extra-index-url"):
+        fails.append(
+            f"{where}:{lineno} declares --extra-index-url - "
+            "pip picks the best version across indexes, so "
+            "any index may answer for any package; use one "
+            "index (dependency confusion)")
+        return
+    problem = _resolver_http_problem(
+        f"{where}:{lineno} index", url, "ST-BUILD-02")
+    if problem:
+        fails.append(problem)
+
+
+def _python_lock_names(root, lock_name):
+    """(normalized package names, text) from one Python lock."""
+    rel = lock_name if root == "." else f"{root}/{lock_name}"
+    text = _resolver_read(rel)
+    if lock_name == "Pipfile.lock":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return set(), text
+        names = set()
+        for section in ("default", "develop"):
+            names.update(_norm_dist(k) for k in
+                         (data.get(section) or {}))
+        return names, text
+    return {_norm_dist(name) for name in re.findall(
+        r'^\s*name\s*=\s*"([^"]+)"', text, re.MULTILINE)}, text
+
+
+def _resolver_python_lock(root, lock_name, declared, fails,
+                          warns):
+    """Static lock-vs-manifest binding: every declared package
+    locked, no http registry, hashes present somewhere."""
+    rel = lock_name if root == "." else f"{root}/{lock_name}"
+    names, text = _python_lock_names(root, lock_name)
+    wanted = (declared["main"] | declared["dev"]
+              | declared["optional"])
+    if declared["project_name"]:
+        wanted.discard(_norm_dist(declared["project_name"]))
+    for name in sorted(wanted - names):
+        fails.append(
+            f"{rel} is stale: {name} is declared but has no "
+            "lock entry; regenerate the lockfile")
+    for url in re.findall(r'(?:registry|url)\s*=\s*"(http://'
+                          r'[^"]+)"', text):
+        problem = _resolver_http_problem(
+            f"{rel} registry", url, "ST-BUILD-02")
+        if problem:
+            fails.append(problem)
+    if names and "hash" not in text.lower():
+        warns.append(
+            f"{rel} records no artifact hashes - versions are "
+            "bound, artifact contents are not")
+
+
+def _resolver_python_root(root, fails, warns, notes):
+    """One Python root, extending zh deps' lockfile findings in
+    static mode: presence/pinned-requirements logic is shared,
+    uv freshness is not run (no resolver binary, offline)."""
+    declared = _declared_deps(root)
+    problems, lock_notes, _state = _lockfile_findings(
+        root, declared, quiet=True, static=True)
+    prefix = "" if root == "." else f"{root}: "
+    fails.extend(prefix + problem for problem in problems)
+    for note in lock_notes:
+        if note.startswith("warn: "):
+            warns.append(prefix + note[len("warn: "):])
+        else:
+            notes.append(prefix + note)
+    _resolver_python_floating(root, declared, warns)
+    base = pathlib.Path(root)
+    locks = [name for name in _LOCKFILE_NAMES
+             if (base / name).is_file()]
+    for lock_name in locks:
+        _resolver_python_lock(root, lock_name, declared, fails,
+                              warns)
+    for rel, entries in declared["req_files"]:
+        _resolver_requirements_file(
+            root, rel, entries, bool(locks), fails, warns)
+    return len(declared["main"] | declared["dev"]
+               | declared["optional"])
+
+
+def _resolver_pip_conf(rel, fails):
+    for lineno, line in enumerate(
+            _resolver_read(rel).splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith("extra-index-url"):
+            fails.append(
+                f"{rel}:{lineno} declares extra-index-url - "
+                "any index may answer for any package; use "
+                "one index (dependency confusion)")
+        elif stripped.startswith("index-url"):
+            url = stripped.partition("=")[2].strip()
+            problem = _resolver_http_problem(
+                f"{rel}:{lineno} index", url, "ST-BUILD-02")
+            if problem:
+                fails.append(problem)
+
+
+def _resolver_workflow_lines(rel):
+    """(lineno, command) with backslash continuations joined;
+    comments and echo lines are not commands."""
+    lines = []
+    pending, start = "", 0
+    for lineno, raw in enumerate(
+            _resolver_read(rel).splitlines(), 1):
+        stripped = raw.strip()
+        if not pending and (not stripped
+                            or stripped.startswith("#")):
+            continue
+        if not pending:
+            start = lineno
+        pending = f"{pending} {stripped}".strip()
+        if pending.endswith("\\"):
+            pending = pending[:-1].strip()
+            continue
+        lines.append((start, pending))
+        pending = ""
+    if pending:
+        lines.append((start, pending))
+    return [(n, line) for n, line in lines
+            if not re.match(r"(?:-\s*)?(?:run:\s*)?"
+                            r"(?:echo|printf)\b", line)]
+
+
+def _resolver_ci(has_dotnet, has_npm, fails, warns):
+    """CI must restore the locked resolution, not re-resolve:
+    dotnet restore/build/publish/test/pack with --locked-mode
+    (or RestoreLockedMode=true), npm ci never npm install."""
+    workflows = sorted(
+        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob(YML_GLOB))
+    workflows += sorted(
+        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob(YAML_GLOB))
+    if not workflows:
+        if has_dotnet or has_npm:
+            warns.append(
+                "no CI workflows found - locked-mode restore "
+                "(ST-DEP-07) and npm ci (ST-FE-DEP-03) are "
+                "unverified")
+        return
+    found = {"dotnet": False, "npm": False}
+    for rel in workflows:
+        _resolver_ci_workflow(rel, found, fails)
+    if has_dotnet and not found["dotnet"]:
+        warns.append(
+            "CI workflows run no dotnet restore/build - "
+            "locked-mode restore is unverified (ST-DEP-07)")
+    if has_npm and not found["npm"]:
+        warns.append(
+            "CI workflows run no npm ci - locked install is "
+            "unverified (ST-FE-DEP-03)")
+
+
+def _resolver_ci_workflow(rel, found, fails):
+    text = _resolver_read(rel)
+    locked_env = bool(re.search(
+        r"RestoreLockedMode\s*[:=]\s*['\"]?true", text,
+        re.IGNORECASE))
+    for lineno, line in _resolver_workflow_lines(rel):
+        dotnet = re.search(
+            r"\bdotnet\s+(restore|build|publish|test|pack)\b",
+            line)
+        if dotnet:
+            found["dotnet"] = True
+            _resolver_ci_dotnet(rel, lineno, line, locked_env,
+                                fails)
+        npm = re.search(r"\bnpm\s+(ci|install|i|update)\b", line)
+        if npm:
+            found["npm"] = True
+            if npm.group(1) != "ci":
+                fails.append(
+                    f"{rel}:{lineno} runs 'npm {npm.group(1)}' "
+                    "- CI installs the locked resolution with "
+                    "npm ci, never a re-resolving install "
+                    "(ST-FE-DEP-03)")
+
+
+def _resolver_ci_dotnet(rel, lineno, line, locked_env, fails):
+    if "--no-restore" in line or "--no-build" in line:
+        return
+    if "--locked-mode" in line or locked_env or re.search(
+            r"RestoreLockedMode\s*=\s*true", line, re.IGNORECASE):
+        return
+    fails.append(
+        f"{rel}:{lineno} restores without --locked-mode - CI "
+        "must fail on a changed resolution instead of drifting "
+        "(ST-DEP-07)")
+
+
+def _resolver_relevant(name):
+    base = pathlib.PurePosixPath(name).name.lower()
+    return (base.endswith(CSPROJ_SUFFIX)
+            or base in (NUGET_CONFIG_NAME, PACKAGE_JSON,
+                        PACKAGE_LOCK_JSON, PACKAGES_LOCK_JSON,
+                        PYPROJECT_TOML, DIRECTORY_PACKAGES_PROPS,
+                        DIRECTORY_BUILD_PROPS, ".npmrc",
+                        "pip.conf", "pip.ini", ZH_JSON_NAME)
+            or base in _LOCKFILE_NAMES
+            or re.fullmatch(r"requirements[^/]*\.txt", base)
+            or name.startswith(WORKFLOWS_DIR + "/"))
+
+
+def check_resolver(args):
+    """Resolver binding (docs/resolver.md): NuGet source
+    mapping and lockfiles, npm lockfile binding, Python
+    lock/hash binding, floating-version warnings and CI
+    locked-mode, all static and offline. Opt-in, default off
+    in composites; direct zh resolver always runs."""
+    cfg, problems = _resolver_config()
+    if problems:
+        return result("resolver", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "resolver" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "resolver", "skip",
+            "resolver binding not agreed (opt-in, default "
+            "off); declare zh.json resolver to grade it in "
+            "pr; " + _RESOLVER_POSITION)
+    if not _staged_relevant(args, _resolver_relevant):
+        return result(
+            "resolver", "skip",
+            "no manifest, lockfile, feed config or workflow "
+            "staged (whole-repo run still grades resolver "
+            "binding)")
+    manifests = _resolver_manifests()
+    total = sum(len(value) for value in manifests.values())
+    if not total:
+        return result(
+            "resolver", "skip",
+            "no NuGet, npm or Python manifests to grade; "
+            + _RESOLVER_POSITION)
+    fails, warns, notes = [], [], []
+    cache = {}
+    refs = sum(_resolver_nuget_project(rel, cache, fails, warns)
+               for rel in manifests["csproj"])
+    sources = sum(_resolver_nuget_config(rel, fails, warns)
+                  for rel in manifests["nuget_config"])
+    npm_deps = sum(_resolver_npm_package(rel, fails, warns)
+                   for rel in manifests["package_json"])
+    for rel in manifests["npmrc"]:
+        _resolver_npmrc(rel, fails)
+    roots = _resolver_python_roots(manifests)
+    py_deps = sum(_resolver_python_root(root, fails, warns,
+                                        notes)
+                  for root in roots)
+    for rel in manifests["pip_conf"]:
+        _resolver_pip_conf(rel, fails)
+    _resolver_ci(bool(manifests["csproj"]),
+                 bool(manifests["package_json"]), fails, warns)
+    summary = (
+        f"{len(manifests['csproj'])} .NET project(s) "
+        f"({refs} reference(s), {sources} enabled source(s)), "
+        f"{len(manifests['package_json'])} npm package(s) "
+        f"({npm_deps} dependencies), {len(roots)} Python "
+        f"root(s) ({py_deps} dependencies) graded statically "
+        f"offline ({_RESOLVER_RULES})")
+    if notes:
+        summary += "; " + "; ".join(notes[:4])
+    parts = (fails + warns)[:20]
+    extra = len(fails) + len(warns) - 20
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    parts.append(summary)
+    if fails:
+        return result("resolver", "fail", "; ".join(parts))
+    if warns:
+        return result("resolver", "warn", "; ".join(parts))
+    parts.insert(0, "resolver binding holds: every resolution "
+                    "is bound to its feed, lockfile and locked "
+                    "CI restore")
+    return result("resolver", "pass", "; ".join(parts))
+
+
+def _resolver_python_roots(manifests):
+    roots = set()
+    for rel in manifests["pyproject"]:
+        roots.add(str(pathlib.PurePosixPath(rel).parent))
+    for rel in manifests["requirements"]:
+        folder = pathlib.PurePosixPath(rel).parent
+        if folder.name == "requirements":
+            folder = folder.parent
+        roots.add(str(folder))
+    return sorted(roots)
 
 
 
@@ -5627,15 +9235,21 @@ def _doctor_complexity_row():
 # each is a smell, not proof - while the recorded CI history in
 # .slopthreshold/flaky.json is evidence: a test whose recorded runs
 # flip between pass and fail is flagged by name, a quarantine entry
-# (test + reason + expiry date) parks it visibly, and an expired
-# quarantine, or one without a reason/expiry, fails so the park
-# cannot become permanent. Adopt group "flaky" is pending-decision
+# (test + owner + issue link + reason + expiry date, ST-TEST-14)
+# parks it visibly, and an expired quarantine, or one missing any
+# of those fields, fails so the park cannot become permanent.
+# Flips at or past flips_threshold (default 3) carry an
+# auto-quarantine suggestion - zh suggests, a human quarantines -
+# and retry counts in CI config warn: a retry that turns red
+# green is masking, not fixing (ST-GATE-12: never retried into
+# silence). Adopt group "flaky" is pending-decision
 # default off for existing adopters: composites skip until agreed
 # or config exists; a direct `zh flaky` always runs. Config in
 # zh.json "flaky" or .slopthreshold/flaky.json (both merge):
 # "allow" (path or path:kind kept deliberately), "history"
-# ({test id: [pass/fail, ...]} recorded by CI) and "quarantine"
-# ([{"test", "reason", "expires"}]).
+# ({test id: [pass/fail, ...]} recorded by CI), "quarantine"
+# ([{"test", "owner", "issue", "reason", "expires"}]) and
+# "flips_threshold" (int >= 1, default 3).
 
 _FLAKY_RULE = "ST-GATE-12"
 FLAKY_REL = ".slopthreshold/flaky.json"
@@ -5674,6 +9288,22 @@ _FLAKY_CS_MUTABLE = re.compile(
     r"\bstatic\s+(?!readonly\b|const\b)[\w<>\[\],?.]+\s+\w+\s*=")
 _FLAKY_JS_MUTABLE = re.compile(r"^(?:let|var)\s+\w+\s*=\s*[\[{]")
 _FLAKY_PASS = {"pass", "passed", "true", "ok"}
+_FLAKY_DEFAULT_FLIPS_THRESHOLD = 3
+_FLAKY_ISSUE_RE = re.compile(
+    r"^(?:https?://\S+|#\d+|[\w.-]+/[\w.-]+#\d+)$")
+_FLAKY_CI_ROOT_FILES = (
+    "azure-pipelines.yml", "azure-pipelines.yaml",
+    ".gitlab-ci.yml", ".gitlab-ci.yaml",
+    "bitbucket-pipelines.yml", "Jenkinsfile")
+_FLAKY_RETRY_PATTERNS = (
+    re.compile(r"--reruns(?:=|\s+)(\d+)"),
+    re.compile(r"\b(?:max[-_]attempts|retry[-_]attempts|"
+               r"retry[-_]count|retryCount\w*|max[-_]retries|"
+               r"retries|reruns)\s*[:=]\s*['\"]?(\d+)"),
+    re.compile(r"\bretryTimes\s*\(\s*(\d+)"),
+    re.compile(r"\bretry\s*\(\s*(\d+)\s*\)"),
+)
+_FLAKY_RETRY_ACTION = re.compile(r"uses:\s*\S*retry\S*")
 _FLAKY_FAIL = {"fail", "failed", "false", "error"}
 
 
@@ -5711,6 +9341,7 @@ def _flaky_apply_source(where, data, cfg, problems):
         else:
             problems.append(
                 f"{where} flaky.history must be an object")
+    _flaky_apply_threshold(where, data, cfg, problems)
     raw_quarantine = data.get("quarantine")
     if raw_quarantine is not None:
         if isinstance(raw_quarantine, list):
@@ -5720,10 +9351,24 @@ def _flaky_apply_source(where, data, cfg, problems):
                 f"{where} flaky.quarantine must be a list")
 
 
+def _flaky_apply_threshold(where, data, cfg, problems):
+    raw = data.get("flips_threshold")
+    if raw is None:
+        return
+    if isinstance(raw, int) and not isinstance(raw, bool) \
+            and raw >= 1:
+        cfg["flips_threshold"] = raw
+    else:
+        problems.append(
+            f"{where} flaky.flips_threshold must be an "
+            "integer >= 1")
+
+
 def _flaky_config():
     """({allow, history, quarantine}, problems) from zh.json
     "flaky" merged with .slopthreshold/flaky.json."""
-    cfg = {"allow": set(), "history": {}, "quarantine": []}
+    cfg = {"allow": set(), "history": {}, "quarantine": [],
+           "flips_threshold": _FLAKY_DEFAULT_FLIPS_THRESHOLD}
     problems = []
     for where, data in _flaky_config_sources(problems):
         _flaky_apply_source(where, data, cfg, problems)
@@ -5820,8 +9465,9 @@ def _flaky_flips(runs):
 
 
 def _flaky_quarantine_state(cfg, today):
-    """({test: expiry}, failures) - a quarantine without a reason
-    or expiry, or past its expiry, fails; valid entries park."""
+    """({test: expiry}, failures) - a quarantine parks only with
+    owner + issue link + reason + expiry (ST-TEST-14); missing
+    any field, or past its expiry, fails."""
     parked, failures = {}, []
     for entry in cfg["quarantine"]:
         if not isinstance(entry, dict) \
@@ -5832,11 +9478,11 @@ def _flaky_quarantine_state(cfg, today):
             continue
         test = str(entry["test"]).strip()
         reason = str(entry.get("reason") or "").strip()
+        owner = str(entry.get("owner") or "").strip()
+        issue = str(entry.get("issue") or "").strip()
         expires = str(entry.get("expires") or "").strip()
-        if len(reason.split()) < 2:
-            failures.append(
-                f"quarantined {test} needs a reason (two words "
-                f"minimum) ({_FLAKY_RULE})")
+        valid = _flaky_quarantine_fields(
+            test, reason, owner, issue, failures)
         try:
             expiry = datetime.date.fromisoformat(expires)
         except ValueError:
@@ -5849,13 +9495,37 @@ def _flaky_quarantine_state(cfg, today):
                 f"quarantine for {test} expired {expires} - fix "
                 f"it, unquarantine it, or renew with a reason "
                 f"({_FLAKY_RULE})")
-        else:
+        elif valid:
             parked[test] = expires
     return parked, failures
 
 
+def _flaky_quarantine_fields(test, reason, owner, issue,
+                             failures):
+    valid = True
+    if len(reason.split()) < 2:
+        valid = False
+        failures.append(
+            f"quarantined {test} needs a reason (two words "
+            f"minimum) ({_FLAKY_RULE})")
+    if not owner:
+        valid = False
+        failures.append(
+            f"quarantined {test} needs an owner "
+            f"(ST-TEST-14) ({_FLAKY_RULE})")
+    if not _FLAKY_ISSUE_RE.match(issue):
+        valid = False
+        failures.append(
+            f"quarantined {test} needs an issue link "
+            f"(https://... or #123) (ST-TEST-14) "
+            f"({_FLAKY_RULE})")
+    return valid
+
+
 def _flaky_history_findings(cfg, parked):
     findings = []
+    threshold = cfg.get("flips_threshold",
+                        _FLAKY_DEFAULT_FLIPS_THRESHOLD)
     for test in sorted(cfg["history"]):
         flips = _flaky_flips(cfg["history"][test])
         if not flips:
@@ -5864,23 +9534,86 @@ def _flaky_history_findings(cfg, parked):
             findings.append(
                 f"{test} flipped {flips}x in recorded runs "
                 f"(quarantined until {parked[test]})")
+        elif flips >= threshold:
+            findings.append(
+                f"{test} flipped {flips}x in recorded runs "
+                f"(>= flips_threshold {threshold}) - "
+                "auto-quarantine suggestion: fix it or "
+                "quarantine with owner + issue link + reason "
+                "+ expiry; zh does not quarantine for you")
         else:
             findings.append(
                 f"{test} flipped {flips}x in recorded runs - "
-                "fix it or quarantine with reason + expiry")
+                "fix it or quarantine with owner + issue "
+                "link + reason + expiry")
+    return findings
+
+
+def _flaky_ci_files():
+    found = []
+    workflows = pathlib.Path(WORKFLOWS_DIR)
+    if workflows.is_dir():
+        found += sorted(
+            path.as_posix() for path in workflows.iterdir()
+            if path.is_file() and path.suffix.lower()
+            in (".yml", YAML_SUFFIX))
+    found += [name for name in _FLAKY_CI_ROOT_FILES
+              if pathlib.Path(name).is_file()]
+    return found
+
+
+def _flaky_retry_count(line):
+    """Retry count a CI line configures, or None. A retry action
+    with no count beside it counts as one masking retry."""
+    for pattern in _FLAKY_RETRY_PATTERNS:
+        match = pattern.search(line)
+        if match:
+            return int(match.group(1))
+    if _FLAKY_RETRY_ACTION.search(line):
+        return 1
+    return None
+
+
+def _flaky_ci_retry_findings(allow):
+    """CI retry counts warn as flaky masking (ST-GATE-12): a
+    retry that turns red green hides the flip the history in
+    flaky.json is meant to record."""
+    findings = []
+    for rel in _flaky_ci_files():
+        if _flaky_allowed(rel, "ci-retry", allow):
+            continue
+        try:
+            lines = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for index, line in enumerate(lines):
+            if line.lstrip().startswith(("#", "//")):
+                continue
+            count = _flaky_retry_count(line)
+            if count:
+                findings.append(
+                    f"{rel}:{index + 1} ci-retry x{count} "
+                    "(retries mask flaky tests - fix or "
+                    "quarantine with owner + issue link, "
+                    "never retry into silence)")
     return findings
 
 
 def _flaky_relevant(name):
-    return name == FLAKY_REL or (
-        pathlib.PurePosixPath(name).suffix.lower()
-        in _FLAKY_SUFFIXES and _is_test_source(name))
+    return name == FLAKY_REL or name in _FLAKY_CI_ROOT_FILES \
+        or name.startswith(WORKFLOWS_DIR + "/") or (
+            pathlib.PurePosixPath(name).suffix.lower()
+            in _FLAKY_SUFFIXES and _is_test_source(name))
 
 
 def check_flaky(args):
-    """Flaky-test flagging: static heuristics warn, recorded flips
-    are named, expired quarantine fails (ST-GATE-12). Opt-in
-    group, pending default off."""
+    """Flaky-test flagging: static heuristics and CI retry
+    counts warn, recorded flips are named (past flips_threshold
+    with an auto-quarantine suggestion), quarantine needs owner
+    + issue link + reason + expiry and expired fails
+    (ST-GATE-12/ST-TEST-14). Opt-in group, pending default
+    off."""
     if not _flaky_opted_in(args):
         return result("flaky", "skip",
                       "flaky group not agreed (pending decision, "
@@ -5892,7 +9625,9 @@ def check_flaky(args):
                       "(whole-repo zh check still grades flaky)")
     cfg, problems = _flaky_config()
     files = _flaky_test_files()
-    if not files and not cfg["history"] and not cfg["quarantine"]:
+    retry = _flaky_ci_retry_findings(cfg["allow"])
+    if not files and not cfg["history"] \
+            and not cfg["quarantine"] and not retry:
         return result("flaky", "skip",
                       "no test sources or recorded history to "
                       "grade")
@@ -5902,8 +9637,9 @@ def check_flaky(args):
     history = _flaky_history_findings(cfg, parked)
     parts = list(problems) + failures
     parts += history[:10]
+    parts += retry[:10]
     parts += static[:10]
-    extra = len(history) + len(static) - 20
+    extra = len(history) + len(retry) + len(static) - 30
     if extra > 0:
         parts.append(f"... and {extra} more finding(s)")
     parts.append(
@@ -5912,7 +9648,7 @@ def check_flaky(args):
         f"({_FLAKY_RULE})")
     if problems or failures:
         return result("flaky", "fail", "; ".join(parts))
-    if history or static:
+    if history or static or retry:
         return result("flaky", "warn", "; ".join(parts))
     parts.insert(0, "no flaky-test signals")
     return result("flaky", "pass", "; ".join(parts))
@@ -5933,6 +9669,2510 @@ def _doctor_flaky_row():
                   f"{state}; {len(cfg['history'])} recorded "
                   f"test(s), {len(parked)} quarantined "
                   f"({_FLAKY_RULE})")
+
+
+
+# --- Test-oracle smells (zh test-oracle) -----------------------------
+#
+# zh flaky grades nondeterminism and the quarantine lifecycle
+# (ST-GATE-12/ST-TEST-14). This gate grades the oracle itself: does
+# the test assert anything that could fail when the code is wrong
+# (ST-TEST-01 comprehensive tests, ST-TEST-06 coverage is a floor,
+# not the goal - a covered line with no oracle proves execution,
+# not behaviour)? It is a separate gate, not a flaky extension,
+# because the opt-in and the severity differ: snapshot-only and
+# mock-only suites are legitimate in some repos and assertion-free
+# smoke tests exist in every legacy suite, so whole-repo findings
+# warn and only a smell the diff introduces fails, while flaky
+# quarantine debt fails outright. Opt-in, default off: direct
+# zh test-oracle always runs; in pr it skips until a test_oracle
+# block is declared in zh.json (docs/test-oracle.md). Static and
+# offline: Python from the AST, C#/TS regex-light with brace-matched
+# bodies, no test runner runs.
+
+_TEST_ORACLE_KEYS = {"enabled", "allow"}
+_TEST_ORACLE_POSITION = (
+    "position: a test must carry an oracle that can fail - "
+    "assertion-free, empty, tautological (assert True), "
+    "snapshot-only, mock-only, no-assert async and "
+    "commented-out assertions warn whole-repo and fail when "
+    "the diff introduces them (ST-TEST-01, ST-TEST-06); "
+    "static and offline, no test runner runs "
+    "(docs/test-oracle.md)")
+_TEST_ORACLE_RULES = "ST-TEST-01/ST-TEST-06"
+_TEST_ORACLE_SUFFIXES = (".py", ".cs", ".ts", ".tsx", ".js", ".jsx")
+_TEST_ORACLE_HINTS = {
+    "empty-test": "empty test asserts nothing - write the "
+                  "oracle or delete the test",
+    "assertion-free": "test runs code but asserts nothing - "
+                      "assert the behaviour, not the execution",
+    "no-assert-async": "async test asserts nothing - await "
+                       "the result and assert it (an unasserted "
+                       "promise can pass on rejection)",
+    "tautology": "assertion is always true - assert the value "
+                 "the code produced",
+    "snapshot-only": "only oracle is a snapshot - add a "
+                     "behaviour assertion beside it (snapshots "
+                     "bless whatever the code does today)",
+    "mock-only": "only oracle verifies a mock interaction - "
+                 "assert the outcome the interaction produced",
+    "commented-assertion": "assertion is commented out - "
+                           "restore it or delete it with the "
+                           "test",
+}
+_ORACLE_COMMENTED_PY = re.compile(
+    r"^\s*#\s*(?:assert\b|self\.assert\w*\s*\(|pytest\.raises\b)")
+_ORACLE_COMMENTED_CS = re.compile(
+    r"^\s*//\s*(?:Assert\b|AssertThat\b|Verify\s*\()")
+_ORACLE_COMMENTED_TS = re.compile(
+    r"^\s*//\s*(?:expect\s*\(|assert\b)")
+_ORACLE_CS_ATTR = re.compile(
+    r"\[(?:Fact|Theory|Test|TestCase|TestMethod|"
+    r"DataTestMethod|TestCaseSource)\b")
+_ORACLE_CS_OCCURRENCE = re.compile(
+    r"\bAssert\s*\.|\bAssertThat\s*\(|(?<![\w.])Verify\s*\("
+    r"|\.Verify\s*\(|\.Received\w*\s*\(|\.DidNotReceive\w*\s*\("
+    r"|\.Should\s*\(|\bShould\w+\s*\(|\bSnapshotAssert\b"
+    r"|\.VerifyAll\s*\(|\bVerifyNoOtherCalls\s*\(")
+_ORACLE_CS_TAUTOLOGY = re.compile(
+    r"\bAssert\s*\.\s*(?:True|IsTrue)\s*\(\s*true\s*\)"
+    r"|\bAssert\s*\.\s*Pass\s*\(\s*\)"
+    r"|\bAssert\s*\.\s*(?:Equal|AreEqual|Same)\s*\(\s*"
+    r"([\w.]+)\s*,\s*\1\s*[,)]")
+_ORACLE_TS_TEST = re.compile(
+    r"\b(it|test)(\.(?:only|skip|todo|each|concurrent))?\s*\(\s*"
+    r"(?:'([^'\n]*)'|\"([^\"\n]*)\"|`([^`\n]*)`)")
+_ORACLE_TS_OCCURRENCE = re.compile(
+    r"\bexpect\s*\(|\bassert\s*(?:\.\w+)?\s*\(|\.should\b"
+    r"|\bsinon\.assert\.\w+\s*\(")
+_ORACLE_TS_TAUTOLOGY = re.compile(
+    r"\bexpect\s*\(\s*([\w.]+|true|1)\s*\)\s*"
+    r"(?:\.\w+\s*)*\.(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)"
+    r"|\bassert\s*\(\s*true\s*\)"
+    r"|\bassert\s*\.\s*(?:equal|strictEqual)\s*\(\s*"
+    r"([\w.]+)\s*,\s*\2\s*\)")
+_ORACLE_SNAPSHOT_MATCHER = re.compile(
+    r"\bto(?:MatchSnapshot|MatchInlineSnapshot"
+    r"|ThrowErrorMatchingSnapshot"
+    r"|ThrowErrorMatchingInlineSnapshot)\s*\(")
+_ORACLE_MOCK_MATCHER = re.compile(
+    r"\btoHaveBeenCalled\w*\s*\(|\btoBeCalled\w*\s*\("
+    r"|\bsinon\.assert\.called\w*\s*\(")
+
+
+def _test_oracle_config(config=None):
+    """(cfg, problems) from zh.json test_oracle. Absent block is
+    the opt-out; a declared-but-malformed block is a named
+    problem, never silently ignored."""
+    cfg = {"declared": False, "enabled": False, "allow": set()}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("test_oracle") \
+        if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ['zh.json test_oracle must be an object like '
+                     '{"enabled": true}']
+    problems = []
+    unknown = sorted(set(block) - _TEST_ORACLE_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json test_oracle has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: allow, enabled)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json test_oracle.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    raw_allow = block.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            cfg["allow"].update(str(a) for a in raw_allow)
+        else:
+            problems.append(
+                "zh.json test_oracle.allow must be a list")
+    return cfg, problems
+
+
+def _test_oracle_is_test_file(rel):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    if pathlib.PurePosixPath(rel).suffix.lower() \
+            not in _TEST_ORACLE_SUFFIXES:
+        return False
+    return _is_test_source(rel) or name.endswith(
+        (".test.tsx", ".spec.tsx", ".test.jsx", ".spec.jsx",
+         "_test.py"))
+
+
+def _test_oracle_files():
+    found = []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in _DEADCODE_SKIP_DIRS_LOWER]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if _test_oracle_is_test_file(rel) \
+                    and rel not in _VENDORED_TOOL_FILES \
+                    and not rel.startswith(
+                        _SUPPRESSION_SKIP_PREFIXES):
+                found.append(rel)
+    return sorted(found)
+
+
+def _oracle_finding(rel, test, kind):
+    return {"rel": rel, "start": test["start"],
+            "end": test["end"], "name": test["name"],
+            "kind": kind}
+
+
+def _oracle_test_findings(rel, test, allow):
+    """One primary kind per test (precedence in the docs) plus a
+    commented-assertion finding beside a live oracle."""
+    categories = set(test["categories"])
+    kinds = []
+    if test["commented"] and not categories:
+        kinds.append("commented-assertion")
+    elif test["empty"]:
+        kinds.append("empty-test")
+    elif not categories:
+        kinds.append("no-assert-async" if test["is_async"]
+                     else "assertion-free")
+    elif categories == {"tautology"}:
+        kinds.append("tautology")
+    elif categories <= {"snapshot", "mock"}:
+        kinds.append("snapshot-only" if "snapshot" in categories
+                     else "mock-only")
+    elif "tautology" in categories:
+        kinds.append("tautology")
+    if test["commented"] and categories:
+        kinds.append("commented-assertion")
+    return [_oracle_finding(rel, test, kind) for kind in kinds
+            if not _flaky_allowed(rel, kind, allow)]
+
+
+def _oracle_commented(lines, start, end, pattern):
+    return any(pattern.search(lines[index])
+               for index in range(start - 1, min(end, len(lines))))
+
+
+def _oracle_py_collect(node, tests, in_function=False):
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef,
+                              ast.AsyncFunctionDef)):
+            if not in_function \
+                    and child.name.startswith("test"):
+                tests.append(child)
+            _oracle_py_collect(child, tests, in_function=True)
+        else:
+            _oracle_py_collect(child, tests, in_function)
+
+
+def _oracle_py_dotted(func):
+    parts = []
+    while isinstance(func, ast.Attribute):
+        parts.append(func.attr)
+        func = func.value
+    if isinstance(func, ast.Name):
+        parts.append(func.id)
+    return ".".join(reversed(parts))
+
+
+def _oracle_py_assert_category(node):
+    test = node.test
+    if isinstance(test, ast.Constant):
+        return "tautology" if test.value else "real"
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 \
+            and isinstance(test.ops[0], (ast.Eq, ast.Is)):
+        if ast.dump(test.left) == ast.dump(test.comparators[0]):
+            return "tautology"
+        names = {n.id for n in ast.walk(test)
+                 if isinstance(n, ast.Name)}
+        if "snapshot" in names:
+            return "snapshot"
+    return "real"
+
+
+def _oracle_py_call_category(call):
+    dotted = _oracle_py_dotted(call.func)
+    leaf = dotted.rsplit(".", 1)[-1]
+    if "snapshot" in dotted.lower() \
+            and leaf.startswith(("assert", "match")):
+        return "snapshot"
+    if leaf.startswith(("assert_called", "assert_awaited",
+                        "assert_not_called",
+                        "assert_not_awaited")) \
+            or (leaf == "verify" and "mock" in dotted.lower()):
+        return "mock"
+    if leaf in ("assertTrue", "assertIsTrue") and call.args \
+            and isinstance(call.args[0], ast.Constant) \
+            and call.args[0].value is True:
+        return "tautology"
+    if leaf in ("assertEqual", "assertEquals") \
+            and len(call.args) >= 2 \
+            and ast.dump(call.args[0]) \
+            == ast.dump(call.args[1]):
+        return "tautology"
+    if leaf.startswith("assert") or leaf in (
+            "expect", "fail", "raises", "warns") \
+            or leaf.startswith(("verify_", "check_")):
+        return "real"
+    return None
+
+
+def _oracle_py_categories(node):
+    categories = []
+    stack = list(node.body)
+    while stack:
+        current = stack.pop()
+        if isinstance(current, _PY_SCOPE_NODES):
+            continue
+        if isinstance(current, ast.Assert):
+            categories.append(
+                _oracle_py_assert_category(current))
+        elif isinstance(current, ast.Call):
+            category = _oracle_py_call_category(current)
+            if category:
+                categories.append(category)
+        stack.extend(ast.iter_child_nodes(current))
+    return categories
+
+
+def _oracle_py_empty(node):
+    body = [stmt for stmt in node.body
+            if not (isinstance(stmt, ast.Expr)
+                    and isinstance(stmt.value, ast.Constant)
+                    and isinstance(stmt.value.value, str))]
+    return all(isinstance(stmt, ast.Pass)
+               or (isinstance(stmt, ast.Expr)
+                   and isinstance(stmt.value, ast.Constant)
+                   and stmt.value.value is Ellipsis)
+               for stmt in body)
+
+
+def _oracle_py_tests(text, lines):
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    nodes = []
+    _oracle_py_collect(tree, nodes)
+    tests = []
+    for node in nodes:
+        end = getattr(node, "end_lineno", node.lineno)
+        # A commented assertion after the last statement is
+        # outside end_lineno; extend over indented/blank lines.
+        while end < len(lines) and (
+                not lines[end].strip()
+                or lines[end][:1] in (" ", "\t")):
+            end += 1
+        tests.append({
+            "name": node.name, "start": node.lineno, "end": end,
+            "is_async": isinstance(node, ast.AsyncFunctionDef),
+            "empty": _oracle_py_empty(node),
+            "categories": _oracle_py_categories(node),
+            "commented": _oracle_commented(
+                lines, node.lineno, end, _ORACLE_COMMENTED_PY)})
+    return tests
+
+
+def _oracle_window_categories(body, occurrence, classify):
+    """One category per oracle occurrence; the window runs to
+    the next occurrence or statement end, so a matcher chain
+    (expect(x).toMatchSnapshot()) classifies as one oracle."""
+    starts = [m.start() for m in occurrence.finditer(body)]
+    categories = []
+    for index, start in enumerate(starts):
+        stop = starts[index + 1] if index + 1 < len(starts) \
+            else len(body)
+        semi = body.find(";", start)
+        if semi != -1:
+            stop = min(stop, semi + 1)
+        categories.append(classify(body[start:stop]))
+    return categories
+
+
+def _oracle_cs_classify(window):
+    if _ORACLE_CS_TAUTOLOGY.search(window):
+        return "tautology"
+    if re.search(r"(?<![\w.])Verify\s*\(|\bSnapshotAssert\b"
+                 r"|\bMatchesSnapshot\s*\(", window):
+        return "snapshot"
+    if re.search(r"\.Verify\w*\s*\(|\.Received\w*\s*\("
+                 r"|\.DidNotReceive\w*\s*\("
+                 r"|\bVerifyNoOtherCalls\s*\(", window):
+        return "mock"
+    return "real"
+
+
+def _oracle_cs_empty(body):
+    cleaned = _CS_COMMENT_RE.sub("", body)
+    cleaned = re.sub(r"//[^\n]*|/\*.*?\*/", "", cleaned,
+                     flags=re.S)
+    cleaned = cleaned.replace("{", " ").replace("}", " ")
+    cleaned = re.sub(
+        r"\b(?:return|await|Task\.CompletedTask|"
+        r"ValueTask\.CompletedTask)\b\s*;?", " ", cleaned)
+    return not cleaned.strip(" ;\n\t")
+
+
+def _oracle_cs_method(lines, attr_index):
+    """(decl_index, name, is_async) for the method an attribute
+    decorates, or None when no method follows nearby."""
+    for index in range(attr_index,
+                       min(attr_index + 7, len(lines))):
+        match = _CS_METHOD_RE.match(lines[index])
+        if match and match.group(1) not in _CS_NOT_METHODS:
+            decl = lines[index]
+            return index, match.group(1), bool(
+                re.search(r"\basync\b|\bTask\b|\bValueTask\b",
+                          decl))
+    return None
+
+
+def _oracle_cs_tests(lines):
+    tests = []
+    seen = set()
+    for index, line in enumerate(lines):
+        if not _ORACLE_CS_ATTR.search(line):
+            continue
+        found = _oracle_cs_method(lines, index)
+        if not found or found[0] in seen:
+            continue
+        decl, name, is_async = found
+        seen.add(decl)
+        span = _cs_body_span(lines, decl)
+        if span is None:
+            if "=>" not in lines[decl]:
+                continue
+            end = decl
+            while end < len(lines) - 1 \
+                    and ";" not in lines[end]:
+                end += 1
+            span = (decl, end)
+        body = "\n".join(lines[span[0]:span[1] + 1])
+        graded = _CS_COMMENT_RE.sub("", body)
+        tests.append({
+            "name": name, "start": decl + 1, "end": span[1] + 1,
+            "is_async": is_async,
+            "empty": _oracle_cs_empty(body),
+            "categories": _oracle_window_categories(
+                graded, _ORACLE_CS_OCCURRENCE,
+                _oracle_cs_classify),
+            "commented": _oracle_commented(
+                lines, decl + 1, span[1] + 1,
+                _ORACLE_COMMENTED_CS)})
+    return tests
+
+
+def _oracle_ts_classify(window):
+    if _ORACLE_TS_TAUTOLOGY.search(window):
+        return "tautology"
+    if _ORACLE_SNAPSHOT_MATCHER.search(window):
+        return "snapshot"
+    if _ORACLE_MOCK_MATCHER.search(window):
+        return "mock"
+    return "real"
+
+
+def _oracle_ts_brace_span(text, open_index):
+    """Index of the brace closing the one at open_index,
+    skipping strings and comments; None when unbalanced."""
+    depth, index = 0, open_index
+    while index < len(text):
+        skipped = _oracle_ts_skip_noncode(text, index)
+        if skipped is not None:
+            index = skipped
+            continue
+        char = text[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _oracle_ts_skip_noncode(text, index):
+    """Index past a string/comment at index, or None."""
+    if text[index] in "'\"`":
+        return _oracle_ts_skip_string(text, index)
+    if text.startswith("//", index):
+        newline = text.find("\n", index)
+        return len(text) if newline == -1 else newline
+    if text.startswith("/*", index):
+        close = text.find("*/", index + 2)
+        return len(text) if close == -1 else close + 2
+    return None
+
+
+def _oracle_ts_skip_string(text, index):
+    quote = text[index]
+    index += 1
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == quote:
+            return index + 1
+        if quote != "`" and text[index] == "\n":
+            return index
+        index += 1
+    return index
+
+
+def _oracle_ts_tests(text, lines):
+    tests = []
+    for match in _ORACLE_TS_TEST.finditer(text):
+        if match.group(2) in (".skip", ".todo"):
+            continue
+        callback = re.search(r"=>|\bfunction\b",
+                             text[match.end():match.end() + 400])
+        if not callback:
+            continue
+        brace = text.find(
+            "{", match.end() + callback.end())
+        if brace == -1 or brace - match.end() > 600:
+            continue
+        close = _oracle_ts_brace_span(text, brace)
+        if close is None:
+            continue
+        header = text[match.start():brace]
+        body = text[brace:close + 1]
+        graded = re.sub(r"//[^\n]*", "", body)
+        start = text.count("\n", 0, match.start()) + 1
+        end = text.count("\n", 0, close) + 1
+        name = next((g for g in match.groups()[2:]
+                     if g is not None), "")
+        tests.append({
+            "name": name[:60], "start": start,
+            "end": end,
+            "is_async": bool(re.search(r"\basync\b", header)),
+            "empty": not graded.strip("{} \n\t;"),
+            "categories": _oracle_window_categories(
+                graded, _ORACLE_TS_OCCURRENCE,
+                _oracle_ts_classify),
+            "commented": _oracle_commented(
+                lines, start, end, _ORACLE_COMMENTED_TS)})
+    return tests
+
+
+def _test_oracle_findings(files, allow):
+    findings, graded = [], 0
+    for rel in files:
+        try:
+            text = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        lines = text.splitlines()
+        suffix = pathlib.PurePosixPath(rel).suffix.lower()
+        if suffix == ".py":
+            tests = _oracle_py_tests(text, lines)
+        elif suffix == ".cs":
+            tests = _oracle_cs_tests(lines)
+        else:
+            tests = _oracle_ts_tests(text, lines)
+        graded += len(tests)
+        for test in tests:
+            findings += _oracle_test_findings(rel, test, allow)
+    findings.sort(key=lambda f: (f["rel"], f["start"], f["kind"]))
+    return findings, graded
+
+
+def _test_oracle_relevant(name):
+    return name == ZH_JSON_NAME or _test_oracle_is_test_file(name)
+
+
+def _test_oracle_label(finding):
+    return (f"{finding['rel']}:{finding['start']} "
+            f"{finding['name']} {finding['kind']} "
+            f"({_TEST_ORACLE_HINTS[finding['kind']]})")
+
+
+def check_test_oracle(args):
+    """Test-oracle smells (docs/test-oracle.md): assertion-free,
+    empty, tautological, snapshot-only, mock-only, no-assert
+    async and commented-out assertions in Python/C#/TS tests
+    warn whole-repo; a smell the diff introduces fails
+    (ST-TEST-01/ST-TEST-06). Opt-in, default off in composites;
+    direct zh test-oracle always runs."""
+    cfg, problems = _test_oracle_config()
+    if problems:
+        return result("test-oracle", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "test-oracle" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "test-oracle", "skip",
+            "test-oracle not agreed (opt-in, default off); "
+            "declare zh.json test_oracle to grade it in pr; "
+            + _TEST_ORACLE_POSITION)
+    if not _staged_relevant(args, _test_oracle_relevant):
+        return result(
+            "test-oracle", "skip",
+            "no test source or zh.json staged (whole-repo run "
+            "still grades test-oracle)")
+    files = _test_oracle_files()
+    if not files:
+        return result(
+            "test-oracle", "skip",
+            "no Python/C#/TS test sources to grade; "
+            + _TEST_ORACLE_POSITION)
+    findings, graded = _test_oracle_findings(files, cfg["allow"])
+    changed, base, degraded = _governance_changed(args)
+    fresh = [f for f in findings
+             if _complexity_is_changed(f, changed)]
+    old = [f for f in findings if f not in fresh]
+    parts = [f"new/changed {_test_oracle_label(f)}"
+             for f in fresh[:10]]
+    parts += [_test_oracle_label(f) for f in old[:10]]
+    extra = len(findings) - 20
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    scope = (f"{graded} test(s) in {len(files)} test file(s) "
+             f"graded statically vs {base} "
+             f"({_TEST_ORACLE_RULES})")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "or untracked tests can fail")
+    parts.append(scope)
+    if fresh:
+        return result("test-oracle", "fail", "; ".join(parts))
+    if old:
+        return result("test-oracle", "warn", "; ".join(parts))
+    parts.insert(0, "every graded test carries an oracle that "
+                    "can fail")
+    return result("test-oracle", "pass", "; ".join(parts))
+
+
+# --- Config lint pack (zh config-lint) ------------------------------
+#
+# Extend, never duplicate: actionlint already runs in zh lint
+# (ST-CI-06), hadolint beside it, zizmor in zh ci (ST-CI-12), and
+# check_ci_config grades workflow semantics (pins, secrets, run:
+# interpolation). None of them grades the rest of the config
+# surface - a broken appsettings.json, a duplicated YAML key that
+# silently overrides, a tab-indented compose file, a shell script
+# piping curl into sh, a malformed .editorconfig/.gitattributes -
+# so this gate grades exactly that and cross-references the
+# workflow tools instead of rerunning them. Static and offline:
+# JSON/TOML/XML from the stdlib (json, tomllib, ElementTree);
+# YAML has no stdlib parser, so PyYAML grades full syntax when
+# installed and built-in tab/duplicate-key checks always run;
+# ShellCheck grades shell when installed, built-in checks
+# otherwise. A missing external tool is a named skip in the
+# detail, never silent, and never changes the verdict on its own
+# because the built-in coverage still ran. Opt-in, default off:
+# direct zh config-lint always runs; in pr it skips until a
+# config_lint block is declared in zh.json (docs/config-lint.md).
+
+_CONFIG_LINT_KEYS = {"enabled", "allow"}
+_CONFIG_LINT_POSITION = (
+    "position: config files are code - YAML/JSON/TOML/XML must "
+    "parse, duplicate keys and YAML tab indentation fail, shell "
+    "scripts never pipe a download into a shell (ST-CI-04) and "
+    "warn on missing set -euo pipefail / unquoted variables, "
+    ".editorconfig/.gitattributes sanity holds (ST-FMT-16); "
+    "actionlint (zh lint, ST-CI-06) and zizmor (zh ci, "
+    "ST-CI-12) keep workflow semantics/security, this gate "
+    "grades syntax and the non-workflow surface "
+    "(docs/config-lint.md)")
+_CONFIG_LINT_RULES = "ST-CI-06/ST-CI-04/ST-FMT-16"
+_CONFIG_LINT_SUFFIXES = {
+    ".yml": "yaml", ".yaml": "yaml",
+    JSON_SUFFIX: "json", ".jsonc": "json",
+    ".toml": "toml",
+    ".xml": "xml", CSPROJ_SUFFIX: "xml", PROPS_SUFFIX: "xml",
+    ".targets": "xml", ".nuspec": "xml", ".resx": "xml",
+    ".config": "xml", ".slnx": "xml", ".fsproj": "xml",
+    ".vbproj": "xml",
+    ".sh": "shell", ".bash": "shell",
+}
+# Generated lockfiles: their own tool (and zh resolver/deps)
+# owns the binding; re-parsing megabytes of generated JSON/YAML
+# here would only duplicate that verdict.
+_CONFIG_LINT_SKIP_NAMES = {"package-lock.json", PNPM_LOCK_YAML,
+                           "pipfile.lock", "composer.lock"}
+_CONFIG_LINT_MAX_BYTES = 2_000_000
+_YAML_KEY_RE = re.compile(
+    r"^(?P<indent> *)(?P<dash>- +)?"
+    r"(?P<key>\"[^\"]+\"|'[^']+'|[^\s:#][^:]*?)"
+    r"\s*:(?:\s+(?P<value>.*))?$")
+_SHELL_SHEBANG_RE = re.compile(
+    r"^#!.*\b(bash|sh|dash|ksh|zsh)\b")
+_SHELL_DOWNLOAD_EXEC_RE = re.compile(
+    r"\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?"
+    r"(?:ba|z|da|k)?sh\b"
+    r"|\b(?:ba|z|da|k)?sh\b[^\n]*<\(\s*(?:curl|wget)\b"
+    r"|\beval\b[^\n]*\$\(\s*(?:curl|wget)\b"
+    r"|\b(?:ba|z|da|k)?sh\s+-c\s+[\"']?\$\(\s*(?:curl|wget)\b")
+_SHELL_VAR_RE = re.compile(
+    r"\$(?:\{)?([A-Za-z_]\w*|[@*]|[1-9])")
+_EDITORCONFIG_KEYS = {
+    "root", "indent_style", "indent_size", "tab_width",
+    "end_of_line", "charset", "trim_trailing_whitespace",
+    "insert_final_newline", "max_line_length",
+}
+_EDITORCONFIG_PREFIXES = ("dotnet_", "csharp_", "visual_basic_",
+                          "ij_", "resharper_", "spelling_")
+_EDITORCONFIG_ENUMS = {
+    "indent_style": {"space", "tab"},
+    "end_of_line": {"lf", "crlf", "cr"},
+    "charset": {"latin1", "utf-8", "utf-8-bom", "utf-16be",
+                "utf-16le"},
+    "trim_trailing_whitespace": {"true", "false"},
+    "insert_final_newline": {"true", "false"},
+    "root": {"true", "false"},
+}
+_GITATTRIBUTES_KNOWN = {
+    "text", "eol", "binary", "diff", "merge", "filter",
+    "export-subst", "export-ignore", "working-tree-encoding",
+    "ident", "delta", "crlf",
+}
+
+
+def _config_lint_config(config=None):
+    """(cfg, problems) from zh.json config_lint. Absent block is
+    the opt-out; a declared-but-malformed block is a named
+    problem, never silently ignored."""
+    cfg = {"declared": False, "enabled": False, "allow": set()}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("config_lint") \
+        if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ['zh.json config_lint must be an object like '
+                     '{"enabled": true}']
+    problems = []
+    unknown = sorted(set(block) - _CONFIG_LINT_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json config_lint has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: allow, enabled)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json config_lint.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    raw_allow = block.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            cfg["allow"].update(str(a) for a in raw_allow)
+        else:
+            problems.append(
+                "zh.json config_lint.allow must be a list")
+    return cfg, problems
+
+
+def _config_lint_category(rel):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    if name == EDITORCONFIG_NAME:
+        return "editorconfig"
+    if name == GITATTRIBUTES_NAME:
+        return "gitattributes"
+    if name in _CONFIG_LINT_SKIP_NAMES:
+        return None
+    return _CONFIG_LINT_SUFFIXES.get(
+        pathlib.PurePosixPath(rel).suffix.lower())
+
+
+def _config_lint_relevant(name):
+    if name == ZH_JSON_NAME:
+        return True
+    if _config_lint_category(name) is not None:
+        return True
+    # Extensionless files can be shell hooks/scripts; staged
+    # relevance stays generous, discovery confirms by shebang.
+    return "." not in pathlib.PurePosixPath(name).name
+
+
+def _config_lint_is_shell_script(path):
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(256)
+    except OSError:
+        return False
+    first = head.splitlines()[0].decode(
+        "utf-8", errors="ignore") if head else ""
+    return bool(_SHELL_SHEBANG_RE.match(first))
+
+
+def _config_lint_candidate(dirpath, name, notes):
+    """(rel, category) when one walked file is gradable."""
+    rel = (pathlib.Path(dirpath) / name).as_posix()
+    rel = rel[2:] if rel.startswith("./") else rel
+    if rel in _VENDORED_TOOL_FILES or rel.startswith(
+            _SUPPRESSION_SKIP_PREFIXES):
+        return None
+    category = _config_lint_category(rel)
+    path = pathlib.Path(rel)
+    if category is None and "." not in name \
+            and _config_lint_is_shell_script(path):
+        category = "shell"
+    if category is None:
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size > _CONFIG_LINT_MAX_BYTES:
+        notes.append(
+            f"skipped: {rel} is {size} bytes "
+            f"(over the {_CONFIG_LINT_MAX_BYTES}-byte "
+            f"config-lint cap)")
+        return None
+    return rel, category
+
+
+def _config_lint_files():
+    """([(rel, category)], notes) for every gradable config
+    file, generated copies and oversized files named, not
+    silently dropped."""
+    found, notes = [], []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in _DISCOVERY_SKIP_DIRS]
+        for name in filenames:
+            candidate = _config_lint_candidate(
+                dirpath, name, notes)
+            if candidate is not None:
+                found.append(candidate)
+    return sorted(found), notes
+
+
+def _config_finding(severity, rel, line, kind, message):
+    return {"severity": severity, "rel": rel,
+            "line": max(1, line), "kind": kind,
+            "message": message}
+
+
+def _config_lint_read(rel, findings):
+    """Decoded text or None; a BOM warns (it breaks shebangs
+    and strict JSON parsers), invalid UTF-8 fails named."""
+    try:
+        raw = pathlib.Path(rel).read_bytes()
+    except OSError as exc:
+        findings.append(_config_finding(
+            "fail", rel, 1, "unreadable", str(exc)))
+        return None
+    if raw.startswith(b"\xef\xbb\xbf"):
+        findings.append(_config_finding(
+            "warn", rel, 1, "bom",
+            "UTF-8 BOM present - breaks shebang execution and "
+            "strict parsers; save without BOM"))
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        findings.append(_config_finding(
+            "fail", rel, 1, "encoding",
+            f"not valid UTF-8 ({exc.reason} at byte "
+            f"{exc.start})"))
+        return None
+
+
+def _yaml_block_scalar_end(line, block_indent):
+    """True when a block-scalar body line ends the scalar."""
+    if block_indent is None or not line.strip():
+        return False
+    indent = len(line) - len(line.lstrip(" "))
+    return indent <= block_indent
+
+
+def _yaml_duplicate_findings(rel, lines):
+    """Duplicate keys in block mappings, by indentation stack.
+    Flow mappings ({a: 1, a: 2}) are not duplicate-checked -
+    PyYAML syntax grading covers their validity, not their
+    key uniqueness (docs/config-lint.md)."""
+    findings = []
+    stack = []  # [(indent, {key: first_line})]
+    block_indent = None
+    for lineno, line in enumerate(lines, 1):
+        if _yaml_block_scalar_end(line, block_indent):
+            block_indent = None
+        if block_indent is not None or not line.strip() \
+                or line.lstrip().startswith("#"):
+            continue
+        if line.strip() in ("---", "..."):
+            stack = []
+            continue
+        match = _YAML_KEY_RE.match(line)
+        if not match:
+            stack = _yaml_nonkey_stack(line, stack)
+            continue
+        stack, block_indent = _yaml_key_line(
+            rel, lineno, match, stack, findings, block_indent)
+    return findings
+
+
+def _yaml_nonkey_stack(line, stack):
+    indent = len(line) - len(line.lstrip(" "))
+    if line.lstrip().startswith("- "):
+        return [f for f in stack if f[0] <= indent]
+    return stack
+
+
+def _yaml_key_line(rel, lineno, match, stack, findings,
+                   block_indent):
+    indent = len(match.group("indent"))
+    stack = [f for f in stack if f[0] <= indent]
+    if match.group("dash"):
+        indent += len(match.group("dash"))
+    if not stack or stack[-1][0] < indent:
+        stack.append((indent, {}))
+    key = match.group("key").strip().strip("\"'")
+    frame = stack[-1][1]
+    if key != "<<" and key in frame:
+        findings.append(_config_finding(
+            "fail", rel, lineno, "yaml-duplicate-key",
+            f"key {key!r} already defined at line "
+            f"{frame[key]} - the later value silently "
+            f"overrides the earlier one"))
+    else:
+        frame.setdefault(key, lineno)
+    value = (match.group("value") or "").strip()
+    if re.match(r"^[|>][+-]?\d*\s*(?:#.*)?$", value):
+        block_indent = len(match.group("indent"))
+    return stack, block_indent
+
+
+def _config_lint_yaml_module():
+    """PyYAML module or None. YAML has no stdlib parser; the
+    absence is a named skip, never a silent pass."""
+    if importlib.util.find_spec("yaml") is None:
+        return None
+    try:
+        import yaml
+    except ImportError:
+        return None
+    return yaml
+
+
+def _config_lint_yaml(rel, text, findings, notes):
+    lines = text.splitlines()
+    for lineno, line in enumerate(lines, 1):
+        leading = line[:len(line) - len(line.lstrip(" \t"))]
+        if "\t" in leading and line.strip():
+            findings.append(_config_finding(
+                "fail", rel, lineno, "yaml-tab",
+                "tab in YAML indentation - YAML forbids tabs "
+                "for indentation; use spaces"))
+    findings += _yaml_duplicate_findings(rel, lines)
+    module = _config_lint_yaml_module()
+    if module is None:
+        if not any("PyYAML" in note for note in notes):
+            notes.append(
+                "skipped: PyYAML not installed - full YAML "
+                "syntax not checked (install: pip install "
+                "pyyaml); built-in tab/duplicate-key checks "
+                "ran")
+        return
+    try:
+        list(module.safe_load_all(text))
+    except Exception as exc:  # yaml.YAMLError, named below
+        mark = getattr(exc, "problem_mark", None)
+        line = mark.line + 1 if mark is not None else 1
+        problem = getattr(exc, "problem", None) or str(exc)
+        findings.append(_config_finding(
+            "fail", rel, line, "yaml-invalid",
+            f"YAML does not parse: {problem}"))
+
+
+def _json_duplicate_hook(rel, findings):
+    def hook(pairs):
+        seen = {}
+        for key, _value in pairs:
+            if key in seen:
+                findings.append(_config_finding(
+                    "fail", rel, 1, "json-duplicate-key",
+                    f"key {key!r} appears more than once - "
+                    f"the later value silently overrides "
+                    f"the earlier one"))
+            seen[key] = True
+        return dict(pairs)
+    return hook
+
+
+def _jsonc_lenient(text):
+    """JSONC -> JSON: strip // and /* */ comments outside
+    strings, then trailing commas. tsconfig/.vscode files are
+    JSONC by design; strict JSON there would false-fail."""
+    out, index, in_string = [], 0, False
+    while index < len(text):
+        index, in_string = _jsonc_step(
+            text, index, in_string, out)
+    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+
+
+def _jsonc_step(text, index, in_string, out):
+    char = text[index]
+    if in_string:
+        out.append(char)
+        if char == "\\" and index + 1 < len(text):
+            out.append(text[index + 1])
+            return index + 2, True
+        return index + 1, char != "\""
+    if char == "\"":
+        out.append(char)
+        return index + 1, True
+    if text.startswith("//", index):
+        newline = text.find("\n", index)
+        return (len(text) if newline == -1 else newline), False
+    if text.startswith("/*", index):
+        close = text.find("*/", index + 2)
+        return (len(text) if close == -1 else close + 2), False
+    out.append(char)
+    return index + 1, False
+
+
+def _config_lint_is_jsonc(rel):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    return name.endswith(".jsonc") \
+        or name.startswith("tsconfig") \
+        or name == "devcontainer.json" \
+        or "/.vscode/" in f"/{rel}"
+
+
+def _config_lint_json(rel, text, findings, notes):
+    if not text.strip():
+        findings.append(_config_finding(
+            "fail", rel, 1, "json-invalid", "file is empty"))
+        return
+    try:
+        json.loads(text, object_pairs_hook=_json_duplicate_hook(
+            rel, findings))
+        return
+    except ValueError as exc:
+        strict_error = exc
+    if _config_lint_is_jsonc(rel):
+        try:
+            json.loads(_jsonc_lenient(text),
+                       object_pairs_hook=_json_duplicate_hook(
+                           rel, findings))
+            if not any("JSONC" in note for note in notes):
+                notes.append(
+                    "JSONC files (tsconfig/.vscode/*.jsonc) "
+                    "graded leniently: comments and trailing "
+                    "commas allowed")
+            return
+        except ValueError:
+            pass
+    line = getattr(strict_error, "lineno", 1)
+    findings.append(_config_finding(
+        "fail", rel, line, "json-invalid",
+        f"JSON does not parse: {strict_error}"))
+
+
+def _config_lint_toml(rel, text, findings, notes):
+    try:
+        import tomllib
+    except ImportError:
+        if not any("tomllib" in note for note in notes):
+            notes.append(
+                "skipped: tomllib unavailable (Python < 3.11) "
+                "- TOML syntax not checked")
+        return
+    try:
+        tomllib.loads(text)
+    except ValueError as exc:
+        match = re.search(r"line (\d+)", str(exc))
+        findings.append(_config_finding(
+            "fail", rel,
+            int(match.group(1)) if match else 1,
+            "toml-invalid", f"TOML does not parse: {exc}"))
+
+
+def _config_lint_xml(rel, text, findings):
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if "<!ENTITY" in line:
+            findings.append(_config_finding(
+                "fail", rel, lineno, "xml-entity",
+                "DOCTYPE ENTITY declaration - XXE / entity-"
+                "expansion surface for parsers that resolve "
+                "it; remove the entity"))
+    if not text.strip():
+        findings.append(_config_finding(
+            "fail", rel, 1, "xml-invalid", "file is empty"))
+        return
+    try:
+        ET.fromstring(text.encode("utf-8"))  # noqa: S314
+    except ET.ParseError as exc:
+        line = exc.position[0] if exc.position else 1
+        findings.append(_config_finding(
+            "fail", rel, line, "xml-invalid",
+            f"XML does not parse: {exc}"))
+
+
+def _shell_logical_lines(lines):
+    """[(start_line, text)] with backslash continuations
+    joined, so a piped download split over lines still grades
+    as one command."""
+    logical, start, buffer = [], 1, ""
+    for lineno, line in enumerate(lines, 1):
+        if not buffer:
+            start = lineno
+        stripped = line.rstrip()
+        if stripped.endswith("\\") \
+                and not stripped.endswith("\\\\"):
+            buffer += stripped[:-1] + " "
+            continue
+        logical.append((start, buffer + line))
+        buffer = ""
+    if buffer:
+        logical.append((start, buffer))
+    return logical
+
+
+def _shell_download_exec(rel, lines, findings):
+    """ST-CI-04, graded whether or not ShellCheck is present:
+    ShellCheck does not flag curl|sh, so skipping this beside
+    it would lose the one security finding."""
+    heredoc = None
+    for lineno, line in _shell_logical_lines(lines):
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+            continue
+        match = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", line)
+        if match:
+            heredoc = match.group(1)
+        code = line.split("#", 1)[0] \
+            if not line.lstrip().startswith("#") else ""
+        if _SHELL_DOWNLOAD_EXEC_RE.search(code):
+            findings.append(_config_finding(
+                "fail", rel, lineno, "shell-download-exec",
+                "download piped into a shell (ST-CI-04) - "
+                "download a pinned, checksum-verified file "
+                "and run that instead"))
+
+
+def _shell_set_flags(lines):
+    flags = set()
+    for line in lines:
+        code = line.strip()
+        if code.startswith("#"):
+            continue
+        parts = code.split(None, 1)
+        if len(parts) < 2 or parts[0] != "set":
+            continue
+        for word in parts[1].split("#")[0].split():
+            _shell_set_word(word, flags)
+    return flags
+
+
+def _shell_set_word(word, flags):
+    if re.match(r"^-[a-zA-Z]+$", word):
+        flags.update(word[1:])
+    elif word == "pipefail":
+        flags.add("pipefail")
+    elif word in ("errexit", "nounset"):
+        flags.add("e" if word == "errexit" else "u")
+
+
+def _shell_is_assignment(code):
+    text = code.lstrip()
+    for prefix in ("export", "local", "readonly", "declare"):
+        if text.startswith(prefix) and text[len(prefix):][:1].isspace():
+            text = text[len(prefix):].lstrip()
+            if prefix == "declare" and text.startswith("-"):
+                parts = text.split(None, 1)
+                text = parts[1] if len(parts) > 1 else ""
+            break
+    name, sep, _rest = text.partition("=")
+    return bool(sep) and name.isidentifier()
+
+
+def _shell_unquoted_vars(line):
+    """Variable names expanded unquoted on one line, with
+    quoted spans, [[ ]] tests, arithmetic, assignments and
+    comments removed first - the SC2086 shape, warn-only."""
+    code = line
+    for _ in range(3):
+        # Iterate: nested quotes ("$(dirname "$0")") only
+        # collapse once the outer span is gone.
+        code = re.sub(r"'[^']*'", "''", code)
+        code = re.sub(r'"(?:\\.|[^"\\])*"', '""', code)
+    code = re.sub(r"\[\[.*?\]\]", " ", code)
+    code = re.sub(r"\$\(\(.*?\)\)", " ", code)
+    code = code.split("#", 1)[0]
+    if _shell_is_assignment(code) \
+            and ";" not in code and "&&" not in code:
+        return []
+    return sorted({m.group(1)
+                   for m in _SHELL_VAR_RE.finditer(code)})
+
+
+def _config_lint_shell_builtin(rel, text, findings):
+    lines = text.splitlines()
+    first = lines[0] if lines else ""
+    shebang = _SHELL_SHEBANG_RE.match(first)
+    if not first.startswith("#!"):
+        findings.append(_config_finding(
+            "warn", rel, 1, "shell-no-shebang",
+            "no shebang - the interpreter is whatever the "
+            "caller happens to use; add #!/usr/bin/env bash "
+            "(or allow-list a sourced library)"))
+        shell = "bash"
+    elif not shebang:
+        findings.append(_config_finding(
+            "warn", rel, 1, "shell-shebang",
+            f"shebang is not a shell ({first.strip()}) in a "
+            f"shell script"))
+        shell = "bash"
+    else:
+        shell = shebang.group(1)
+    flags = _shell_set_flags(lines)
+    wanted = {"e", "u"} | ({"pipefail"} if shell in
+                           ("bash", "ksh", "zsh") else set())
+    missing = sorted(wanted - flags)
+    if missing:
+        label = ", ".join(
+            "pipefail" if m == "pipefail" else f"-{m}"
+            for m in missing)
+        findings.append(_config_finding(
+            "warn", rel, 1, "shell-pipefail",
+            f"strict mode incomplete: missing {label} "
+            f"(want set -euo pipefail"
+            f"{'' if 'pipefail' in wanted else ' without pipefail on sh/dash'})"))
+    _shell_unquoted_scan(rel, lines, findings)
+
+
+def _shell_unquoted_scan(rel, lines, findings):
+    heredoc = None
+    for lineno, line in _shell_logical_lines(lines):
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+            continue
+        match = re.search(r"<<-?\s*['\"]?(\w+)['\"]?", line)
+        if match:
+            heredoc = match.group(1)
+        if line.lstrip().startswith("#"):
+            continue
+        names = _shell_unquoted_vars(line)
+        if names:
+            findings.append(_config_finding(
+                "warn", rel, lineno, "shell-unquoted",
+                "unquoted variable expansion "
+                + ", ".join(f"${name}" for name in names)
+                + " - word splitting/globbing applies; "
+                  "quote it (SC2086 shape)"))
+
+
+def _config_lint_shellcheck(shell_files, findings, notes):
+    """True when ShellCheck graded the shell files (built-in
+    shell checks then skip, download-exec excepted)."""
+    if not shell_files:
+        return False
+    if not shutil.which("shellcheck"):
+        notes.append(
+            "skipped: shellcheck not installed - built-in "
+            "shell checks ran instead (install: "
+            "https://www.shellcheck.net)")
+        return False
+    code, out = run(["shellcheck", "-f", "gcc", "--",
+                     *shell_files], timeout=120)
+    notes.append(
+        f"shellcheck graded {len(shell_files)} shell file(s); "
+        f"built-in shell checks skipped (download-exec still "
+        f"graded, ST-CI-04)")
+    if code == 0:
+        return True
+    reported = 0
+    for line in out.splitlines():
+        match = re.match(r"^(.+?):(\d+):\d+: (error|warning): "
+                         r"(.*)$", line)
+        if match and reported < 20:
+            findings.append(_config_finding(
+                "fail", match.group(1).removeprefix("./"),
+                int(match.group(2)),
+                "shellcheck", match.group(4)))
+            reported += 1
+    if not reported:
+        findings.append(_config_finding(
+            "fail", shell_files[0], 1, "shellcheck",
+            f"shellcheck exited {code}: "
+            f"{out.splitlines()[0] if out else 'no output'}"))
+    return True
+
+
+def _editorconfig_value_problem(key, value):
+    if value == "unset":
+        return None
+    if key in _EDITORCONFIG_ENUMS \
+            and value.lower() not in _EDITORCONFIG_ENUMS[key]:
+        return (f"{key} = {value} is not one of "
+                + "|".join(sorted(_EDITORCONFIG_ENUMS[key])))
+    if key in ("indent_size", "tab_width") \
+            and value != "tab" and not value.isdigit():
+        return f"{key} = {value} is not a number or tab"
+    if key == "max_line_length" and value != "off" \
+            and not value.isdigit():
+        return f"max_line_length = {value} is not a number or off"
+    return None
+
+
+def _editorconfig_key_value(line):
+    for index, char in enumerate(line):
+        if char in "=:":
+            key = line[:index].strip()
+            if not key or any(c.isspace() for c in key):
+                return None
+            value = re.split(r"[;#]", line[index + 1:])[0]
+            return key.lower(), value.strip()
+    return None
+
+
+def _editorconfig_key_checks(rel, lineno, section, seen, key,
+                             findings):
+    if section is None and key != "root":
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-preamble",
+            f"{key} before any section is ignored by "
+            f"editors - only root belongs in the preamble"))
+    if section is not None and key == "root":
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-root",
+            "root inside a section is ignored - it belongs "
+            "in the preamble"))
+    if key in seen:
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-duplicate",
+            f"{key} repeated in [{section}] - the later "
+            f"value silently wins"))
+    seen.add(key)
+    if key not in _EDITORCONFIG_KEYS and "." not in key \
+            and not key.startswith(_EDITORCONFIG_PREFIXES):
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-unknown-key",
+            f"unknown key {key} - editors ignore it "
+            f"(typo?)"))
+
+
+def _editorconfig_section(rel, lineno, line, section, seen,
+                          findings):
+    if not line.endswith("]") or len(line) < 3:
+        findings.append(_config_finding(
+            "fail", rel, lineno, "editorconfig-syntax",
+            f"malformed section header {line!r}"))
+        return section, seen
+    section, seen = line[1:-1], set()
+    if section.count("{") != section.count("}"):
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-glob",
+            f"unbalanced braces in glob [{section}]"))
+    return section, seen
+
+
+def _config_lint_editorconfig(rel, text, findings):
+    section, seen = None, set()
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line[0] in ";#":
+            continue
+        if line.startswith("["):
+            section, seen = _editorconfig_section(
+                rel, lineno, line, section, seen, findings)
+            continue
+        parsed = _editorconfig_key_value(line)
+        if parsed is None:
+            findings.append(_config_finding(
+                "fail", rel, lineno, "editorconfig-syntax",
+                f"line is not key = value: {line!r}"))
+            continue
+        key, value = parsed
+        _editorconfig_key_checks(
+            rel, lineno, section, seen, key, findings)
+        problem = _editorconfig_value_problem(key, value)
+        if problem:
+            findings.append(_config_finding(
+                "warn", rel, lineno, "editorconfig-value",
+                problem))
+
+
+def _gitattributes_attr_problems(rel, lineno, attrs, macros,
+                                 findings):
+    for attr in attrs:
+        name, _, value = attr.partition("=")
+        bare = name.lstrip("-!")
+        if bare not in _GITATTRIBUTES_KNOWN \
+                and bare not in macros:
+            findings.append(_config_finding(
+                "warn", rel, lineno,
+                "gitattributes-unknown-attr",
+                f"unknown attribute {bare} - git ignores it "
+                f"(typo, or define [attr]{bare} first)"))
+        elif bare == "eol" and value not in ("lf", "crlf",
+                                             "native"):
+            findings.append(_config_finding(
+                "warn", rel, lineno, "gitattributes-value",
+                f"eol={value} is not lf|crlf|native"))
+        elif bare == "text" and value not in ("", "auto"):
+            findings.append(_config_finding(
+                "warn", rel, lineno, "gitattributes-value",
+                f"text={value} is not text or text=auto"))
+        elif bare == "binary" and value:
+            findings.append(_config_finding(
+                "warn", rel, lineno, "gitattributes-value",
+                "binary takes no value (it is -diff -merge "
+                "-text)"))
+
+
+def _config_lint_gitattributes(rel, text, findings):
+    macros, patterns = set(), {}
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        first, attrs = parts[0], parts[1:]
+        if first.startswith("[attr]"):
+            macros.add(first[len("[attr]"):])
+            _gitattributes_attr_problems(
+                rel, lineno, attrs, macros, findings)
+            continue
+        if not attrs:
+            findings.append(_config_finding(
+                "warn", rel, lineno, "gitattributes-no-attr",
+                f"pattern {first!r} sets no attribute - the "
+                f"line does nothing"))
+            continue
+        if first in patterns:
+            findings.append(_config_finding(
+                "warn", rel, lineno,
+                "gitattributes-duplicate-pattern",
+                f"pattern {first!r} already set at line "
+                f"{patterns[first]} - later attributes win "
+                f"per attribute"))
+        patterns.setdefault(first, lineno)
+        _gitattributes_attr_problems(
+            rel, lineno, attrs, macros, findings)
+
+
+def _config_lint_label(finding):
+    return (f"{finding['rel']}:{finding['line']} "
+            f"{finding['kind']} ({finding['message']})")
+
+
+def _config_lint_grade(rel, category, text, findings, notes,
+                       shellcheck_ran):
+    if category == "yaml":
+        _config_lint_yaml(rel, text, findings, notes)
+    elif category == "json":
+        _config_lint_json(rel, text, findings, notes)
+    elif category == "toml":
+        _config_lint_toml(rel, text, findings, notes)
+    elif category == "xml":
+        _config_lint_xml(rel, text, findings)
+    elif category == "editorconfig":
+        _config_lint_editorconfig(rel, text, findings)
+    elif category == "gitattributes":
+        _config_lint_gitattributes(rel, text, findings)
+    elif category == "shell":
+        _shell_download_exec(rel, text.splitlines(), findings)
+        if not shellcheck_ran:
+            _config_lint_shell_builtin(rel, text, findings)
+
+
+def check_config_lint(args):
+    """Config lint pack (docs/config-lint.md): YAML/JSON/TOML/
+    XML validity, duplicate keys, YAML tabs, shell download-
+    exec/strict-mode/quoting (ShellCheck when installed,
+    built-in otherwise), .editorconfig/.gitattributes sanity.
+    Opt-in, default off in composites; direct zh config-lint
+    always runs. actionlint/zizmor keep workflow semantics."""
+    cfg, problems = _config_lint_config()
+    if problems:
+        return result("config-lint", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "config-lint" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "config-lint", "skip",
+            "config-lint not agreed (opt-in, default off); "
+            "declare zh.json config_lint to grade it in pr; "
+            + _CONFIG_LINT_POSITION)
+    if not _staged_relevant(args, _config_lint_relevant):
+        return result(
+            "config-lint", "skip",
+            "no config/shell file or zh.json staged "
+            "(whole-repo run still grades config-lint)")
+    files, notes = _config_lint_files()
+    if not files:
+        return result(
+            "config-lint", "skip",
+            "no YAML/JSON/TOML/XML/shell/.editorconfig/"
+            ".gitattributes files to grade; "
+            + _CONFIG_LINT_POSITION)
+    findings, texts = [], {}
+    for rel, _category in files:
+        texts[rel] = _config_lint_read(rel, findings)
+    shell_files = [rel for rel, category in files
+                   if category == "shell"
+                   and texts.get(rel) is not None]
+    shellcheck_ran = _config_lint_shellcheck(
+        shell_files, findings, notes)
+    for rel, category in files:
+        text = texts.get(rel)
+        if text is not None:
+            _config_lint_grade(
+                rel, category, text, findings, notes,
+                shellcheck_ran)
+    findings = [f for f in findings
+                if not _flaky_allowed(f["rel"], f["kind"],
+                                      cfg["allow"])]
+    return _config_lint_verdict(findings, files, notes)
+
+
+def _config_lint_verdict(findings, files, notes):
+    findings.sort(key=lambda f: (f["severity"] != "fail",
+                                 f["rel"], f["line"],
+                                 f["kind"]))
+    fails = [f for f in findings if f["severity"] == "fail"]
+    warns = [f for f in findings if f["severity"] == "warn"]
+    parts = [_config_lint_label(f)
+             for f in (fails[:10] + warns[:10])]
+    extra = len(findings) - len(parts)
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    counts = Counter(category for _rel, category in files)
+    scope = ("graded " + ", ".join(
+        f"{counts[name]} {name}" for name in sorted(counts))
+        + f" file(s) ({_CONFIG_LINT_RULES})")
+    parts.append(scope)
+    if any(rel.startswith(WORKFLOWS_DIR + "/")
+           or "/.github/workflows/" in rel
+           for rel, _category in files):
+        parts.append(
+            "workflow YAML syntax graded here; actionlint "
+            "(zh lint, ST-CI-06) and zizmor (zh ci, ST-CI-12) "
+            "own workflow semantics/security - not rerun")
+    parts += notes
+    if fails:
+        return result("config-lint", "fail", "; ".join(parts))
+    if warns:
+        return result("config-lint", "warn", "; ".join(parts))
+    parts.insert(0, "config files parse; shell, .editorconfig "
+                    "and .gitattributes sanity holds")
+    return result("config-lint", "pass", "; ".join(parts))
+
+
+# --- Container / IaC lint (zh iac) -----------------------------------
+#
+# Extend, never duplicate: zh packaging already fails unpinned or
+# latest Dockerfile bases (ST-DEP-14, beside manifest/EOL grading)
+# and zh lint already runs hadolint when it is installed. Neither
+# grades the rest of the container/IaC surface - a root final
+# stage, a secret baked into ENV, curl piped into sh in a RUN, a
+# privileged compose service, a hostNetwork pod, a Terraform
+# security group open to 0.0.0.0/0, a public bucket, unencrypted
+# storage, Bicep/ARM public blob access - so this gate grades
+# exactly that, reusing the packaging pin verdict (same helper,
+# same answer) so an IaC-only adopter gets it without the
+# packaging gate. Static and offline: built-in line/block
+# heuristics, no cloud, cluster, registry or terraform plan call.
+# External tools are integration, not dependency: hadolint,
+# tflint, Checkov and Conftest run when installed (Conftest only
+# with a policy directory to grade against) and a missing tool is
+# a named skip in the detail, never silent, never a verdict on
+# its own because the built-in coverage still ran. Opt-in,
+# default off: direct zh iac always runs; in pr it skips until an
+# iac block is declared in zh.json (docs/iac.md).
+
+_IAC_KEYS = {"enabled", "allow"}
+_IAC_POSITION = (
+    "position: containers and infrastructure are code - "
+    "Dockerfile bases pinned (ST-DEP-14, same verdict as zh "
+    "packaging), final stage non-root with no secret in ENV/ARG "
+    "and no download piped into a shell (ST-BUILD-06/ST-SEC-01/"
+    "ST-CI-04), compose never privileged or on the host network "
+    "without a recorded zh-compose-ok reason (ST-COMPOSE-01/02), "
+    "Kubernetes never privileged/hostNetwork/root/latest, "
+    "Terraform/Bicep/ARM never public ingress, public buckets "
+    "or unencrypted storage by default; hadolint (also in zh "
+    "lint), tflint, Checkov and Conftest run when installed "
+    "and are named skips when missing (docs/iac.md)")
+_IAC_RULES = "ST-BUILD-06/ST-COMPOSE-01/ST-COMPOSE-02/ST-SEC-01"
+_IAC_MAX_BYTES = 2_000_000
+_IAC_SECRET_NAME_RE = re.compile(
+    r"(?i)(secret|passwd|password|token|api[_-]?key|"
+    r"private[_-]?key|credential|access[_-]?key)")
+_IAC_COMPOSE_RE = re.compile(
+    r"(^|/)(docker-)?compose([.-][^/]*)?\.ya?ml$")
+_IAC_K8S_KINDS = {
+    "pod", "deployment", "statefulset", "daemonset", "job",
+    "cronjob", "replicaset", "service", "ingress", "configmap",
+    "secret", "serviceaccount", "role", "clusterrole",
+    "rolebinding", "clusterrolebinding", "persistentvolume",
+    "persistentvolumeclaim", "namespace", "networkpolicy",
+}
+_IAC_WORKLOAD_KINDS = {
+    "pod", "deployment", "statefulset", "daemonset", "job",
+    "cronjob", "replicaset",
+}
+_IAC_EXTERNAL = (
+    ("hadolint", "https://github.com/hadolint/hadolint#install"),
+    ("tflint", "https://github.com/terraform-linters/tflint"),
+    ("checkov", "https://www.checkov.io"),
+    ("conftest", "https://www.conftest.dev"),
+)
+
+
+def _iac_config(config=None):
+    """(cfg, problems) from zh.json iac. Absent block is the
+    opt-out; a declared-but-malformed block is a named problem,
+    never silently ignored."""
+    cfg = {"declared": False, "enabled": False, "allow": set()}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("iac") if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ['zh.json iac must be an object like '
+                     '{"enabled": true}']
+    problems = []
+    unknown = sorted(set(block) - _IAC_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json iac has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: allow, enabled)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json iac.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    raw_allow = block.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            cfg["allow"].update(str(a) for a in raw_allow)
+        else:
+            problems.append("zh.json iac.allow must be a list")
+    return cfg, problems
+
+
+def _iac_category(rel):
+    """Candidate category by name, or None. YAML/JSON candidates
+    are confirmed by content (Kubernetes/ARM) at grade time, so
+    a workflow or appsettings file is never graded as IaC."""
+    posix = rel.replace("\\", "/")
+    name = pathlib.PurePosixPath(posix).name.lower()
+    if _DOCKERFILE_RE.search(posix):
+        return "dockerfile"
+    if _IAC_COMPOSE_RE.search(posix.lower()):
+        return "compose"
+    if name.endswith(".tf"):
+        return "terraform"
+    if name.endswith(".bicep"):
+        return "bicep"
+    if name.endswith((".yml", YAML_SUFFIX)):
+        return "yaml-candidate"
+    if name.endswith(".json"):
+        return "json-candidate"
+    return None
+
+
+def _iac_relevant(name):
+    return name == ZH_JSON_NAME or _iac_category(name) is not None
+
+
+def _iac_candidate(rel, notes):
+    if rel in _VENDORED_TOOL_FILES or rel.startswith(
+            _SUPPRESSION_SKIP_PREFIXES):
+        return None
+    category = _iac_category(rel)
+    if category is None:
+        return None
+    try:
+        size = pathlib.Path(rel).stat().st_size
+    except OSError:
+        return None
+    if size > _IAC_MAX_BYTES:
+        notes.append(
+            f"skipped: {rel} is {size} bytes (over the "
+            f"{_IAC_MAX_BYTES}-byte iac cap)")
+        return None
+    return category
+
+
+def _iac_files():
+    """([(rel, candidate)], notes): every IaC candidate file,
+    generated copies and oversized files named, not dropped."""
+    found, notes = [], []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in _DISCOVERY_SKIP_DIRS]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            category = _iac_candidate(rel, notes)
+            if category is not None:
+                found.append((rel, category))
+    return sorted(found), notes
+
+
+def _iac_finding(severity, rel, line, kind, message):
+    return {"severity": severity, "rel": rel,
+            "line": max(1, line), "kind": kind,
+            "message": message}
+
+
+def _iac_read(rel, findings):
+    try:
+        raw = pathlib.Path(rel).read_bytes()
+    except OSError as exc:
+        findings.append(_iac_finding(
+            "fail", rel, 1, "unreadable", str(exc)))
+        return None
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        findings.append(_iac_finding(
+            "fail", rel, 1, "encoding",
+            f"not valid UTF-8 ({exc.reason} at byte "
+            f"{exc.start})"))
+        return None
+
+
+def _iac_secret_literal(name, value):
+    """True for a secret-named literal value: a reference
+    ($VAR, ${{ }}, var.x, [parameters(...)]) is the fix, not
+    the finding."""
+    if not _IAC_SECRET_NAME_RE.search(name):
+        return False
+    if name.upper().endswith(("_FILE", "_PATH")):
+        return False  # a path to a secret is not the secret
+    value = value.strip().strip(",").strip("\"'")
+    if not value or value.startswith(
+            ("$", "{", "[", "var.", "local.", "data.", "module.")):
+        return False
+    return value.lower() not in ("true", "false", "null", "none")
+
+
+def _iac_dockerfile_from(rel, lineno, line, match, stages,
+                         alias_users, findings):
+    image = match.group(1)
+    alias = re.search(r"\sAS\s+(\S+)", line, re.IGNORECASE)
+    if _docker_base_unpinned(image, stages):
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "dockerfile-unpinned-base",
+            f"base image {image} is not pinned to a "
+            f"version tag or digest (ST-DEP-14, same "
+            f"verdict as zh packaging)"))
+    inherited = alias_users.get(image.lower())
+    if alias:
+        stages.add(alias.group(1).lower())
+    return (lineno, inherited,
+            alias.group(1).lower() if alias else None)
+
+
+def _iac_dockerfile_final(rel, stage_users, findings):
+    if not stage_users:
+        return
+    line, user, _alias = stage_users[-1]
+    if user is None:
+        findings.append(_iac_finding(
+            "warn", rel, line, "dockerfile-no-user",
+            "final stage declares no USER, so it runs as "
+            "root by default (ST-BUILD-06) - add a non-root "
+            "USER"))
+    elif user.split(":")[0].lower() in ("root", "0"):
+        findings.append(_iac_finding(
+            "fail", rel, line, "dockerfile-root-user",
+            f"final stage runs as {user} (ST-BUILD-06) - "
+            f"run as a non-root user"))
+
+
+def _iac_dockerfile(rel, text, findings):
+    stages, stage_users, alias_users = set(), [], {}
+    for lineno, line in _shell_logical_lines(text.splitlines()):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _FROM_RE.match(line)
+        if match:
+            stage_users.append(_iac_dockerfile_from(
+                rel, lineno, line, match, stages,
+                alias_users, findings))
+            continue
+        user = re.match(r"(?i)USER\s+(\S+)", stripped)
+        if user and stage_users:
+            stage_users[-1] = (lineno, user.group(1),
+                               stage_users[-1][2])
+            if stage_users[-1][2]:
+                alias_users[stage_users[-1][2]] = user.group(1)
+            continue
+        _iac_dockerfile_line(rel, lineno, stripped, findings)
+    _iac_dockerfile_final(rel, stage_users, findings)
+
+
+
+
+def _iac_env_pairs(rest):
+    pairs = []
+    for token in rest.split():
+        name, sep, value = token.partition("=")
+        if sep and (name[0].isalpha() or name[0] == "_") \
+                and all(c.isalnum() or c == "_" for c in name):
+            pairs.append((name, value))
+    if pairs:
+        return pairs
+    parts = rest.split(None, 1)
+    if len(parts) == 2:
+        name = parts[0]
+        if (name[0].isalpha() or name[0] == "_") and all(
+                c.isalnum() or c == "_" for c in name):
+            return [(name, parts[1].split()[0])]
+    return []
+
+
+def _iac_dockerfile_env(rel, lineno, keyword, rest, findings):
+    for name, value in _iac_env_pairs(rest):
+        if _iac_secret_literal(name, value):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "dockerfile-secret-env",
+                f"{keyword} {name} carries a literal secret "
+                f"into the image layers "
+                f"(ST-SEC-01/ST-BUILD-06) - inject it at "
+                f"runtime or use a build secret mount"))
+
+
+def _iac_dockerfile_line(rel, lineno, stripped, findings):
+    parts = stripped.split(None, 1)
+    keyword = parts[0].upper() if parts else ""
+    if keyword in ("ENV", "ARG") and len(parts) == 2:
+        _iac_dockerfile_env(rel, lineno, keyword, parts[1],
+                            findings)
+        return
+    if keyword == "RUN":
+        if _SHELL_DOWNLOAD_EXEC_RE.search(stripped):
+            findings.append(_iac_finding(
+                "fail", rel, lineno,
+                "dockerfile-download-exec",
+                "download piped into a shell (ST-CI-04) - "
+                "download a pinned, checksum-verified file "
+                "and run that instead"))
+        _iac_package_cache(rel, lineno, stripped, findings)
+
+
+def _iac_package_cache(rel, lineno, run_line, findings):
+    checks = (
+        (r"\bapt(?:-get)?\s+install\b",
+         r"rm\s+-rf\s+/var/lib/apt/lists",
+         "apt install without rm -rf /var/lib/apt/lists/* in "
+         "the same RUN - the package lists ship in the layer"),
+        (r"\bapk\s+add\b", r"--no-cache",
+         "apk add without --no-cache - the package index "
+         "ships in the layer"),
+        (r"\b(?:yum|dnf)\s+install\b",
+         r"\b(?:yum|dnf)\s+clean\s+all\b",
+         "yum/dnf install without clean all in the same RUN "
+         "- the package cache ships in the layer"),
+    )
+    for install, cleanup, message in checks:
+        if re.search(install, run_line) \
+                and not re.search(cleanup, run_line):
+            findings.append(_iac_finding(
+                "warn", rel, lineno, "dockerfile-package-cache",
+                message))
+
+
+def _iac_marker_near(lines, lineno, marker):
+    """ST-COMPOSE-02 justification beside the service: the
+    marker on the finding line or the three lines above it."""
+    start = max(0, lineno - 4)
+    return any(marker in line
+               for line in lines[start:lineno])
+
+
+def _iac_image_unpinned(image):
+    image = image.strip().strip("\"'")
+    if not image or "$" in image or "{{" in image \
+            or "@sha256:" in image:
+        return False
+    name = image.rsplit("/", 1)[-1]
+    tag = name.rsplit(":", 1)[-1] if ":" in name else ""
+    return not tag or tag == "latest"
+
+
+def _iac_yaml_value(line):
+    return line.split(":", 1)[1].strip().strip("\"'") \
+        if ":" in line else ""
+
+
+def _iac_compose_line(rel, lineno, line, justified, findings):
+    if re.match(r"privileged:\s*true\b", line) \
+            and not justified:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "compose-privileged",
+            "privileged: true removes container isolation "
+            "(ST-COMPOSE-02) - drop it, or record a "
+            "zh-compose-ok reason beside the service"))
+    host_ns = re.match(
+        r"(network_mode|pid|ipc):\s*[\"']?host\b", line)
+    if host_ns and not justified:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "compose-host-namespace",
+            f"{host_ns.group(1)}: host shares the host "
+            f"namespace (ST-COMPOSE-02) - use a bridge "
+            f"network, or record a zh-compose-ok reason"))
+    if line.startswith("image:"):
+        image = _iac_yaml_value(line)
+        if _iac_image_unpinned(image):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "compose-unpinned-image",
+                f"image {image} is not pinned to a version "
+                f"tag or digest (ST-COMPOSE-01)"))
+    cap = re.match(r"-\s*[\"']?(ALL|SYS_ADMIN)\b", line)
+    if cap and not justified:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "compose-capability",
+            f"cap_add {cap.group(1)} grants host-level "
+            f"power (ST-COMPOSE-02)"))
+    if "/var/run/docker.sock" in line \
+            or "/run/docker.sock" in line:
+        findings.append(_iac_finding(
+            "warn", rel, lineno, "compose-docker-sock",
+            "the Docker socket is mounted into the "
+            "service - that is root-equivalent host "
+            "access; prefer a scoped API proxy"))
+    env = re.match(
+        r"-?\s*([A-Za-z_]\w*)\s*[:=]\s*(\S.*)$", line)
+    if env and _iac_secret_literal(env.group(1), env.group(2)):
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "compose-secret-env",
+            f"{env.group(1)} carries a plaintext secret "
+            f"value (ST-COMPOSE-05/ST-SEC-01) - use an "
+            f"env file or secret reference"))
+
+
+def _iac_compose(rel, text, findings):
+    lines = text.splitlines()
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        justified = _iac_marker_near(lines, lineno,
+                                     "zh-compose-ok")
+        _iac_compose_line(rel, lineno, line, justified, findings)
+
+
+def _iac_k8s_kind(text):
+    """Kubernetes kind when the YAML declares apiVersion +
+    kind, else None - content, not filename, decides."""
+    if not re.search(r"(?m)^apiVersion:\s*\S+", text):
+        return None
+    match = re.search(r"(?m)^kind:\s*([A-Za-z]+)\s*$", text)
+    if not match or match.group(1).lower() not in _IAC_K8S_KINDS:
+        return None
+    return match.group(1).lower()
+
+
+_IAC_K8S_TABLE = (
+    (r"privileged:\s*true\b", "k8s-privileged",
+     "privileged: true removes container isolation "
+     "- drop it and grant only the capability "
+     "actually needed"),
+    (r"runAsUser:\s*0\b|runAsNonRoot:\s*false\b",
+     "k8s-root-user",
+     "the workload runs as root (runAsUser: 0 / "
+     "runAsNonRoot: false) - set runAsNonRoot: "
+     "true with a non-zero runAsUser"),
+    (r"allowPrivilegeEscalation:\s*true\b",
+     "k8s-privilege-escalation",
+     "allowPrivilegeEscalation: true lets the "
+     "process gain more privileges than its parent"),
+    (r"hostPath:", "k8s-host-path",
+     "hostPath volume mounts node filesystem into "
+     "the pod - prefer a PersistentVolumeClaim"),
+)
+
+
+def _iac_k8s_line(rel, lineno, line, findings):
+    for pattern, kind, message in _IAC_K8S_TABLE:
+        if re.match(pattern, line):
+            severity = "warn" if kind == "k8s-host-path" \
+                else "fail"
+            findings.append(_iac_finding(
+                severity, rel, lineno, kind, message))
+    host = re.match(
+        r"(hostNetwork|hostPID|hostIPC):\s*true\b", line)
+    if host:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "k8s-host-namespace",
+            f"{host.group(1)}: true shares the host "
+            f"namespace - the pod can see and reach the "
+            f"node itself"))
+    cap = re.match(r"-\s*[\"']?(ALL|SYS_ADMIN)\b", line)
+    if cap:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "k8s-capability",
+            f"capabilities add {cap.group(1)} grants "
+            f"host-level power"))
+    if line.startswith("image:"):
+        image = _iac_yaml_value(line)
+        if _iac_image_unpinned(image):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "k8s-unpinned-image",
+                f"image {image} is not pinned to a version "
+                f"tag or digest - latest/untagged moves "
+                f"under the deployment"))
+
+
+def _iac_kubernetes(rel, text, kind, findings):
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if line and not line.startswith("#"):
+            _iac_k8s_line(rel, lineno, line, findings)
+    if kind in _IAC_WORKLOAD_KINDS \
+            and not re.search(r"runAsNonRoot:\s*true\b", text):
+        findings.append(_iac_finding(
+            "warn", rel, 1, "k8s-run-as-non-root-missing",
+            f"{kind} declares no runAsNonRoot: true - root "
+            f"is the default unless the image says otherwise"))
+
+
+def _iac_block_stack(lines):
+    """[(lineno, headers)] - enclosing block headers per line,
+    by brace depth, so an ingress CIDR grades differently
+    from an egress one."""
+    stack, depth, out = [], 0, []
+    for lineno, raw in enumerate(lines, 1):
+        code = raw.split("#", 1)[0]
+        out.append((lineno, [header for _d, header in stack]))
+        header = code.split("{", 1)[0].strip()
+        for char in code:
+            if char == "{":
+                depth += 1
+                stack.append((depth, header))
+                header = ""
+            elif char == "}":
+                stack = [entry for entry in stack
+                         if entry[0] < depth]
+                depth = max(0, depth - 1)
+    return out
+
+
+_IAC_TF_FAILS = (
+    (r"\b(?:storage_)?encrypted\s*=\s*false\b",
+     "terraform-unencrypted",
+     "encryption explicitly disabled - encrypted at rest "
+     "is the default, false is a decision to defend"),
+    (r"\bencryption_enabled\s*=\s*false\b",
+     "terraform-unencrypted",
+     "encryption_enabled = false leaves data unencrypted "
+     "at rest"),
+    (r"\bpublicly_accessible\s*=\s*true\b",
+     "terraform-public-access",
+     "publicly_accessible = true exposes the resource "
+     "outside the VPC"),
+    (r"\bacl\s*=\s*\"public-read(?:-write)?\"",
+     "terraform-public-bucket",
+     "public-read ACL makes the bucket world-readable"),
+    (r"\ballow_(?:blob_)?public_access\s*=\s*true\b"
+     + r"|\ballow_nested_items_to_be_public\s*=\s*true\b",
+     "terraform-public-bucket",
+     "public blob access is allowed on the storage "
+     "account"),
+    (r"\bblock_public_(?:acls|policy)\s*=\s*false\b",
+     "terraform-public-bucket",
+     "the public access block is disabled, so a public "
+     "ACL/policy can take effect"),
+    (r"\b(?:supports_|enable_)?https_traffic_only\s*=\s*false\b",
+     "terraform-plain-http",
+     "HTTPS-only traffic is disabled - plain HTTP can "
+     "reach the storage account"),
+    (r"\bsource_address_prefix\s*=\s*\"\*\"",
+     "terraform-public-ingress",
+     "source_address_prefix * allows ingress from the "
+     "whole internet"),
+    (r"\bforce_ssl\s*=\s*false\b",
+     "terraform-plain-http",
+     "force_ssl = false allows plain HTTP"),
+)
+_IAC_TF_WARNS = (
+    (r"\bmin(?:imum)?_tls_version\s*=\s*\"?TLS1_[01]\b",
+     "terraform-weak-tls",
+     WEAK_TLS_MESSAGE),
+    (r"\bpublic_network_access(?:_enabled)?\s*=\s*"
+     r"(?:true|\"Enabled\")",
+     "terraform-public-network",
+     "public network access is enabled - prefer a "
+     "private endpoint and deny by default"),
+    (r"\buniform_bucket_level_access\s*=\s*false\b",
+     "terraform-public-bucket",
+     "uniform bucket-level access is off, so per-object "
+     "ACLs can make objects public"),
+)
+
+
+def _iac_tf_nearest_type(lines, lineno):
+    for back in range(lineno - 1, max(0, lineno - 11), -1):
+        found = re.search(r'type\s*=\s*"(ingress|egress)"',
+                          lines[back - 1])
+        if found:
+            return found.group(1)
+    return None
+
+
+def _iac_tf_cidr(rel, lineno, line, lines, headers, findings):
+    if "0.0.0.0/0" not in line and "::/0" not in line:
+        return
+    context = " ".join(headers.get(lineno, [])).lower()
+    nearest = _iac_tf_nearest_type(lines, lineno)
+    ingress = "ingress" in context or "firewall" in context \
+        or "network_security" in context \
+        or nearest == "ingress"
+    if "egress" in context or nearest == "egress":
+        return
+    if ingress:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "terraform-public-ingress",
+            "ingress open to 0.0.0.0/0 (the whole "
+            "internet) - scope the CIDR to the "
+            "networks that actually connect"))
+    else:
+        findings.append(_iac_finding(
+            "warn", rel, lineno, "terraform-public-cidr",
+            "0.0.0.0/0 outside a named ingress/egress "
+            "block - verify this is egress-only"))
+
+
+def _iac_table_line(rel, lineno, line, table, severity,
+                    findings):
+    for pattern, kind, message in table:
+        if re.search(pattern, line):
+            findings.append(_iac_finding(
+                severity, rel, lineno, kind, message))
+
+
+def _iac_terraform(rel, text, findings, repo_texts):
+    lines = text.splitlines()
+    headers = dict(_iac_block_stack(lines))
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith(("#", "//")):
+            continue
+        _iac_tf_cidr(rel, lineno, line, lines, headers,
+                     findings)
+        _iac_table_line(rel, lineno, line, _IAC_TF_FAILS,
+                        "fail", findings)
+        _iac_table_line(rel, lineno, line, _IAC_TF_WARNS,
+                        "warn", findings)
+        secret = re.match(
+            r"([A-Za-z_]\w*)\s*=\s*\"([^\"]+)\"", line)
+        if secret and _iac_secret_literal(secret.group(1),
+                                          secret.group(2)):
+            findings.append(_iac_finding(
+                "fail", rel, lineno,
+                "terraform-secret-literal",
+                f"{secret.group(1)} is a literal secret in "
+                f"Terraform (ST-SEC-01) - use a variable "
+                f"marked sensitive, sourced from a secret "
+                f"store"))
+    _iac_terraform_heuristics(rel, text, findings, repo_texts)
+
+
+def _iac_terraform_heuristics(rel, text, findings, repo_texts):
+    """Absence heuristics, warn-only: the compensating
+    resource may live in another file, so the repo text is
+    the scope and the finding says so."""
+    bucket = re.search(
+        r"(?m)^\s*resource\s+\"aws_s3_bucket\"\s+\"[^\"]+\"",
+        text)
+    if bucket and "aws_s3_bucket_public_access_block" \
+            not in repo_texts:
+        line = text[:bucket.start()].count("\n") + 1
+        findings.append(_iac_finding(
+            "warn", rel, line, "terraform-public-bucket",
+            "aws_s3_bucket with no "
+            "aws_s3_bucket_public_access_block anywhere in "
+            "the repo - public access then depends on ACLs "
+            "alone"))
+    for resource, attr in (("aws_ebs_volume", "encrypted"),
+                           ("aws_db_instance",
+                            "storage_encrypted"),
+                           ("aws_rds_cluster",
+                            "storage_encrypted")):
+        for match in re.finditer(
+                rf"(?m)^\s*resource\s+\"{resource}\"\s+"
+                rf"\"[^\"]+\"\s*\{{", text):
+            body = _iac_brace_body(text, match.end() - 1)
+            if body is not None and not re.search(
+                    rf"\b{attr}\s*=", body):
+                line = text[:match.start()].count("\n") + 1
+                findings.append(_iac_finding(
+                    "warn", rel, line,
+                    "terraform-unencrypted",
+                    f"{resource} declares no {attr} - "
+                    f"encryption then depends on account "
+                    f"defaults, not this code"))
+
+
+def _iac_brace_body(text, open_index):
+    depth = 0
+    for index in range(open_index, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_index:index + 1]
+    return None
+
+
+_IAC_BICEP_FAILS = (
+    (r"\ballowBlobPublicAccess:\s*true\b",
+     "bicep-public-blob",
+     "allowBlobPublicAccess: true makes blobs publicly "
+     "readable"),
+    (r"\bsupportsHttpsTrafficOnly:\s*false\b",
+     "bicep-plain-http",
+     "supportsHttpsTrafficOnly: false allows plain HTTP "
+     "to the storage account"),
+    (r"\bsourceAddressPrefix:\s*'\*'",
+     "bicep-public-ingress",
+     "sourceAddressPrefix '*' allows ingress from the "
+     "whole internet"),
+    (r"\bpublicNetworkAccess:\s*'Enabled'",
+     "bicep-public-network",
+     "publicNetworkAccess Enabled - prefer Disabled "
+     "with a private endpoint"),
+)
+_IAC_BICEP_WARNS = (
+    (r"\bminimumTlsVersion:\s*'TLS1_[01]'",
+     "bicep-weak-tls", WEAK_TLS_MESSAGE),
+    (r"\benablePurgeProtection:\s*false\b",
+     "bicep-purge-protection",
+     "Key Vault purge protection is disabled - a "
+     "deleted vault (and its secrets) is unrecoverable"),
+    (r"\bnetworkAcls:\s*\{[^}]*defaultAction:\s*'Allow'",
+     "bicep-public-network",
+     "networkAcls defaultAction Allow - deny by "
+     "default and allow named networks"),
+)
+
+
+def _iac_bicep(rel, text, findings):
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("//"):
+            continue
+        for pattern, kind, message in _IAC_BICEP_FAILS:
+            if re.search(pattern, line):
+                severity = "warn" if kind.endswith(
+                    "public-network") else "fail"
+                findings.append(_iac_finding(
+                    severity, rel, lineno, kind, message))
+        _iac_table_line(rel, lineno, line, _IAC_BICEP_WARNS,
+                        "warn", findings)
+        _iac_bicep_secret(rel, lineno, line, findings)
+
+
+def _iac_bicep_secret(rel, lineno, line, findings):
+    secret = re.match(
+        r"(?:var|param)\s+([A-Za-z_]\w*)\s+"
+        r"(?:string\s*)?=\s*'([^']+)'", line)
+    if secret and _iac_secret_literal(secret.group(1),
+                                      secret.group(2)):
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "bicep-secret-literal",
+            f"{secret.group(1)} is a literal secret in "
+            f"Bicep (ST-SEC-01) - use a @secure() param "
+            f"sourced from Key Vault"))
+
+
+def _iac_is_arm(rel, text):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    return "deploymenttemplate" in text.lower() \
+        or name.startswith(("azuredeploy", "arm-template")) \
+        or ("\"resources\"" in text and "\"apiVersion\"" in text
+            and "Microsoft." in text)
+
+
+_IAC_ARM_FAILS = (
+    (r"\"allowBlobPublicAccess\"\s*:\s*true",
+     "arm-public-blob",
+     "allowBlobPublicAccess true makes blobs publicly "
+     "readable"),
+    (r"\"supportsHttpsTrafficOnly\"\s*:\s*false",
+     "arm-plain-http",
+     "supportsHttpsTrafficOnly false allows plain HTTP"),
+    (r"\"sourceAddressPrefix\"\s*:\s*\"\*\"",
+     "arm-public-ingress",
+     "sourceAddressPrefix * allows ingress from the "
+     "whole internet"),
+)
+_IAC_ARM_WARNS = (
+    (r"\"publicNetworkAccess\"\s*:\s*\"Enabled\"",
+     "arm-public-network",
+     "publicNetworkAccess Enabled - prefer Disabled "
+     "with a private endpoint"),
+    (r"\"minimumTlsVersion\"\s*:\s*\"TLS1_[01]\"",
+     "arm-weak-tls", WEAK_TLS_MESSAGE),
+)
+
+
+def _iac_arm(rel, text, findings):
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        for pattern, kind, message in _IAC_ARM_FAILS:
+            if re.search(pattern, raw):
+                findings.append(_iac_finding(
+                    "fail", rel, lineno, kind, message))
+        for pattern, kind, message in _IAC_ARM_WARNS:
+            if re.search(pattern, raw):
+                findings.append(_iac_finding(
+                    "warn", rel, lineno, kind, message))
+        secret = re.search(
+            r"\"([A-Za-z_]\w*)\"\s*:\s*"
+            r"\"([^\"]+)\"", raw)
+        if secret and _iac_secret_literal(secret.group(1),
+                                          secret.group(2)):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "arm-secret-literal",
+                f"{secret.group(1)} is a literal secret in "
+                f"the ARM template (ST-SEC-01) - use a "
+                f"securestring parameter from Key Vault"))
+
+
+def _iac_external_findings(tool, code, out, fallback_rel,
+                           findings):
+    if code == 0:
+        return
+    reported = 0
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or reported >= 20:
+            continue
+        match = re.match(r"^(.+?):(\d+)[:\s]", line)
+        rel = match.group(1).removeprefix("./") \
+            if match else fallback_rel
+        lineno = int(match.group(2)) if match else 1
+        findings.append(_iac_finding(
+            "fail", rel, lineno, tool,
+            f"{tool}: {line[:200]}"))
+        reported += 1
+    if not reported:
+        findings.append(_iac_finding(
+            "fail", fallback_rel, 1, tool,
+            f"{tool} exited {code} with no output"))
+
+
+def _iac_external_hadolint(by_category, findings, notes):
+    files = by_category["dockerfile"]
+    cmd = ["hadolint"]
+    if pathlib.Path(HADOLINT_CONFIG).is_file():
+        cmd += ["--config", HADOLINT_CONFIG]
+    code, out = run([*cmd, *files], timeout=120)
+    notes.append(
+        f"hadolint graded {len(files)} Dockerfile(s) "
+        f"(zh lint runs it too; here it is the deep "
+        f"Dockerfile lint beside the built-in checks)")
+    _iac_external_findings("hadolint", code, out, files[0],
+                           findings)
+
+
+def _iac_external_tflint(by_category, findings, notes):
+    dirs = sorted({str(pathlib.PurePosixPath(rel).parent)
+                   for rel in by_category["terraform"]})
+    for directory in dirs:
+        code, out = run(
+            ["tflint", "--format", "compact"],
+            cwd=None if directory == "." else directory,
+            timeout=120)
+        _iac_external_findings(
+            "tflint", code, out,
+            by_category["terraform"][0], findings)
+    notes.append(
+        f"tflint graded {len(dirs)} Terraform "
+        f"director{'y' if len(dirs) == 1 else 'ies'}")
+
+
+def _iac_external_checkov(graded, findings, notes):
+    files = [rel for rel, _c in graded]
+    cmd = ["checkov", "--compact", "--quiet"]
+    for rel in files:
+        cmd += ["--file", rel]
+    code, out = run(cmd, timeout=300)
+    notes.append(f"checkov graded {len(files)} IaC file(s)")
+    _iac_external_findings("checkov", code, out, files[0],
+                           findings)
+
+
+def _iac_external_wanted(graded, by_category):
+    wanted = []
+    if by_category.get("dockerfile"):
+        wanted.append("hadolint")
+    if by_category.get("terraform"):
+        wanted.append("tflint")
+    if graded:
+        wanted.append("checkov")
+    if any(by_category.get(name) for name in
+           ("kubernetes", "terraform", "compose")):
+        wanted.append("conftest")
+    return wanted
+
+
+def _iac_external(graded, findings, notes):
+    """hadolint/tflint/Checkov/Conftest when installed, named
+    skip when missing. Only the tools whose surface exists
+    are mentioned - a repo with no Terraform is not told
+    tflint is missing."""
+    by_category = {}
+    for rel, category in graded:
+        by_category.setdefault(category, []).append(rel)
+    installs = dict(_IAC_EXTERNAL)
+    for tool in _iac_external_wanted(graded, by_category):
+        if not shutil.which(tool):
+            notes.append(
+                f"skipped: {tool} not installed - built-in "
+                f"IaC checks ran instead (install: "
+                f"{installs[tool]})")
+        elif tool == "conftest":
+            _iac_conftest(by_category, findings, notes)
+        elif tool == "hadolint":
+            _iac_external_hadolint(by_category, findings,
+                                   notes)
+        elif tool == "tflint":
+            _iac_external_tflint(by_category, findings, notes)
+        elif tool == "checkov":
+            _iac_external_checkov(graded, findings, notes)
+
+
+def _iac_conftest(by_category, findings, notes):
+    policy = next((name for name in ("policy", "policies", "opa")
+                   if pathlib.Path(name).is_dir()), None)
+    if policy is None:
+        notes.append(
+            "skipped: conftest installed but no policy/ "
+            "policies/ or opa/ directory to grade against - "
+            "Conftest needs the repo's own Rego policies")
+        return
+    files = [rel for name in ("kubernetes", "terraform",
+                              "compose")
+             for rel in by_category.get(name, [])]
+    code, out = run(["conftest", "test", "--no-color",
+                     "--policy", policy, *files], timeout=120)
+    notes.append(
+        f"conftest graded {len(files)} file(s) against "
+        f"{policy}/")
+    _iac_external_findings("conftest", code, out, files[0],
+                           findings)
+
+
+def _iac_grade(rel, candidate, text, findings, repo_texts):
+    """Graded category, or None when a YAML/JSON candidate
+    turns out not to be Kubernetes/ARM."""
+    if candidate == "dockerfile":
+        _iac_dockerfile(rel, text, findings)
+        return "dockerfile"
+    if candidate == "compose":
+        _iac_compose(rel, text, findings)
+        return "compose"
+    if candidate == "terraform":
+        _iac_terraform(rel, text, findings, repo_texts)
+        return "terraform"
+    if candidate == "bicep":
+        _iac_bicep(rel, text, findings)
+        return "bicep"
+    if candidate == "yaml-candidate":
+        kind = _iac_k8s_kind(text)
+        if kind is None:
+            return None
+        _iac_kubernetes(rel, text, kind, findings)
+        return "kubernetes"
+    if candidate == "json-candidate" and _iac_is_arm(rel, text):
+        _iac_arm(rel, text, findings)
+        return "arm"
+    return None
+
+
+def _iac_label(finding):
+    return (f"{finding['rel']}:{finding['line']} "
+            f"{finding['kind']} ({finding['message']})")
+
+
+def check_iac(args):
+    """Container/IaC lint (docs/iac.md): Dockerfile built-in
+    checks (pinned base, non-root final stage, no secret
+    ENV/ARG, no download-piped-to-shell, package-cache
+    cleanup), compose privileged/host-namespace, Kubernetes
+    privileged/hostNetwork/root/latest, Terraform/Bicep/ARM
+    public ingress, public buckets and unencrypted storage.
+    hadolint/tflint/Checkov/Conftest run when installed,
+    named skips when missing. Static, offline. Opt-in,
+    default off in composites; direct zh iac always runs."""
+    cfg, problems = _iac_config()
+    if problems:
+        return result("iac", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "iac" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "iac", "skip",
+            "iac not agreed (opt-in, default off); declare "
+            "zh.json iac to grade it in pr; " + _IAC_POSITION)
+    if not _staged_relevant(args, _iac_relevant):
+        return result(
+            "iac", "skip",
+            "no Dockerfile/compose/Kubernetes/Terraform/"
+            "Bicep/ARM file or zh.json staged (whole-repo "
+            "run still grades iac)")
+    candidates, notes = _iac_files()
+    findings, texts = [], {}
+    for rel, _candidate in candidates:
+        texts[rel] = _iac_read(rel, findings)
+    repo_texts = "\n".join(
+        text for text in texts.values() if text)
+    graded = []
+    for rel, candidate in candidates:
+        text = texts.get(rel)
+        if text is None:
+            continue
+        category = _iac_grade(rel, candidate, text, findings,
+                              repo_texts)
+        if category is not None:
+            graded.append((rel, category))
+    if not graded:
+        return result(
+            "iac", "skip",
+            "no Dockerfile/compose/Kubernetes/Terraform/"
+            "Bicep/ARM files to grade; " + _IAC_POSITION)
+    _iac_external(graded, findings, notes)
+    findings = [f for f in findings
+                if not _flaky_allowed(f["rel"], f["kind"],
+                                      cfg["allow"])]
+    findings.sort(key=lambda f: (f["severity"] != "fail",
+                                 f["rel"], f["line"],
+                                 f["kind"]))
+    fails = [f for f in findings if f["severity"] == "fail"]
+    warns = [f for f in findings if f["severity"] == "warn"]
+    parts = [_iac_label(f) for f in (fails[:10] + warns[:10])]
+    extra = len(findings) - len(parts)
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    counts = Counter(category for _rel, category in graded)
+    parts.append(
+        "graded " + ", ".join(
+            f"{counts[name]} {name}" for name in sorted(counts))
+        + f" file(s) ({_IAC_RULES})")
+    parts += notes
+    if fails:
+        return result("iac", "fail", "; ".join(parts))
+    if warns:
+        return result("iac", "warn", "; ".join(parts))
+    parts.insert(0, "containers and infrastructure hold the "
+                    "line: pinned, non-root, no baked secrets, "
+                    "nothing public by default")
+    return result("iac", "pass", "; ".join(parts))
 
 
 
@@ -6612,11 +12852,7 @@ def check_api_diff(args):
     if problems:
         return result("api-diff", "fail", "; ".join(problems))
     staged = getattr(args, "staged", False)
-    if staged:
-        base, degraded = "HEAD", False
-    else:
-        base, degraded = _health_base_ref(
-            getattr(args, "base", None))
+    base, degraded = _effective_base(args)
     files = _api_changed_files(args, base)
     if not files:
         return result("api-diff", "pass",
@@ -7105,11 +13341,16 @@ _MUTATION_SCORE_RE = re.compile(
 _MUTATION_KILLED_RE = re.compile(
     r"\bkilled[:\s]+(\d+)\s*/\s*(\d+)", re.I)
 _STRYKER_CONFIGS = ("stryker-config.json", "stryker-config.js",
-                    "stryker-config.mjs", "stryker.conf.js",
+                    "stryker-config.mjs", "stryker-config.cjs",
+                    "stryker.conf.js", "stryker.conf.mjs",
                     ".stryker-config.json")
 _STRYKER_REPORTS = ("reports/mutation/mutation.json",
                     "reports/mutation-report.json",
                     "mutation-report.json")
+_STRYKER_REPORT_GLOBS = ("StrykerOutput/*/mutation-report.json",
+                         "StrykerOutput/**/mutation-report.json",
+                         "reports/mutation/**/mutation-report.json",
+                         "*/StrykerOutput/*/mutation-report.json")
 _MUTMUT_COUNTS = ("killed", "survived", "timeout", "suspicious")
 # mutmut 3 summary line: killed / no-tests / timeout / suspicious /
 # survived / skipped counts, each after its emoji (escapes keep this
@@ -7198,9 +13439,20 @@ def _mutmut_available():
         importlib.util.find_spec("mutmut") is not None
 
 
+def _stryker_config_files():
+    """Stryker config at root or in a project folder (Angular
+    workspace projects/*, .NET solution subfolder), depth 2."""
+    found = []
+    for name in _STRYKER_CONFIGS:
+        for pattern in (name, f"*/{name}", f"*/*/{name}"):
+            found.extend(p for p in pathlib.Path().glob(pattern)
+                         if p.is_file()
+                         and "node_modules" not in p.parts)
+    return sorted({p.as_posix() for p in found})
+
+
 def _stryker_configured():
-    if any(pathlib.Path(name).is_file()
-           for name in _STRYKER_CONFIGS):
+    if _stryker_config_files():
         return True
     for rel in ("package.json", ".config/dotnet-tools.json"):
         path = pathlib.Path(rel)
@@ -7248,11 +13500,22 @@ def _mutation_score_from_text(text):
     return None
 
 
-def _stryker_report_score():
-    for rel in _STRYKER_REPORTS:
-        path = pathlib.Path(rel)
-        if not path.is_file():
-            continue
+def _stryker_report_files(since=None):
+    """Newest Stryker report first; with `since`, only reports
+    written by this run count - a stale report from an older
+    run must never grade today's code."""
+    candidates = [pathlib.Path(rel) for rel in _STRYKER_REPORTS]
+    for pattern in _STRYKER_REPORT_GLOBS:
+        candidates.extend(pathlib.Path().glob(pattern))
+    files = [p for p in candidates if p.is_file()]
+    if since is not None:
+        files = [p for p in files if p.stat().st_mtime >= since - 2]
+    return sorted({p.as_posix(): p for p in files}.values(),
+                  key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def _stryker_report_score(since=None):
+    for path in _stryker_report_files(since):
         try:
             data = json.loads(path.read_text(
                 encoding="utf-8", errors="ignore"))
@@ -7282,6 +13545,41 @@ def _stryker_json_score(data):
     return 100.0 * killed / total if total else None
 
 
+def _stryker_survivor_counts(data):
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        return None
+    counts = []
+    for name, entry in files.items():
+        mutants = entry.get("mutants") if isinstance(
+            entry, dict) else None
+        bad = sum(1 for m in mutants or []
+                  if str(m.get("status", "")).lower()
+                  in ("survived", "nocoverage", "no coverage"))
+        if bad:
+            counts.append((bad, name))
+    return counts
+
+
+def _stryker_survivor_note(since=None):
+    """Top files by survived/no-coverage mutants, or ''."""
+    for path in _stryker_report_files(since):
+        try:
+            data = json.loads(path.read_text(
+                encoding="utf-8", errors="ignore"))
+        except ValueError:
+            continue
+        counts = _stryker_survivor_counts(data)
+        if counts is None:
+            continue
+        if not counts:
+            return ""
+        counts.sort(reverse=True)
+        shown = ", ".join(f"{name} ({bad})"
+                          for bad, name in counts[:3])
+        return f"survived mutants most in: {shown}"
+    return ""
+
 def _run_mutmut(paths):
     py_paths = [p for p in paths if p.lower().endswith(".py")]
     cmd = ["mutmut", "run"]
@@ -7306,23 +13604,34 @@ def _run_mutmut(paths):
 
 
 def _run_stryker(paths):
-    dotnet = (pathlib.Path(".config/dotnet-tools.json").is_file()
-              and _stryker_configured()) or any(
-                  p.lower().endswith(".cs") for p in paths)
-    if dotnet:
+    cs_paths = [p for p in paths if p.lower().endswith(".cs")]
+    js_paths = [p for p in paths
+                if p.lower().endswith((".js", ".jsx", ".ts", ".tsx"))]
+    dotnet_tools = pathlib.Path(".config/dotnet-tools.json")
+    use_dotnet = bool(cs_paths) or (
+        not js_paths and dotnet_tools.is_file()
+        and "stryker" in dotnet_tools.read_text(
+            encoding="utf-8", errors="ignore").lower())
+    since = time.time()
+    if use_dotnet:
         cmd = ["dotnet", "stryker"]
+        for rel in cs_paths:
+            # Stryker.NET mutate patterns are glob-style; scope
+            # the expensive run to the changed files by name.
+            cmd += ["--mutate",
+                    "**/" + pathlib.PurePosixPath(rel).name]
     else:
         cmd = ["npx", "stryker", "run"]
-        js_paths = [p for p in paths
-                    if not p.lower().endswith((".py", ".cs"))]
         if js_paths:
             cmd += ["--mutate", ",".join(js_paths)]
     code, out = run(cmd)
-    score = _stryker_report_score()
+    score = _stryker_report_score(since)
+    note = _stryker_survivor_note(since) if score is not None else ""
     if score is None:
         score = _mutation_score_from_text(out)
+    if note:
+        out = out.rstrip() + "\n" + note
     return score, code, out.strip()
-
 
 def _mutation_engines(config):
     """[(name, runner)] the config/repo actually offers."""
@@ -7354,22 +13663,27 @@ def check_mutation(args):
                       "(Python) or configure Stryker (.NET/JS) "
                       f"({_MUTATION_RULE})")
     paths, scope = _mutation_paths(args, config)
-    scores, errors = [], []
+    scores, errors, notes = [], [], []
     for name, runner in engines:
         score, code, out = runner(paths)
+        notes.extend(line for line in out.splitlines()
+                     if line.startswith("survived mutants most in:"))
         if score is None:
             tail = out.splitlines()[-1] if out else "no output"
             errors.append(f"{name} produced no score "
                           f"(exit {code}): {tail}")
         else:
             scores.append((name, score))
-    return _mutation_verdict(config, scores, errors, scope, paths)
+    return _mutation_verdict(config, scores, errors, scope,
+                             paths, notes)
 
 
-def _mutation_verdict(config, scores, errors, scope, paths):
+def _mutation_verdict(config, scores, errors, scope, paths,
+                      notes=()):
     parts = [f"{name} score {score:.1f}%"
              for name, score in scores]
     parts += errors
+    parts += list(notes)
     parts.append(f"threshold {config['min_score']:.0f}%, "
                  f"{scope}: {len(paths)} path(s) "
                  f"({_MUTATION_RULE})")
@@ -7400,6 +13714,345 @@ def _doctor_mutation_row():
                   f"min score {config['min_score']:.0f}% "
                   f"({_MUTATION_RULE})")
 
+
+# --- Diff coverage gate (zh coverage, ST-TEST-06/ST-GATE-01) -----
+#
+# The guide already requires 80% coverage on new code; until now
+# only Sonar measured it, so a repo without Sonar had guide text
+# with no machine check. zh coverage grades the diff against the
+# coverage reports the repo's own test run already produced -
+# Cobertura XML (coverlet/.NET), lcov (Angular/Jest/Karma), and
+# coverage.py JSON - merging shards by union of hits. Report
+# integrity is part of the gate: a report older than a changed
+# source file is stale and fails by name, and a changed source
+# file absent from every report counts its changed lines as
+# uncovered instead of vanishing. Opt-in like mutation: direct
+# `zh coverage` always runs; in composites it skips until config
+# exists (zh.json "coverage" or .slopthreshold/coverage.json:
+# "min_diff_percent" default 80, "reports" path/glob list,
+# "exclude" glob list, "fail_below"). Default threshold warns;
+# an explicitly configured threshold fails below it.
+
+_COVERAGE_RULE = "ST-TEST-06"
+COVERAGE_REL = ".slopthreshold/coverage.json"
+_COVERAGE_DEFAULT_PERCENT = 80
+_COVERAGE_SUFFIXES = (".py", ".cs", ".ts", ".tsx", ".js", ".jsx")
+_COVERAGE_REPORT_GLOBS = (
+    "coverage.cobertura.xml", "*/coverage.cobertura.xml",
+    "TestResults/*/coverage.cobertura.xml",
+    "coverage/lcov.info", "lcov.info", "*/lcov.info",
+    "coverage.json", "coverage/coverage.json")
+_COVERAGE_SKIP_PARTS = {"bin", "obj", "node_modules", "migrations",
+                        "testresults", "coverage", ANGULAR_CACHE_DIR}
+
+
+def _coverage_config_sources(problems):
+    sources = []
+    if isinstance(ZH_CONFIG.get("coverage"), dict):
+        sources.append((ZH_JSON_NAME, ZH_CONFIG["coverage"]))
+    path = pathlib.Path(COVERAGE_REL)
+    if not path.is_file():
+        return sources
+    try:
+        data = json.loads(path.read_text(
+            encoding="utf-8-sig", errors="ignore"))
+    except ValueError as exc:
+        problems.append(f"{COVERAGE_REL} does not parse ({exc})")
+        return sources
+    if isinstance(data, dict):
+        sources.append((COVERAGE_REL, data))
+    elif data is not None:
+        problems.append(f"{COVERAGE_REL} must be a JSON object")
+    return sources
+
+
+def _coverage_config():
+    config = {"min_diff_percent": float(_COVERAGE_DEFAULT_PERCENT),
+              "configured": False, "fail_below": False,
+              "reports": [], "exclude": []}
+    problems = []
+    for where, data in _coverage_config_sources(problems):
+        _coverage_apply(where, data, config, problems)
+    return config, problems
+
+def _coverage_apply_list(where, data, config, problems, key):
+    raw = data.get(key)
+    if raw is None:
+        return
+    if isinstance(raw, list) and all(
+            isinstance(item, str) for item in raw):
+        config[key] = list(raw)
+    else:
+        problems.append(
+            f"{where} coverage.{key} must be a list of paths")
+
+
+def _coverage_apply(where, data, config, problems):
+    raw = data.get("min_diff_percent")
+    if raw is not None:
+        if isinstance(raw, (int, float)) \
+                and not isinstance(raw, bool) and 0 <= raw <= 100:
+            config["min_diff_percent"] = float(raw)
+            config["configured"] = True
+        else:
+            problems.append(
+                f"{where} coverage.min_diff_percent must be 0-100")
+    for key in ("reports", "exclude"):
+        _coverage_apply_list(where, data, config, problems, key)
+    raw = data.get("fail_below")
+    if raw is not None:
+        if isinstance(raw, bool):
+            config["fail_below"] = raw
+        else:
+            problems.append(
+                f"{where} coverage.fail_below must be true/false")
+
+def _coverage_opted_in(args):
+    if getattr(args, "command", None) == "coverage":
+        return True
+    return pathlib.Path(COVERAGE_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("coverage"), dict)
+
+
+def _coverage_report_files(config):
+    patterns = config["reports"] or list(_COVERAGE_REPORT_GLOBS)
+    found = []
+    for pattern in patterns:
+        if any(ch in pattern for ch in "*?["):
+            found.extend(p for p in pathlib.Path().glob(pattern)
+                         if p.is_file())
+        elif pathlib.Path(pattern).is_file():
+            found.append(pathlib.Path(pattern))
+    unique = {p.as_posix(): p for p in found}
+    return [unique[key] for key in sorted(unique)]
+
+
+def _coverage_norm(name):
+    text = str(name).replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def _coverage_add(data, name, line, hits):
+    entry = data.setdefault(_coverage_norm(name), {})
+    entry[line] = max(entry.get(line, 0), hits)
+
+
+def _parse_cobertura(path):
+    data = {}
+    try:
+        # Local coverage report from the repo's own test run;
+        # stdlib parser, no external entities resolved.
+        root = ET.parse(path).getroot()  # noqa: S314
+    except (ET.ParseError, OSError):
+        return data
+    sources = [node.text.strip() for node in root.iter("source")
+               if node.text and node.text.strip()]
+    for cls in root.iter("class"):
+        name = cls.get("filename") or ""
+        if not name:
+            continue
+        for line in cls.iter("line"):
+            try:
+                number = int(line.get("number", ""))
+                hits = int(float(line.get("hits", "0")))
+            except ValueError:
+                continue
+            _coverage_add(data, name, number, hits)
+            for source in sources:
+                joined = _coverage_norm(source).rstrip("/") \
+                    + "/" + _coverage_norm(name)
+                _coverage_add(data, joined, number, hits)
+    return data
+
+
+def _parse_lcov(path):
+    data = {}
+    current = None
+    for raw in path.read_text(encoding="utf-8",
+                              errors="ignore").splitlines():
+        if raw.startswith("SF:"):
+            current = raw[3:].strip()
+        elif raw.startswith("DA:") and current:
+            parts = raw[3:].split(",")
+            if len(parts) >= 2 and parts[0].isdigit():
+                try:
+                    hits = int(float(parts[1]))
+                except ValueError:
+                    continue
+                _coverage_add(data, current, int(parts[0]), hits)
+        elif raw.strip() == "end_of_record":
+            current = None
+    return data
+
+
+def _coverage_json_lines(data, name, entry):
+    if not isinstance(entry, dict):
+        return
+    for line in entry.get("executed_lines") or []:
+        if isinstance(line, int):
+            _coverage_add(data, name, line, 1)
+    for line in entry.get("missing_lines") or []:
+        if isinstance(line, int):
+            _coverage_add(data, name, line, 0)
+
+
+def _parse_coverage_json(path):
+    data = {}
+    try:
+        payload = json.loads(path.read_text(
+            encoding="utf-8", errors="ignore"))
+    except ValueError:
+        return data
+    files = payload.get("files") if isinstance(payload, dict) \
+        else None
+    if not isinstance(files, dict):
+        return data
+    for name, entry in files.items():
+        _coverage_json_lines(data, name, entry)
+    return data
+
+def _parse_coverage_report(path):
+    name = path.name.lower()
+    if name.endswith(".xml"):
+        return _parse_cobertura(path)
+    if name.endswith(JSON_SUFFIX):
+        return _parse_coverage_json(path)
+    return _parse_lcov(path)
+
+
+def _coverage_entry(data, rel):
+    """Report lines for a changed path, suffix-matched because
+    coverlet/lcov paths are relative to their own roots."""
+    if rel in data:
+        return data[rel]
+    suffix = "/" + rel
+    for name, lines in data.items():
+        if name.endswith(suffix) or rel.endswith("/" + name):
+            return lines
+    return None
+
+
+def _coverage_is_source(rel, exclude):
+    lower = rel.lower()
+    if not lower.endswith(_COVERAGE_SUFFIXES):
+        return False
+    parts = {part.lower() for part in pathlib.PurePosixPath(rel).parts}
+    if parts & _COVERAGE_SKIP_PARTS:
+        return False
+    name = pathlib.PurePosixPath(rel).name.lower()
+    if ".spec." in name or ".test." in name \
+            or name.startswith("test_") or name.endswith("tests.cs") \
+            or name.endswith("test.cs"):
+        return False
+    return not any(fnmatch.fnmatch(rel, pattern)
+                   or fnmatch.fnmatch(lower, pattern.lower())
+                   for pattern in exclude)
+
+
+def _coverage_grade(changed, data, exclude):
+    """(covered, total, uncovered detail lines, absent files)."""
+    covered = total = 0
+    detail, absent = [], []
+    for rel in sorted(changed):
+        lines = changed[rel]
+        if not lines or not _coverage_is_source(rel, exclude):
+            continue
+        entry = _coverage_entry(data, rel)
+        if entry is None:
+            absent.append(rel)
+            total += len(lines)
+            detail.append(f"{rel}: absent from coverage report, "
+                          f"{len(lines)} changed line(s) uncovered")
+            continue
+        executable = sorted(line for line in lines if line in entry)
+        missed = [line for line in executable if entry[line] <= 0]
+        total += len(executable)
+        covered += len(executable) - len(missed)
+        if missed:
+            shown = ", ".join(str(line) for line in missed[:10])
+            detail.append(f"{rel}: uncovered changed line(s) {shown}")
+    return covered, total, detail, absent
+
+
+def _coverage_stale(reports, changed):
+    """Reports older than a changed source file they must grade."""
+    newest = 0.0
+    for rel in changed:
+        path = pathlib.Path(rel)
+        if path.is_file():
+            newest = max(newest, path.stat().st_mtime)
+    if not newest:
+        return []
+    return [p.as_posix() for p in reports
+            if p.stat().st_mtime < newest - 1]
+
+
+def check_coverage(args):
+    """Diff coverage vs the repo's own reports (ST-TEST-06)."""
+    if not _coverage_opted_in(args):
+        return result("coverage", "skip",
+                      "coverage gate not agreed (opt-in); add "
+                      "coverage config to zh.json or "
+                      f"{COVERAGE_REL} to opt in ({_COVERAGE_RULE})")
+    config, problems = _coverage_config()
+    if problems:
+        return result("coverage", "fail", "; ".join(problems))
+    reports = _coverage_report_files(config)
+    if not reports:
+        return result("coverage", "skip",
+                      "no coverage report found (Cobertura XML, "
+                      "lcov, or coverage.py JSON); run tests with "
+                      "coverage first, or set coverage.reports "
+                      f"({_COVERAGE_RULE})")
+    changed, base, _degraded = _governance_changed(args)
+    stale = _coverage_stale(reports, changed)
+    if stale:
+        return result("coverage", "fail",
+                      "stale coverage report(s) older than changed "
+                      "source, re-run tests with coverage: "
+                      + ", ".join(stale) + f" ({_COVERAGE_RULE})")
+    data = {}
+    for report in reports:
+        for name, lines in _parse_coverage_report(report).items():
+            for line, hits in lines.items():
+                _coverage_add(data, name, line, hits)
+    covered, total, detail, _absent = _coverage_grade(
+        changed, data, config["exclude"])
+    scope = f"{len(reports)} report(s), diff vs {base}"
+    if total == 0:
+        return result("coverage", "pass",
+                      f"no executable changed lines ({scope}, "
+                      f"{_COVERAGE_RULE})")
+    percent = 100.0 * covered / total
+    summary = (f"diff coverage {percent:.1f}% "
+               f"({covered}/{total} changed lines), threshold "
+               f"{config['min_diff_percent']:.0f}% ({scope}, "
+               f"{_COVERAGE_RULE})")
+    body = summary + ("\n  " + "\n  ".join(detail[:20])
+                      if detail else "")
+    if percent >= config["min_diff_percent"]:
+        return result("coverage", "pass", body)
+    if config["configured"] or config["fail_below"]:
+        return result("coverage", "fail", body)
+    return result("coverage", "warn",
+                  "below the default threshold (warn only until "
+                  "min_diff_percent is configured): " + body)
+
+
+def _doctor_coverage_row():
+    config, problems = _coverage_config()
+    if problems:
+        return result("coverage", "warn", "; ".join(problems))
+    reports = _coverage_report_files(config)
+    state = CONFIG_PRESENT if pathlib.Path(COVERAGE_REL).is_file() \
+        or isinstance(ZH_CONFIG.get("coverage"), dict) \
+        else PENDING_DEFAULT_OFF
+    return result("coverage", "pass",
+                  f"{state}; {len(reports)} report(s) found; "
+                  f"min diff {config['min_diff_percent']:.0f}% "
+                  f"({_COVERAGE_RULE})")
 
 
 # Local gate stats: opt-in only, append-only JSONL beside the
@@ -7524,7 +14177,9 @@ def _doctor_stats_row():
 _DIFF_WHOLE_REPO_CHECKS = {
     "tags", "ci", "git", "drift", "agent-config", "docs-drift",
     "licenses", "deadcode", "complexity", "flaky", "packaging",
-    "deps", "types", "health",
+    "deps", "types", "health", "sast", "arch", "migrations",
+    "gate-semantics", "resolver", "test-oracle", "config-lint",
+    "iac",
 }
 
 
@@ -7534,6 +14189,34 @@ def _changed_file_set(args):
     return set(_changed_lines(False))
 
 
+_DIFF_RELEVANCE_PREDICATES = {
+    "ci": _ci_relevant,
+    "agent-config": _agent_relevant,
+    "gate-semantics": _gate_semantics_relevant,
+    "resolver": _resolver_relevant,
+    "test-oracle": _test_oracle_relevant,
+    "config-lint": _config_lint_relevant,
+    "iac": _iac_relevant,
+}
+_DIFF_SUFFIXES = {
+    "types": (".py", ".cs", ".ts", ".tsx", PROPS_SUFFIX, CSPROJ_SUFFIX),
+    "sast": (".py", ".cs", ".ts", ".js", ".yml", YAML_SUFFIX),
+    "migrations": (".cs", ".sql"),
+    "arch": (".py", ".cs", ".ts", ".tsx", ".js", ".jsx"),
+    "complexity": (".cs", ".py", ".ts", ".js"),
+    "deadcode": (".cs", ".py", ".ts", ".js"),
+    "flaky": (".cs", ".py", ".ts", ".js"),
+    "docs-drift": (".md", ".py"),
+}
+_DIFF_MARKERS = {
+    "tags": (STYLE_GUIDE_MD, ZH_JSON_NAME),
+    "drift": (EDITORCONFIG_NAME, "sonar"),
+    "types": ("tsconfig", PACKAGE_JSON),
+    "migrations": (ZH_JSON_NAME,),
+    "arch": (CSPROJ_SUFFIX, ZH_JSON_NAME),
+}
+
+
 def _diff_relevant(check, changed):
     """True when a changed file can change this check's verdict."""
     names = [name.replace("\\", "/") for name in changed]
@@ -7541,28 +14224,35 @@ def _diff_relevant(check, changed):
         return any(_ci_relevant(name) for name in names)
     if check == "agent-config":
         return any(_agent_relevant(name) for name in names)
-    if check == "tags":
-        return any(name.endswith(STYLE_GUIDE_MD)
-                   or name.endswith(ZH_JSON_NAME) for name in names)
     if check in ("health", "licenses", "packaging", "deps"):
         markers = (DIRECTORY_PACKAGES_PROPS, DIRECTORY_BUILD_PROPS,
                    PACKAGE_JSON, PYPROJECT_TOML, "requirements")
         return any(name.endswith(CSPROJ_SUFFIX)
                    or any(marker in name for marker in markers)
                    for name in names)
-    if check == "drift":
-        return any(name.endswith(EDITORCONFIG_NAME)
-                   or "sonar" in name.lower() for name in names)
-    if check == "types":
-        return any(name.endswith(".py") for name in names)
-    if check in ("complexity", "deadcode", "flaky"):
-        return any(name.endswith((".cs", ".py", ".ts", ".js"))
+    if check == "gate-semantics":
+        return any(_gate_semantics_relevant(name)
                    for name in names)
-    if check == "docs-drift":
-        return any(name.endswith((".md", ".py"))
+    if check == "resolver":
+        return any(_resolver_relevant(name) for name in names)
+    if check == "test-oracle":
+        return any(_test_oracle_relevant(name) for name in names)
+    if check == "config-lint":
+        return any(_config_lint_relevant(name) for name in names)
+    if check == "iac":
+        return any(_iac_relevant(name) for name in names)
+    suffixes = _DIFF_SUFFIXES.get(check, ())
+    markers = _DIFF_MARKERS.get(check, ())
+    if suffixes or markers:
+        return any(name.endswith(suffixes)
+                   or any(marker.lower() in name.lower()
+                          or name.lower().endswith(
+                              "/" + marker.rsplit("/", 1)[-1].lower())
+                          or marker.lower().endswith(
+                              "/" + name.lower())
+                          for marker in markers)
                    for name in names)
     return bool(names)
-
 
 def _diff_downgrade(results, args):
     """Diff truth: in --diff/--staged mode a whole-repo check that
@@ -7621,26 +14311,202 @@ GRANULAR = {
     "api-diff": check_api_diff,
     "packaging": check_packaging,
     "mutation": check_mutation,
+    "coverage": check_coverage,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
+    "pr-description": check_pr_description,
     "codeql": lambda a: check_codeql(),
+    "sast": check_sast,
+    "skill-scan": check_skill_scan,
+    "arch": check_arch,
+    "migrations": check_migrations,
+    "gate-semantics": check_gate_semantics,
+    "resolver": check_resolver,
+    "test-oracle": check_test_oracle,
+    "config-lint": check_config_lint,
+    "iac": check_iac,
 }
 
 COMPOSITES = {
-    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "flaky", "docs-drift", "packaging", "profile"],
+    "check": ["tags", "chars", "git", "ci", "health", "format", "lint", "secrets", "drift", "types", "deps", "agent-config", "suppressions", "licenses", "deadcode", "complexity", "flaky", "docs-drift", "packaging", "profile", "sast"],
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver", "test-oracle", "config-lint", "iac", "pr-description"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
-                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile"],
+                "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],
 }
 
 
-def emit(results, as_json, record=True):
+
+_SARIF_RULE_RE = re.compile(r"\bST-[A-Z]+-\d+\b")
+def _sarif_location(line):
+    """First path:line token in a finding line, or None. Token scan,
+    no backtracking regex over untrusted detail text."""
+    for token in line.replace("\\", "/").split():
+        token = token.strip("(),;")
+        head, sep, tail = token.partition(":")
+        if sep and "." in head and tail.split(":")[0].isdigit():
+            return head, int(tail.split(":")[0])
+    return None
+
+
+def _sarif_findings(results):
+    """Flatten check results into (rule_id, level, message, location).
+
+    Detail text is the only finding carrier zh has: a summary line
+    plus indented per-file lines. Each non-empty detail line of a
+    fail/warn result becomes one SARIF result; ST- rule ids and
+    path:line locations are lifted out when present, otherwise the
+    check name is the rule and the result is location-free."""
+    out = []
+    for r in results:
+        if r["status"] not in ("fail", "warn"):
+            continue
+        level = "error" if r["status"] == "fail" else "warning"
+        lines = [ln.strip() for ln in r["detail"].splitlines()
+                 if ln.strip()] or [r["check"]]
+        inherited = _SARIF_RULE_RE.search(r["detail"])
+        for line in lines:
+            rule = _SARIF_RULE_RE.search(line) or inherited
+            loc = _sarif_location(line)
+            out.append({
+                "ruleId": rule.group(0) if rule else f"zh/{r['check']}",
+                "level": level,
+                "message": {"text": line},
+                **({"locations": [{"physicalLocation": {
+                    "artifactLocation": {
+                        "uri": loc[0]},
+                    "region": {"startLine": loc[1]}}}]}
+                   if loc else {}),
+            })
+    return out
+
+
+def sarif_document(results):
+    """SARIF 2.1.0 log for zh findings: GitHub Code Scanning and
+    IDE SARIF viewers consume this; terminal text stays primary."""
+    findings = _sarif_findings(results)
+    rules = [{"id": rid, "name": rid.replace("/", "-"),
+              "shortDescription": {"text": f"SlopThreshold {rid}"}}
+             for rid in sorted({f["ruleId"] for f in findings})]
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "SlopThreshold",
+                "version": _zh_version() or "unknown",
+                "informationUri": "https://github.com/ZHEAISNSAABN/"
+                                  "ZhEaIsNsAaBn.SlopThreshold",
+                "rules": rules}},
+            "results": findings,
+        }],
+    }
+
+
+def _report_path(path, label):
+    """Resolve a CLI-supplied report path inside the repo (cwd),
+    same resolve-under-root rule as check_msg (S8707); None when
+    it escapes."""
+    root = pathlib.Path.cwd().resolve()
+    cand = pathlib.Path(path)
+    resolved = cand.resolve() if cand.is_absolute() \
+        else (root / cand).resolve()
+    if not resolved.is_relative_to(root):
+        print(f"zh: {label} path escapes the repository: {path}",
+              file=sys.stderr)
+        return None
+    return resolved
+
+
+def _write_sarif(results, path):
+    resolved = _report_path(path, "SARIF")
+    if resolved is None:
+        return False
+    try:
+        resolved.write_text(
+            json.dumps(sarif_document(results), indent=1) + "\n",
+            encoding="utf-8")
+    except OSError as exc:
+        print(f"zh: cannot write SARIF to {path} ({exc})",
+              file=sys.stderr)
+        return False
+    return True
+
+
+def _xml_text(text):
+    """Detail text safe for XML 1.0: drop control characters the
+    format cannot carry (findings may quote arbitrary file text)."""
+    return "".join(ch for ch in text
+                   if ch in "\t\n\r" or ord(ch) >= 0x20)
+
+
+def junit_document(results):
+    """JUnit XML for zh results: the test-report format Azure
+    Pipelines (PublishTestResults, testResultsFormat JUnit) and
+    GitLab (artifacts:reports:junit) ingest natively, where SARIF
+    needs an extension tab (Azure) or Ultimate (GitLab). One
+    testcase per check, so counts mirror the verdict: fail is a
+    failure, skip is skipped, pass passes. JUnit has no warning
+    state, so a warn passes with its detail in system-out; SARIF
+    is the format that preserves warning level."""
+    failures = sum(1 for r in results if r["status"] == "fail")
+    skipped = sum(1 for r in results if r["status"] == "skip")
+    suites = ET.Element("testsuites", {
+        "name": "SlopThreshold", "tests": str(len(results)),
+        "failures": str(failures), "errors": "0",
+        "skipped": str(skipped)})
+    suite = ET.SubElement(suites, "testsuite", {
+        "name": "SlopThreshold", "tests": str(len(results)),
+        "failures": str(failures), "errors": "0",
+        "skipped": str(skipped)})
+    for r in results:
+        case = ET.SubElement(suite, "testcase", {
+            "classname": f"zh.{r['check']}", "name": r["check"]})
+        detail = _xml_text(r["detail"])
+        if r["status"] == "fail":
+            first = detail.splitlines()[0] if detail else r["check"]
+            node = ET.SubElement(case, "failure", {
+                "message": first, "type": "zh-fail"})
+            node.text = detail
+        elif r["status"] == "skip":
+            ET.SubElement(case, "skipped", {
+                "message": detail or "skipped"})
+        elif detail:
+            node = ET.SubElement(case, "system-out")
+            node.text = (f"WARN {detail}" if r["status"] == "warn"
+                         else detail)
+    ET.indent(suites, space=" ")
+    body = ET.tostring(suites, encoding="unicode")
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            + body + "\n")
+
+
+def _write_junit(results, path):
+    resolved = _report_path(path, "JUnit")
+    if resolved is None:
+        return False
+    try:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text(junit_document(results),
+                            encoding="utf-8")
+    except OSError as exc:
+        print(f"zh: cannot write JUnit to {path} ({exc})",
+              file=sys.stderr)
+        return False
+    return True
+
+
+def emit(results, as_json, record=True, sarif_path=None,
+         junit_path=None):
     if record:
         _record_stats(results)
+    if sarif_path:
+        _write_sarif(results, sarif_path)
+    if junit_path:
+        _write_junit(results, junit_path)
     first_run = not find_guide()
     if as_json:
         payload = {"results": results,
@@ -8034,7 +14900,7 @@ GITIGNORE_BLOCK_BEGIN = "# >>> zh adopt gitignore: "
 GITIGNORE_BLOCK_END = "# <<< zh adopt gitignore: "
 _GITIGNORE_CATALOG_CACHE = {"loaded": False, "catalog": None}
 _PROFILE_SKIP_DIRS = {".git", "bin", "obj", "node_modules", ".vs",
-                      "artifacts", "TestResults", "dist", ".angular",
+                      "artifacts", "TestResults", "dist", ANGULAR_CACHE_DIR,
                       VENV_TOOLS_DIR, SLOPTHRESHOLD_DIR, VENV_DIR, "__pycache__"}
 _AUTO_MODES = ("auto", "auto-with-negations", "auto-anchoring-aware",
                "owned-repo-gitignore-or-exclude")
@@ -8454,8 +15320,7 @@ FEATURE_GROUPS = (
         (EDITORCONFIG_NAME, DIRECTORY_BUILD_PROPS,
          DIRECTORY_BUILD_TARGETS, DIRECTORY_PACKAGES_PROPS,
          GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, RUFF_TOML,
-         DRIFT_ALLOWLIST_NAME, PACKAGE_JSON, "tsconfig.json",
-         "tsconfig.app.json", "tsconfig.base.json",
+         DRIFT_ALLOWLIST_NAME, PACKAGE_JSON, *TSCONFIG_NAMES,
          "tsconfig.spec.json", "eslint.config.mjs",
          "check-lockfile.mjs", "health-gate.json"),
         semi="committed", non_smelly="local",
@@ -9131,8 +15996,7 @@ _BUILD_INPUT_NAMES = {
     DIRECTORY_PACKAGES_PROPS.lower(),
     GLOBAL_JSON_NAME, NUGET_CONFIG_NAME, PACKAGES_LOCK_JSON,
     PACKAGE_LOCK_JSON, RUFF_TOML, PACKAGE_JSON,
-    "tsconfig.json", "tsconfig.app.json", "tsconfig.base.json",
-    "tsconfig.spec.json", "eslint.config.mjs",
+    *TSCONFIG_NAMES, "tsconfig.spec.json", "eslint.config.mjs",
     "check-lockfile.mjs", "health-gate.json",
 }
 
@@ -9143,7 +16007,7 @@ def _non_smelly_guard(entries, selection, target):
     is already tracked, with a note per refusal."""
     if selection["smell"] != "non-smelly":
         return entries, []
-    tracked = _tracked_paths(target)
+    tracked = {path.lower() for path in _tracked_paths(target)}
     kept, notes = [], []
     for entry in entries:
         dst = entry["dst"].replace("\\", "/")
@@ -9153,7 +16017,7 @@ def _non_smelly_guard(entries, selection, target):
                 f"non-smelly: refusing build input {dst} "
                 "(it would change the local build even untracked; "
                 "use semi-smelly/smelly or agree it with the team)")
-        elif dst in tracked:
+        elif dst.lower() in tracked:
             notes.append(
                 f"non-smelly: refusing to edit tracked {dst} "
                 "(nothing shared is touched)")
@@ -9677,7 +16541,8 @@ def _plan_complexity(entries, target=None):
 _FLAKY_STARTER = """{
   "allow": [],
   "history": {},
-  "quarantine": []
+  "quarantine": [],
+  "flips_threshold": 3
 }
 """
 
@@ -11201,14 +18066,30 @@ def _apply_entry(entry, action, merged, target, force):
                     _entry_bytes(entry), executable=executable)
 
 
-def _print_plan(plan, notes):
+def _print_plan(plan, notes, selection=None):
     counts = Counter(action for _, action, _, _ in plan)
     print("Adopt plan: " + ", ".join(
         f"{counts[a]} {a}" for a in ("new", "merge", "conflict", "identical")
         if counts[a]))
+    smell = (selection or {}).get("smell")
+    placements = Counter(
+        _entry_placement(entry, smell) for entry, _, _, _ in plan) \
+        if smell else Counter()
+    if placements:
+        print("  placement: " + ", ".join(
+            f"{placements[p]} {p}" for p in
+            ("committed", "local", "skipped") if placements[p])
+            + ("; local files are git-excluded via .git/info/exclude, "
+               "never committed" if placements.get("local") else ""))
     for entry, action, _, entry_notes in plan:
         suffix = f" ({'; '.join(entry_notes)})" if entry_notes else ""
-        print(f"  {action.upper():9s} {entry['dst']}{suffix}")
+        place = ""
+        if smell:
+            placement = _entry_placement(entry, smell)
+            place = (" [local-only, git-excluded]"
+                     if placement == "local"
+                     else f" [{placement}]")
+        print(f"  {action.upper():9s} {entry['dst']}{place}{suffix}")
     for note in notes:
         print(f"  note: {note}")
 
@@ -11569,7 +18450,7 @@ def adopt(args):
         _prepare_adopt_plan(source, kind, pip_mode, target, selection,
                             args, force)
     _print_feature_plan(selection, prefs)
-    _print_plan(plan, notes)
+    _print_plan(plan, notes, selection)
     if getattr(args, "plan", False):
         print("Status: plan only, nothing written. Applying is a "
               "human-only rerun without --plan; this output "
@@ -11696,7 +18577,8 @@ def _adopt_baseline_step(target, force):
     if script:
         _code, out = run([sys.executable, str(script), ".",
                           *_chars_allow_args(),
-                          *_chars_language_args()], cwd=target)
+                          *_chars_language_args(),
+                          *_chars_message_args()], cwd=target)
         counts["chars"] = _chars_error_count(out)
     if _has_dotnet_project(target) and not shutil.which("dotnet"):
         print("baseline: WARNING dotnet is not installed, so no "
@@ -11837,6 +18719,18 @@ def _chars_language_args():
     return [a for code in ZH_CONFIG.get("languages", []) for a in ("--language", str(code))]
 
 
+def _chars_message_args():
+    """zh.json message_files globs: localization/message files where
+    raw language letters are the content (ST-FMT-15 INFO), while
+    invisible/typographic characters still error. Narrower than
+    chars_allow, which also exempts typographic checks."""
+    args = [a for g in ZH_CONFIG.get("message_files", [])
+            for a in ("--message-file", g)]
+    if ZH_CONFIG.get("message_files_conventions") is False:
+        args.append("--no-message-conventions")
+    return args
+
+
 def _hook_changed_lines(files):
     """Changed-line map for edited files, or None for whole-file scope
     (zh.json hook_scope whole-file, or no git diff available)."""
@@ -11859,7 +18753,8 @@ def _hook_chars_finding(files):
     if not script:
         return None
     cmd = [sys.executable, str(script), "--strict", *files,
-           *_chars_allow_args(), *_chars_language_args()]
+           *_chars_allow_args(), *_chars_language_args(),
+           *_chars_message_args()]
     # Judge the edit, not the file history: pre-existing violations on
     # unchanged lines (551 CRLF errors in a touched legacy file) must
     # not block an unrelated edit.
@@ -12085,7 +18980,7 @@ def _doctor_hook_row():
 
 def doctor(args):
     rows = []
-    for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "python3", "skillspector"]:
+    for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "shellcheck", "python3", "skillspector"]:
         path = shutil.which(tool)
         if not path:
             rows.append(result(tool, "skip", "not installed"))
@@ -12122,6 +19017,7 @@ def doctor(args):
     rows.append(_doctor_complexity_row())
     rows.append(_doctor_flaky_row())
     rows.append(_doctor_mutation_row())
+    rows.append(_doctor_coverage_row())
     rows.append(_doctor_stats_row())
     rows.append(_doctor_manifest_row())
     rows.extend(_doctor_profile_rows())
@@ -12804,13 +19700,18 @@ exit /b %ERRORLEVEL%
 if not exist "%GLOBAL_ZH%" goto missing
 set "VERSION="
 if exist "{version_file}" set /p VERSION=<"{version_file}"
-if defined BYPASS (echo zh: %BYPASS%using global zh %VERSION% (%GLOBAL_ZH%) 1>&2) else (echo zh: no repo pin found; using global zh %VERSION% (%GLOBAL_ZH%) 1>&2)
+if defined BYPASS goto bypassmsg
+echo zh: no repo pin found; using global zh %VERSION% - %GLOBAL_ZH% 1>&2
+goto run
+:bypassmsg
+echo zh: %BYPASS%using global zh %VERSION% - %GLOBAL_ZH% 1>&2
+:run
 set "ZH_WRAPPER=1"
 set "ZH_ANSWERED_BY=global: %GLOBAL_ZH%"
 call "%GLOBAL_ZH%" %*
 exit /b %ERRORLEVEL%
 :missing
-echo zh: global fallback missing at %GLOBAL_ZH% - run: zh self-install (or pipx run slopthreshold self-install) 1>&2
+echo zh: global fallback missing at %GLOBAL_ZH% - run: zh self-install 1>&2
 exit /b 2
 """
 
@@ -13426,6 +20327,11 @@ def cmd_self_install(args):
         print(f"zh self-install: {error}", file=sys.stderr)
         return 2
     print(f"zh wrapper installed: {target}")
+    shadow = _zh_path_shadow(target)
+    if shadow:
+        print(f"warning: {shadow} shadows the wrapper on PATH; "
+              "plain `zh` will answer with that older install - "
+              "remove it or move the wrapper dir earlier on PATH")
     print(f"global fallback: {_global_zh_exe(home)} (zh {detail})")
     if str(target.parent) not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"note: {target.parent} is not on PATH yet - add it, "
@@ -13612,8 +20518,8 @@ def _ci_pin_files(root):
     candidates = []
     workflows = root / WORKFLOWS_DIR
     if workflows.is_dir():
-        candidates += sorted(workflows.glob("*.yml"))
-        candidates += sorted(workflows.glob("*.yaml"))
+        candidates += sorted(workflows.glob(YML_GLOB))
+        candidates += sorted(workflows.glob(YAML_GLOB))
     candidates += sorted(root.glob("azure-pipelines*.yml"))
     candidates += sorted(root.glob("azure-pipelines*.yaml"))
     return [path for path in candidates
@@ -13779,6 +20685,23 @@ def _ensure_wrapper_for_adopt():
           "this repo's pin; zh self-install adds the global fallback)")
 
 
+def _zh_path_shadow(target=None):
+    """Resolved `zh` on PATH when it is not the wrapper, else "".
+
+    An older pip zh earlier on PATH shadows the wrapper silently:
+    plain `zh` then answers with the old install and none of the
+    repo-pin delegation. Doctor/self-install must name it."""
+    target = _wrapper_path() if target is None else pathlib.Path(target)
+    resolved = shutil.which("zh")
+    if not resolved:
+        return ""
+    try:
+        same = pathlib.Path(resolved).resolve() == target.resolve()
+    except OSError:
+        same = str(resolved).lower() == str(target).lower()
+    return "" if same else resolved
+
+
 def _doctor_wrapper_row():
     target = _wrapper_path()
     if not target.is_file():
@@ -13789,6 +20712,13 @@ def _doctor_wrapper_row():
     if WRAPPER_MARKER not in existing:
         return result("wrapper", "skip",
                       f"{target} exists but is not a zh wrapper")
+    shadow = _zh_path_shadow(target)
+    if shadow:
+        return result("wrapper", "warn",
+                      f"{shadow} shadows the zh wrapper at {target} "
+                      "on PATH; plain `zh` answers with that older "
+                      "install, not the repo pin - remove it or "
+                      "move the wrapper dir earlier on PATH")
     global_version = _global_zh_version()
     pin = _pinned_zh_version()
     if pin and global_version and pin != global_version:
@@ -13870,7 +20800,7 @@ _CODE_SUFFIXES = {".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
                   ".java", ".sql", ".yml", YAML_SUFFIX, JSON_SUFFIX,
                   CSPROJ_SUFFIX, PROPS_SUFFIX, ".targets", ".sh"}
 _LOCKFILE_NAMES = {PACKAGE_LOCK_JSON, PACKAGES_LOCK_JSON, "uv.lock",
-                   "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock"}
+                   "yarn.lock", PNPM_LOCK_YAML, "Cargo.lock", "poetry.lock"}
 _SECRET_NAME_RE = re.compile(
     r"(^\.env|\.pem$|\.key$|id_(rsa|ed25519|ecdsa)|credentials|"
     r"\.pfx$|\.p12$|secret)", re.I)
@@ -14486,6 +21416,8 @@ def _build_parser():
 
     ap.add_argument("--fix", action="store_true", help="format: apply fixes instead of verifying")
     ap.add_argument("--json", action="store_true", help="structured summary")
+    ap.add_argument("--sarif", metavar="PATH", help="also write findings as SARIF 2.1.0 (GitHub Code Scanning / IDE viewers)")
+    ap.add_argument("--junit", metavar="PATH", help="also write results as JUnit XML (Azure PublishTestResults / GitLab test reports)")
     ap.add_argument("--only", help="comma-separated subset for composites")
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
     ap.add_argument("--context", action="store_true", help="hook: print applicable guide rules instead of checking")
@@ -14512,6 +21444,7 @@ def _build_parser():
                     "PyPI (default gate is offline; ZH_ONLINE=1 "
                     "does the same)")
     ap.add_argument("--reason", help="baseline add: why this debt is grandfathered (required)")
+    ap.add_argument("--expires", help="baseline add/bootstrap-health: expiry date YYYY-MM-DD for the grandfathered debt (zh gate-semantics)")
     ap.add_argument("--base", help="base ref to diff against - review-pack: branch, tag or commit SHA (default HEAD; use the target branch for PR review); health: base for changed-pin grading (default merge-base origin/Dev, else HEAD)")
     ap.add_argument("--out", help="review-pack: pack output path (default .slopthreshold/review-pack.md)")
     ap.add_argument("--max-bytes", type=int, help="review-pack: diff byte cap (default 60000)")
@@ -14521,7 +21454,8 @@ def _build_parser():
 
 def _run_msg(args):
     args.msg_file = args.kind
-    return emit([check_msg(args)], args.json)
+    return emit([check_msg(args)], args.json, sarif_path=args.sarif,
+                junit_path=args.junit)
 
 
 def _run_adopt(args):
@@ -14573,10 +21507,12 @@ def _dispatch(args):
         return review_pack(args)
     if args.command in GRANULAR:
         return emit(_diff_downgrade(
-            [GRANULAR[args.command](args)], args), args.json)
+            [GRANULAR[args.command](args)], args), args.json,
+            sarif_path=args.sarif, junit_path=args.junit)
     names = _composite_names(args)
     return emit(_diff_downgrade(
-        [GRANULAR[n](args) for n in names], args), args.json)
+        [GRANULAR[n](args) for n in names], args), args.json,
+        sarif_path=args.sarif, junit_path=args.junit)
 
 
 def main(argv=None):
