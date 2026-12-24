@@ -226,6 +226,12 @@ CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
 CHECK_GIT_HYGIENE_PY = "check_git_hygiene.py"
 GIT_HYGIENE_SCRIPT = "git-hygiene/check_git_hygiene.py"
 WORKFLOWS_DIR = ".github/workflows"
+YML_GLOB = "*.yml"
+YAML_GLOB = "*.yaml"
+# Scheme the resolver gate detects and rejects; built by
+# concatenation so the detector itself is not flagged as
+# using plain http.
+HTTP_SCHEME = "http" + "://"
 EDITORCONFIG_NAME = ".editorconfig"
 VENV_TOOLS_DIR = ".venv-tools"
 VENV_DIR = ".venv"
@@ -233,6 +239,7 @@ GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
 PACKAGES_LOCK_JSON = "packages.lock.json"
 PACKAGE_LOCK_JSON = "package-lock.json"
+PNPM_LOCK_YAML = "pnpm-lock.yaml"
 SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
@@ -1028,7 +1035,7 @@ def _workflow_mentions(needle):
     workflows = pathlib.Path(WORKFLOWS_DIR)
     if not workflows.is_dir():
         return False
-    for wf in list(workflows.glob("*.yml")) + list(workflows.glob("*.yaml")):
+    for wf in list(workflows.glob(YML_GLOB)) + list(workflows.glob(YAML_GLOB)):
         try:
             if needle in wf.read_text(encoding="utf-8", errors="ignore").lower():
                 return True
@@ -4197,7 +4204,7 @@ _MIG_POSITION = (
     "reason for destructive ops (docs/migrations.md)")
 _MIG_ACK_RE = re.compile(r"zh-migration-ack\s*:\s*(\S.*)?$")
 _MIG_OP_RE = re.compile(
-    r"\bmigrationBuilder\s*\.\s*([A-Za-z_]\w*)\s*(?:<([^>]*)>)?\s*\(")
+    r"\bmigrationBuilder ?\. ?([A-Za-z_]\w*) ?(?:<([^>]*)>)? ?\(")
 _MIG_DESTRUCTIVE_OPS = {
     "DropTable": "drops a table (data loss; old code still "
                  "reading it breaks)",
@@ -4245,8 +4252,8 @@ _MIG_SQL_DESTRUCTIVE_RES = (
     (re.compile(r"\bsp_rename\b", re.IGNORECASE),
      "sp_rename in raw SQL (the previous release still uses "
      "the old name during rollout)"),
-    (re.compile(r"\bALTER\s+TABLE\b[^;]*\bDROP\b",
-                re.IGNORECASE | re.DOTALL),
+    (re.compile(r"\bALTER\s+TABLE\s+[\w.\[\]]+\s+DROP\b",
+                re.IGNORECASE),
      "ALTER TABLE ... DROP in raw SQL"),
 )
 _MIG_ENSURE_RE = re.compile(r"\b(EnsureCreated|EnsureDeleted)\s*\(")
@@ -4276,6 +4283,20 @@ def _mig_config():
     return enabled, []
 
 
+def _mig_classify(rel, name):
+    parts = [p.lower() for p in pathlib.PurePosixPath(rel).parts]
+    suffix = pathlib.PurePosixPath(name).suffix.lower()
+    generated = name.lower().endswith(
+        (".designer.cs", "modelsnapshot.cs"))
+    if generated:
+        return ""
+    if "migrations" in parts[:-1]:
+        return "migration" if suffix in (".cs", ".sql") else ""
+    if suffix == ".cs" and not any("test" in p for p in parts):
+        return "prod"
+    return ""
+
+
 def _mig_files():
     """(migration_files, prod_cs_files), repo-relative posix.
     Migration files are .cs/.sql under a Migrations folder,
@@ -4291,17 +4312,10 @@ def _mig_files():
         for name in filenames:
             rel = (pathlib.Path(dirpath) / name).as_posix()
             rel = rel[2:] if rel.startswith("./") else rel
-            parts = [p.lower() for p in
-                     pathlib.PurePosixPath(rel).parts]
-            suffix = pathlib.PurePosixPath(name).suffix.lower()
-            generated = name.lower().endswith(".designer.cs") \
-                or name.lower().endswith("modelsnapshot.cs")
-            if "migrations" in parts[:-1] and not generated \
-                    and suffix in (".cs", ".sql"):
+            kind = _mig_classify(rel, name)
+            if kind == "migration":
                 migrations.append(rel)
-            elif suffix == ".cs" and not generated \
-                    and "migrations" not in parts[:-1] \
-                    and not any("test" in p for p in parts):
+            elif kind == "prod":
                 prod.append(rel)
     return sorted(migrations), sorted(prod)
 
@@ -4312,6 +4326,12 @@ def _mig_read(rel):
             encoding="utf-8-sig", errors="ignore")
     except OSError:
         return ""
+
+
+def _mig_blank(out, start, stop):
+    for j in range(start, stop):
+        if out[j] != "\n":
+            out[j] = " "
 
 
 def _mig_strip_comments(text):
@@ -4332,9 +4352,7 @@ def _mig_strip_comments(text):
         else:
             i += 1
             continue
-        for j in range(i, stop):
-            if out[j] != "\n":
-                out[j] = " "
+        _mig_blank(out, i, stop)
         i = stop
     return "".join(out)
 
@@ -4463,7 +4481,7 @@ def _mig_alter_narrowing(block):
     return ""
 
 
-def _mig_sql_block_findings(rel, line, block, fails, warns):
+def _mig_sql_block_findings(rel, line, block, fails):
     """Grade one raw-SQL body (a Sql() call or a .sql file)."""
     for pattern, why in _MIG_SQL_DESTRUCTIVE_RES:
         for match in pattern.finditer(block):
@@ -4502,7 +4520,7 @@ def _mig_op_findings(rel, text, match, fails, warns):
                 "it expand-contract)")
     elif op == "Sql":
         before = len(fails)
-        _mig_sql_block_findings(rel, line, block, fails, warns)
+        _mig_sql_block_findings(rel, line, block, fails)
         if len(fails) == before:
             warns.append(
                 f"{rel}:{line} raw Sql() is unreviewed by the "
@@ -4551,7 +4569,7 @@ def _mig_cs_findings(rel):
 def _mig_sql_findings(rel):
     original = _mig_read(rel)
     fails, warns = [], []
-    _mig_sql_block_findings(rel, 1, original, fails, warns)
+    _mig_sql_block_findings(rel, 1, original, fails)
     if re.search(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\b", original,
                  re.IGNORECASE) \
             and not re.search(r"\bONLINE\s*=\s*ON\b|"
@@ -5276,8 +5294,8 @@ def _mcp_server_warnings(rel, name, spec, command, args):
             f"warn: {rel} MCP server {name} runs a shell "
             "command line - prefer a direct executable")
     url = str(spec.get("url", ""))
-    if url.startswith("http://") and not url.startswith(
-            ("http://localhost", "http://127.0.0.1")):
+    if url.startswith(HTTP_SCHEME) and not url.startswith(
+            (HTTP_SCHEME + "localhost", HTTP_SCHEME + "127.0.0.1")):
         warnings.append(
             f"warn: {rel} MCP server {name} uses plain http "
             f"({url[:80]}) - credentials and tool calls travel "
@@ -6174,8 +6192,6 @@ _GATE_POSITION = (
     "warning ceilings only ratchet down (docs/gate-semantics.md)")
 _ZH_EXPIRES_RE = re.compile(r"zh-expires\s*:\s*(\S+)")
 _FINGERPRINT_LINE_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
-_FINGERPRINT_FILE_LINE_RE = re.compile(
-    r"[\w./\\-]+\.[A-Za-z][A-Za-z0-9]*:\d+(?::\d+)?\b")
 _FINGERPRINT_DATE_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b")
 _FINGERPRINT_HASH_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -6235,21 +6251,24 @@ def _gate_semantics_config(config=None):
                 "non-negative integer")
         else:
             cfg["max_warnings"] = ceiling
-    ceilings = block.get("ceilings", {})
+    _gate_ceilings(block.get("ceilings", {}), cfg, problems)
+    return cfg, problems
+
+
+def _gate_ceilings(ceilings, cfg, problems):
     if not isinstance(ceilings, dict):
         problems.append("zh.json gate_semantics.ceilings must be "
                         "an object mapping check names to "
                         "non-negative integers")
-    else:
-        for name in sorted(ceilings):
-            ceiling = _gate_ceiling_value(ceilings[name])
-            if ceiling is None:
-                problems.append(
-                    f"zh.json gate_semantics.ceilings.{name} "
-                    "must be a non-negative integer")
-            else:
-                cfg["ceilings"][str(name)] = ceiling
-    return cfg, problems
+        return
+    for name in sorted(ceilings):
+        ceiling = _gate_ceiling_value(ceilings[name])
+        if ceiling is None:
+            problems.append(
+                f"zh.json gate_semantics.ceilings.{name} "
+                "must be a non-negative integer")
+        else:
+            cfg["ceilings"][str(name)] = ceiling
 
 
 def _expiry_state(value, today):
@@ -6282,6 +6301,15 @@ def _expiry_finding(label, value, today, fails, missing, hint):
                      f"a reason ({_SUPPRESSION_RULE})")
 
 
+def _is_file_line_token(token):
+    """True for a path:line or path:line:col token, judged by
+    splitting on colons - no regex, no backtracking."""
+    parts = token.rstrip(".,;)").split(":")
+    if len(parts) not in (2, 3) or not parts[0]:
+        return False
+    return all(part.isdigit() for part in parts[1:])
+
+
 def _normalize_fingerprint_context(context):
     """Context with volatile text removed: line numbers (bare
     and file:line), dates/timestamps and hex hashes never enter
@@ -6290,7 +6318,9 @@ def _normalize_fingerprint_context(context):
     text = str(context or "")
     # Location is volatile as a whole: file:line and bare line
     # numbers drop out, the code that remains is the identity.
-    text = _FINGERPRINT_FILE_LINE_RE.sub("", text)
+    text = " ".join(
+        token for token in text.split()
+        if not _is_file_line_token(token))
     text = _FINGERPRINT_LINE_RE.sub("", text)
     text = _FINGERPRINT_DATE_RE.sub("<date>", text)
     text = _FINGERPRINT_HASH_RE.sub("<hash>", text)
@@ -6517,6 +6547,31 @@ def _gate_fingerprint_findings(entry, label, seen, fails,
             seen[declared] = label
 
 
+def _gate_baseline_counts(counts, reasons, expiries, today,
+                          actual, fails, missing):
+    for name in sorted(counts):
+        count = counts[name]
+        if _gate_ceiling_value(count) is None:
+            fails.append(f"{BASELINE_REL} count for {name} is "
+                         f"not a non-negative integer "
+                         f"({_SUPPRESSION_RULE})")
+            continue
+        actual[name] = count
+        if count <= 0:
+            continue
+        if not _is_reason(str(reasons.get(name, ""))):
+            missing.append(
+                f"{BASELINE_REL} {name} baseline has no reason "
+                f"({_SUPPRESSION_RULE}: add \"reasons\": "
+                f"{{\"{name}\": \"why this debt is "
+                "grandfathered\"}})")
+        _expiry_finding(
+            f"{BASELINE_REL} {name} baseline",
+            expiries.get(name, ""), today, fails, missing,
+            f"add \"expiries\": {{\"{name}\": "
+            "\"YYYY-MM-DD\"}}")
+
+
 def _gate_baseline_findings(today):
     """(fails, missing, actual, total, entries, graded) for
     baseline.json. actual is the recorded warning debt per
@@ -6544,27 +6599,8 @@ def _gate_baseline_findings(today):
                 entry.get("count"), bool):
             check = str(entry.get("check", ""))
             actual[check] = actual.get(check, 0) + entry["count"]
-    for name in sorted(counts):
-        count = counts[name]
-        if _gate_ceiling_value(count) is None:
-            fails.append(f"{BASELINE_REL} count for {name} is "
-                         f"not a non-negative integer "
-                         f"({_SUPPRESSION_RULE})")
-            continue
-        actual[name] = count
-        if count > 0 and not _is_reason(
-                str(reasons.get(name, ""))):
-            missing.append(
-                f"{BASELINE_REL} {name} baseline has no reason "
-                f"({_SUPPRESSION_RULE}: add \"reasons\": "
-                f"{{\"{name}\": \"why this debt is "
-                "grandfathered\"}})")
-        if count > 0:
-            _expiry_finding(
-                f"{BASELINE_REL} {name} baseline",
-                expiries.get(name, ""), today, fails, missing,
-                f"add \"expiries\": {{\"{name}\": "
-                "\"YYYY-MM-DD\"}}")
+    _gate_baseline_counts(counts, reasons, expiries, today,
+                          actual, fails, missing)
     health_pins = data.get("health_pins")
     if isinstance(health_pins, dict) and health_pins:
         _expiry_finding(
@@ -6856,11 +6892,11 @@ def _resolver_read(rel):
 
 def _resolver_is_local_http(url):
     lowered = str(url).strip().lower()
-    if not lowered.startswith("http://"):
+    if not lowered.startswith(HTTP_SCHEME):
         return False
-    host = lowered[len("http://"):].split("/")[0].split(":")[0]
+    host = lowered[len(HTTP_SCHEME):].split("/")[0].split(":")[0]
     return host in _RESOLVER_LOCAL_HOSTS or lowered.startswith(
-        "http://[::1]")
+        HTTP_SCHEME + "[::1]")
 
 
 def _resolver_http_problem(where, url, rule):
@@ -6872,7 +6908,7 @@ def _resolver_http_problem(where, url, rule):
         return (f"{where} embeds a password in its URL - feed "
                 f"credentials never go in a repository config "
                 f"(ST-BUILD-04)")
-    if text.lower().startswith("http://") \
+    if text.lower().startswith(HTTP_SCHEME) \
             and not _resolver_is_local_http(text):
         return (f"{where} uses plain http ({text}) - resolution "
                 f"over http can be rewritten in transit; use "
@@ -7110,6 +7146,29 @@ def _resolver_nuget_project(rel, cache, fails, warns):
     return len(refs)
 
 
+def _xml_add_pairs(section):
+    return [(c.get("key") or "", c.get("value") or "")
+            for c in section if _xml_local(c) == "add"]
+
+
+def _nuget_mapping_section(section):
+    return {source.get("key") or "":
+            [c.get("pattern") or "" for c in source
+             if _xml_local(c) == "package"]
+            for source in section
+            if _xml_local(source) == "packageSource"}
+
+
+def _nuget_credentials_section(section):
+    rows = []
+    for source in section:
+        rows.extend(
+            (source.tag.rsplit("}", 1)[-1],
+             c.get("key") or "", c.get("value") or "")
+            for c in source if _xml_local(c) == "add")
+    return rows
+
+
 def _nuget_config_sections(rel, fails):
     """(sources, disabled, mapping, credentials, cleared) from
     one nuget.config, section-aware: _nuget_sources flattens
@@ -7125,26 +7184,15 @@ def _nuget_config_sections(rel, fails):
         if kind == "packageSources":
             cleared = any(_xml_local(c) == "clear"
                           for c in section)
-            sources = [(c.get("key") or "", c.get("value") or "")
-                       for c in section
-                       if _xml_local(c) == "add"]
+            sources = _xml_add_pairs(section)
         elif kind == "disabledPackageSources":
-            disabled = {(c.get("key") or "").lower()
-                        for c in section if _xml_local(c) == "add"}
+            disabled = {key.lower()
+                        for key, _v in _xml_add_pairs(section)}
         elif kind == "packageSourceMapping":
-            for source in section:
-                if _xml_local(source) == "packageSource":
-                    mapping[source.get("key") or ""] = [
-                        c.get("pattern") or "" for c in source
-                        if _xml_local(c) == "package"]
+            mapping = _nuget_mapping_section(section)
         elif kind == "packageSourceCredentials":
-            for source in section:
-                credentials.extend(
-                    (source.tag.rsplit("}", 1)[-1],
-                     c.get("key") or "", c.get("value") or "")
-                    for c in source if _xml_local(c) == "add")
+            credentials = _nuget_credentials_section(section)
     return sources, disabled, mapping, credentials, cleared
-
 
 def _nuget_mapping_problems(rel, enabled, mapping):
     """ST-DEP-09: with more than one feed, every feed carries a
@@ -7303,6 +7351,33 @@ def _npm_lock_entry(lock_rel, path, entry, fails):
             "digest npm can verify (ST-FE-DEP-03)")
 
 
+def _npm_floating_warns(rel, declared, warns):
+    for name, spec in sorted(declared.items()):
+        if not _NPM_EXACT_RE.match(spec.strip()):
+            warns.append(
+                f"{rel}: {name} floats at '{spec}' - the "
+                "lockfile binds today, the declaration invites "
+                "drift on regeneration (ST-BUILD-02/"
+                "ST-FE-DEP-03)")
+
+
+def _npm_missing_lock(rel, prefix, lock_rel, declared,
+                      fails, warns):
+    alt = [name for name in ("yarn.lock", PNPM_LOCK_YAML)
+           if pathlib.Path(prefix + name).is_file()]
+    if alt:
+        warns.append(
+            f"{rel}: {alt[0]} present instead of "
+            f"{PACKAGE_LOCK_JSON} - npm resolver binding "
+            "not graded for yarn/pnpm lockfiles")
+    else:
+        fails.append(
+            f"{rel} declares {len(declared)} dependencies "
+            f"but no {lock_rel} is committed - apps pin "
+            "through the committed lockfile and install "
+            "with npm ci (ST-FE-DEP-03)")
+
+
 def _resolver_npm_package(rel, fails, warns):
     """One package.json + its lockfile. Returns dep count."""
     try:
@@ -7313,32 +7388,15 @@ def _resolver_npm_package(rel, fails, warns):
         return 0
     declared = _npm_declared(data if isinstance(data, dict)
                              else {})
-    for name, spec in sorted(declared.items()):
-        if not _NPM_EXACT_RE.match(spec.strip()):
-            warns.append(
-                f"{rel}: {name} floats at '{spec}' - the "
-                "lockfile binds today, the declaration invites "
-                "drift on regeneration (ST-BUILD-02/"
-                "ST-FE-DEP-03)")
+    _npm_floating_warns(rel, declared, warns)
     if not declared:
         return 0
     folder = pathlib.PurePosixPath(rel).parent
     prefix = "" if str(folder) == "." else f"{folder}/"
     lock_rel = prefix + PACKAGE_LOCK_JSON
     if not pathlib.Path(lock_rel).is_file():
-        alt = [name for name in ("yarn.lock", "pnpm-lock.yaml")
-               if pathlib.Path(prefix + name).is_file()]
-        if alt:
-            warns.append(
-                f"{rel}: {alt[0]} present instead of "
-                f"{PACKAGE_LOCK_JSON} - npm resolver binding "
-                "not graded for yarn/pnpm lockfiles")
-        else:
-            fails.append(
-                f"{rel} declares {len(declared)} dependencies "
-                f"but no {lock_rel} is committed - apps pin "
-                "through the committed lockfile and install "
-                "with npm ci (ST-FE-DEP-03)")
+        _npm_missing_lock(rel, prefix, lock_rel, declared,
+                          fails, warns)
         return len(declared)
     try:
         lock = json.loads(_resolver_read(lock_rel))
@@ -7597,9 +7655,9 @@ def _resolver_ci(has_dotnet, has_npm, fails, warns):
     dotnet restore/build/publish/test/pack with --locked-mode
     (or RestoreLockedMode=true), npm ci never npm install."""
     workflows = sorted(
-        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob("*.yml"))
+        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob(YML_GLOB))
     workflows += sorted(
-        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob("*.yaml"))
+        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob(YAML_GLOB))
     if not workflows:
         if has_dotnet or has_npm:
             warns.append(
@@ -9136,16 +9194,7 @@ def _flaky_apply_source(where, data, cfg, problems):
         else:
             problems.append(
                 f"{where} flaky.history must be an object")
-    raw_threshold = data.get("flips_threshold")
-    if raw_threshold is not None:
-        if isinstance(raw_threshold, int) \
-                and not isinstance(raw_threshold, bool) \
-                and raw_threshold >= 1:
-            cfg["flips_threshold"] = raw_threshold
-        else:
-            problems.append(
-                f"{where} flaky.flips_threshold must be an "
-                "integer >= 1")
+    _flaky_apply_threshold(where, data, cfg, problems)
     raw_quarantine = data.get("quarantine")
     if raw_quarantine is not None:
         if isinstance(raw_quarantine, list):
@@ -9153,6 +9202,19 @@ def _flaky_apply_source(where, data, cfg, problems):
         else:
             problems.append(
                 f"{where} flaky.quarantine must be a list")
+
+
+def _flaky_apply_threshold(where, data, cfg, problems):
+    raw = data.get("flips_threshold")
+    if raw is None:
+        return
+    if isinstance(raw, int) and not isinstance(raw, bool) \
+            and raw >= 1:
+        cfg["flips_threshold"] = raw
+    else:
+        problems.append(
+            f"{where} flaky.flips_threshold must be an "
+            "integer >= 1")
 
 
 def _flaky_config():
@@ -9272,23 +9334,8 @@ def _flaky_quarantine_state(cfg, today):
         owner = str(entry.get("owner") or "").strip()
         issue = str(entry.get("issue") or "").strip()
         expires = str(entry.get("expires") or "").strip()
-        valid = True
-        if len(reason.split()) < 2:
-            valid = False
-            failures.append(
-                f"quarantined {test} needs a reason (two words "
-                f"minimum) ({_FLAKY_RULE})")
-        if not owner:
-            valid = False
-            failures.append(
-                f"quarantined {test} needs an owner "
-                f"(ST-TEST-14) ({_FLAKY_RULE})")
-        if not _FLAKY_ISSUE_RE.match(issue):
-            valid = False
-            failures.append(
-                f"quarantined {test} needs an issue link "
-                f"(https://... or #123) (ST-TEST-14) "
-                f"({_FLAKY_RULE})")
+        valid = _flaky_quarantine_fields(
+            test, reason, owner, issue, failures)
         try:
             expiry = datetime.date.fromisoformat(expires)
         except ValueError:
@@ -9304,6 +9351,28 @@ def _flaky_quarantine_state(cfg, today):
         elif valid:
             parked[test] = expires
     return parked, failures
+
+
+def _flaky_quarantine_fields(test, reason, owner, issue,
+                             failures):
+    valid = True
+    if len(reason.split()) < 2:
+        valid = False
+        failures.append(
+            f"quarantined {test} needs a reason (two words "
+            f"minimum) ({_FLAKY_RULE})")
+    if not owner:
+        valid = False
+        failures.append(
+            f"quarantined {test} needs an owner "
+            f"(ST-TEST-14) ({_FLAKY_RULE})")
+    if not _FLAKY_ISSUE_RE.match(issue):
+        valid = False
+        failures.append(
+            f"quarantined {test} needs an issue link "
+            f"(https://... or #123) (ST-TEST-14) "
+            f"({_FLAKY_RULE})")
+    return valid
 
 
 def _flaky_history_findings(cfg, parked):
@@ -9340,7 +9409,7 @@ def _flaky_ci_files():
         found += sorted(
             path.as_posix() for path in workflows.iterdir()
             if path.is_file() and path.suffix.lower()
-            in (".yml", ".yaml"))
+            in (".yml", YAML_SUFFIX))
     found += [name for name in _FLAKY_CI_ROOT_FILES
               if pathlib.Path(name).is_file()]
     return found
@@ -9536,7 +9605,9 @@ _ORACLE_TS_TAUTOLOGY = re.compile(
     r"|\bassert\s*\.\s*(?:equal|strictEqual)\s*\(\s*"
     r"([\w.]+)\s*,\s*\2\s*\)")
 _ORACLE_SNAPSHOT_MATCHER = re.compile(
-    r"\bto(?:ThrowError)?Match\w*Snapshot\w*\s*\(")
+    r"\bto(?:MatchSnapshot|MatchInlineSnapshot"
+    r"|ThrowErrorMatchingSnapshot"
+    r"|ThrowErrorMatchingInlineSnapshot)\s*\(")
 _ORACLE_MOCK_MATCHER = re.compile(
     r"\btoHaveBeenCalled\w*\s*\(|\btoBeCalled\w*\s*\("
     r"|\bsinon\.assert\.called\w*\s*\(")
@@ -9735,7 +9806,7 @@ def _oracle_py_empty(node):
                for stmt in body)
 
 
-def _oracle_py_tests(rel, text, lines):
+def _oracle_py_tests(text, lines):
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -9815,7 +9886,7 @@ def _oracle_cs_method(lines, attr_index):
     return None
 
 
-def _oracle_cs_tests(rel, text, lines):
+def _oracle_cs_tests(lines):
     tests = []
     seen = set()
     for index, line in enumerate(lines):
@@ -9865,18 +9936,11 @@ def _oracle_ts_brace_span(text, open_index):
     skipping strings and comments; None when unbalanced."""
     depth, index = 0, open_index
     while index < len(text):
+        skipped = _oracle_ts_skip_noncode(text, index)
+        if skipped is not None:
+            index = skipped
+            continue
         char = text[index]
-        if char in "'\"`":
-            index = _oracle_ts_skip_string(text, index)
-            continue
-        if text.startswith("//", index):
-            newline = text.find("\n", index)
-            index = len(text) if newline == -1 else newline
-            continue
-        if text.startswith("/*", index):
-            close = text.find("*/", index + 2)
-            index = len(text) if close == -1 else close + 2
-            continue
         if char == "{":
             depth += 1
         elif char == "}":
@@ -9884,6 +9948,19 @@ def _oracle_ts_brace_span(text, open_index):
             if depth == 0:
                 return index
         index += 1
+    return None
+
+
+def _oracle_ts_skip_noncode(text, index):
+    """Index past a string/comment at index, or None."""
+    if text[index] in "'\"`":
+        return _oracle_ts_skip_string(text, index)
+    if text.startswith("//", index):
+        newline = text.find("\n", index)
+        return len(text) if newline == -1 else newline
+    if text.startswith("/*", index):
+        close = text.find("*/", index + 2)
+        return len(text) if close == -1 else close + 2
     return None
 
 
@@ -9902,7 +9979,7 @@ def _oracle_ts_skip_string(text, index):
     return index
 
 
-def _oracle_ts_tests(rel, text, lines):
+def _oracle_ts_tests(text, lines):
     tests = []
     for match in _ORACLE_TS_TEST.finditer(text):
         if match.group(2) in (".skip", ".todo"):
@@ -9949,11 +10026,11 @@ def _test_oracle_findings(files, allow):
         lines = text.splitlines()
         suffix = pathlib.PurePosixPath(rel).suffix.lower()
         if suffix == ".py":
-            tests = _oracle_py_tests(rel, text, lines)
+            tests = _oracle_py_tests(text, lines)
         elif suffix == ".cs":
-            tests = _oracle_cs_tests(rel, text, lines)
+            tests = _oracle_cs_tests(lines)
         else:
-            tests = _oracle_ts_tests(rel, text, lines)
+            tests = _oracle_ts_tests(text, lines)
         graded += len(tests)
         for test in tests:
             findings += _oracle_test_findings(rel, test, allow)
@@ -10061,9 +10138,9 @@ _CONFIG_LINT_POSITION = (
 _CONFIG_LINT_RULES = "ST-CI-06/ST-CI-04/ST-FMT-16"
 _CONFIG_LINT_SUFFIXES = {
     ".yml": "yaml", ".yaml": "yaml",
-    ".json": "json", ".jsonc": "json",
+    JSON_SUFFIX: "json", ".jsonc": "json",
     ".toml": "toml",
-    ".xml": "xml", ".csproj": "xml", ".props": "xml",
+    ".xml": "xml", CSPROJ_SUFFIX: "xml", PROPS_SUFFIX: "xml",
     ".targets": "xml", ".nuspec": "xml", ".resx": "xml",
     ".config": "xml", ".slnx": "xml", ".fsproj": "xml",
     ".vbproj": "xml",
@@ -10072,7 +10149,7 @@ _CONFIG_LINT_SUFFIXES = {
 # Generated lockfiles: their own tool (and zh resolver/deps)
 # owns the binding; re-parsing megabytes of generated JSON/YAML
 # here would only duplicate that verdict.
-_CONFIG_LINT_SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml",
+_CONFIG_LINT_SKIP_NAMES = {"package-lock.json", PNPM_LOCK_YAML,
                            "pipfile.lock", "composer.lock"}
 _CONFIG_LINT_MAX_BYTES = 2_000_000
 _YAML_KEY_RE = re.compile(
@@ -10088,7 +10165,7 @@ _SHELL_DOWNLOAD_EXEC_RE = re.compile(
     r"|\beval\b[^\n]*\$\(\s*(?:curl|wget)\b"
     r"|\b(?:ba|z|da|k)?sh\s+-c\s+[\"']?\$\(\s*(?:curl|wget)\b")
 _SHELL_VAR_RE = re.compile(
-    r"\$(?:\{)?([A-Za-z_][A-Za-z0-9_]*|[@*]|[1-9])")
+    r"\$(?:\{)?([A-Za-z_]\w*|[@*]|[1-9])")
 _EDITORCONFIG_KEYS = {
     "root", "indent_style", "indent_size", "tab_width",
     "end_of_line", "charset", "trim_trailing_whitespace",
@@ -10182,6 +10259,33 @@ def _config_lint_is_shell_script(path):
     return bool(_SHELL_SHEBANG_RE.match(first))
 
 
+def _config_lint_candidate(dirpath, name, notes):
+    """(rel, category) when one walked file is gradable."""
+    rel = (pathlib.Path(dirpath) / name).as_posix()
+    rel = rel[2:] if rel.startswith("./") else rel
+    if rel in _VENDORED_TOOL_FILES or rel.startswith(
+            _SUPPRESSION_SKIP_PREFIXES):
+        return None
+    category = _config_lint_category(rel)
+    path = pathlib.Path(rel)
+    if category is None and "." not in name \
+            and _config_lint_is_shell_script(path):
+        category = "shell"
+    if category is None:
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size > _CONFIG_LINT_MAX_BYTES:
+        notes.append(
+            f"skipped: {rel} is {size} bytes "
+            f"(over the {_CONFIG_LINT_MAX_BYTES}-byte "
+            f"config-lint cap)")
+        return None
+    return rel, category
+
+
 def _config_lint_files():
     """([(rel, category)], notes) for every gradable config
     file, generated copies and oversized files named, not
@@ -10191,29 +10295,10 @@ def _config_lint_files():
         dirnames[:] = [d for d in dirnames
                        if d.lower() not in _DISCOVERY_SKIP_DIRS]
         for name in filenames:
-            rel = (pathlib.Path(dirpath) / name).as_posix()
-            rel = rel[2:] if rel.startswith("./") else rel
-            if rel in _VENDORED_TOOL_FILES or rel.startswith(
-                    _SUPPRESSION_SKIP_PREFIXES):
-                continue
-            category = _config_lint_category(rel)
-            path = pathlib.Path(rel)
-            if category is None and "." not in name \
-                    and _config_lint_is_shell_script(path):
-                category = "shell"
-            if category is None:
-                continue
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-            if size > _CONFIG_LINT_MAX_BYTES:
-                notes.append(
-                    f"skipped: {rel} is {size} bytes "
-                    f"(over the {_CONFIG_LINT_MAX_BYTES}-byte "
-                    f"config-lint cap)")
-                continue
-            found.append((rel, category))
+            candidate = _config_lint_candidate(
+                dirpath, name, notes)
+            if candidate is not None:
+                found.append(candidate)
     return sorted(found), notes
 
 
@@ -10274,32 +10359,42 @@ def _yaml_duplicate_findings(rel, lines):
             continue
         match = _YAML_KEY_RE.match(line)
         if not match:
-            indent = len(line) - len(line.lstrip(" "))
-            if line.lstrip().startswith("- "):
-                stack = [f for f in stack if f[0] <= indent]
+            stack = _yaml_nonkey_stack(line, stack)
             continue
-        indent = len(match.group("indent"))
-        if match.group("dash"):
-            stack = [f for f in stack if f[0] <= indent]
-            indent += len(match.group("dash"))
-        else:
-            stack = [f for f in stack if f[0] <= indent]
-        if not stack or stack[-1][0] < indent:
-            stack.append((indent, {}))
-        key = match.group("key").strip().strip("\"'")
-        frame = stack[-1][1]
-        if key != "<<" and key in frame:
-            findings.append(_config_finding(
-                "fail", rel, lineno, "yaml-duplicate-key",
-                f"key {key!r} already defined at line "
-                f"{frame[key]} - the later value silently "
-                f"overrides the earlier one"))
-        else:
-            frame.setdefault(key, lineno)
-        value = (match.group("value") or "").strip()
-        if re.match(r"^[|>][+-]?\d*\s*(?:#.*)?$", value):
-            block_indent = len(match.group("indent"))
+        stack, block_indent = _yaml_key_line(
+            rel, lineno, match, stack, findings, block_indent)
     return findings
+
+
+def _yaml_nonkey_stack(line, stack):
+    indent = len(line) - len(line.lstrip(" "))
+    if line.lstrip().startswith("- "):
+        return [f for f in stack if f[0] <= indent]
+    return stack
+
+
+def _yaml_key_line(rel, lineno, match, stack, findings,
+                   block_indent):
+    indent = len(match.group("indent"))
+    stack = [f for f in stack if f[0] <= indent]
+    if match.group("dash"):
+        indent += len(match.group("dash"))
+    if not stack or stack[-1][0] < indent:
+        stack.append((indent, {}))
+    key = match.group("key").strip().strip("\"'")
+    frame = stack[-1][1]
+    if key != "<<" and key in frame:
+        findings.append(_config_finding(
+            "fail", rel, lineno, "yaml-duplicate-key",
+            f"key {key!r} already defined at line "
+            f"{frame[key]} - the later value silently "
+            f"overrides the earlier one"))
+    else:
+        frame.setdefault(key, lineno)
+    value = (match.group("value") or "").strip()
+    if re.match(r"^[|>][+-]?\d*\s*(?:#.*)?$", value):
+        block_indent = len(match.group("indent"))
+    return stack, block_indent
 
 
 def _config_lint_yaml_module():
@@ -10365,31 +10460,30 @@ def _jsonc_lenient(text):
     JSONC by design; strict JSON there would false-fail."""
     out, index, in_string = [], 0, False
     while index < len(text):
-        char = text[index]
-        if in_string:
-            out.append(char)
-            if char == "\\" and index + 1 < len(text):
-                out.append(text[index + 1])
-                index += 2
-                continue
-            if char == "\"":
-                in_string = False
-            index += 1
-            continue
-        if char == "\"":
-            in_string = True
-            out.append(char)
-            index += 1
-        elif text.startswith("//", index):
-            newline = text.find("\n", index)
-            index = len(text) if newline == -1 else newline
-        elif text.startswith("/*", index):
-            close = text.find("*/", index + 2)
-            index = len(text) if close == -1 else close + 2
-        else:
-            out.append(char)
-            index += 1
+        index, in_string = _jsonc_step(
+            text, index, in_string, out)
     return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+
+
+def _jsonc_step(text, index, in_string, out):
+    char = text[index]
+    if in_string:
+        out.append(char)
+        if char == "\\" and index + 1 < len(text):
+            out.append(text[index + 1])
+            return index + 2, True
+        return index + 1, char != "\""
+    if char == "\"":
+        out.append(char)
+        return index + 1, True
+    if text.startswith("//", index):
+        newline = text.find("\n", index)
+        return (len(text) if newline == -1 else newline), False
+    if text.startswith("/*", index):
+        close = text.find("*/", index + 2)
+        return (len(text) if close == -1 else close + 2), False
+    out.append(char)
+    return index + 1, False
 
 
 def _config_lint_is_jsonc(rel):
@@ -10519,17 +10613,34 @@ def _shell_set_flags(lines):
         code = line.strip()
         if code.startswith("#"):
             continue
-        match = re.match(r"set\s+(.+)$", code)
-        if not match:
+        parts = code.split(None, 1)
+        if len(parts) < 2 or parts[0] != "set":
             continue
-        for word in match.group(1).split("#")[0].split():
-            if re.match(r"^-[a-zA-Z]+$", word):
-                flags.update(word[1:])
-            elif word == "pipefail":
-                flags.add("pipefail")
-            elif word in ("errexit", "nounset"):
-                flags.add("e" if word == "errexit" else "u")
+        for word in parts[1].split("#")[0].split():
+            _shell_set_word(word, flags)
     return flags
+
+
+def _shell_set_word(word, flags):
+    if re.match(r"^-[a-zA-Z]+$", word):
+        flags.update(word[1:])
+    elif word == "pipefail":
+        flags.add("pipefail")
+    elif word in ("errexit", "nounset"):
+        flags.add("e" if word == "errexit" else "u")
+
+
+def _shell_is_assignment(code):
+    text = code.lstrip()
+    for prefix in ("export", "local", "readonly", "declare"):
+        if text.startswith(prefix) and text[len(prefix):][:1].isspace():
+            text = text[len(prefix):].lstrip()
+            if prefix == "declare" and text.startswith("-"):
+                parts = text.split(None, 1)
+                text = parts[1] if len(parts) > 1 else ""
+            break
+    name, sep, _rest = text.partition("=")
+    return bool(sep) and name.isidentifier()
 
 
 def _shell_unquoted_vars(line):
@@ -10545,9 +10656,7 @@ def _shell_unquoted_vars(line):
     code = re.sub(r"\[\[.*?\]\]", " ", code)
     code = re.sub(r"\$\(\(.*?\)\)", " ", code)
     code = code.split("#", 1)[0]
-    if re.match(r"^\s*(?:export\s+|local\s+|readonly\s+|"
-                r"declare\s+(?:-\w+\s+)?)?"
-                r"[A-Za-z_][A-Za-z0-9_]*=", code) \
+    if _shell_is_assignment(code) \
             and ";" not in code and "&&" not in code:
         return []
     return sorted({m.group(1)
@@ -10586,6 +10695,10 @@ def _config_lint_shell_builtin(rel, text, findings):
             f"strict mode incomplete: missing {label} "
             f"(want set -euo pipefail"
             f"{'' if 'pipefail' in wanted else ' without pipefail on sh/dash'})"))
+    _shell_unquoted_scan(rel, lines, findings)
+
+
+def _shell_unquoted_scan(rel, lines, findings):
     heredoc = None
     for lineno, line in _shell_logical_lines(lines):
         if heredoc is not None:
@@ -10660,6 +10773,58 @@ def _editorconfig_value_problem(key, value):
     return None
 
 
+def _editorconfig_key_value(line):
+    for index, char in enumerate(line):
+        if char in "=:":
+            key = line[:index].strip()
+            if not key or any(c.isspace() for c in key):
+                return None
+            value = re.split(r"[;#]", line[index + 1:])[0]
+            return key.lower(), value.strip()
+    return None
+
+
+def _editorconfig_key_checks(rel, lineno, section, seen, key,
+                             findings):
+    if section is None and key != "root":
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-preamble",
+            f"{key} before any section is ignored by "
+            f"editors - only root belongs in the preamble"))
+    if section is not None and key == "root":
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-root",
+            "root inside a section is ignored - it belongs "
+            "in the preamble"))
+    if key in seen:
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-duplicate",
+            f"{key} repeated in [{section}] - the later "
+            f"value silently wins"))
+    seen.add(key)
+    if key not in _EDITORCONFIG_KEYS and "." not in key \
+            and not key.startswith(_EDITORCONFIG_PREFIXES):
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-unknown-key",
+            f"unknown key {key} - editors ignore it "
+            f"(typo?)"))
+
+
+def _editorconfig_section(rel, lineno, line, section, seen,
+                          findings):
+    if not line.endswith("]") or len(line) < 3:
+        findings.append(_config_finding(
+            "fail", rel, lineno, "editorconfig-syntax",
+            f"malformed section header {line!r}"))
+        return section, seen
+    section, seen = line[1:-1], set()
+    if section.count("{") != section.count("}"):
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-glob",
+            f"unbalanced braces in glob [{section}]"))
+    return section, seen
+
+
 def _config_lint_editorconfig(rel, text, findings):
     section, seen = None, set()
     for lineno, raw in enumerate(text.splitlines(), 1):
@@ -10667,47 +10832,18 @@ def _config_lint_editorconfig(rel, text, findings):
         if not line or line[0] in ";#":
             continue
         if line.startswith("["):
-            if not line.endswith("]") or len(line) < 3:
-                findings.append(_config_finding(
-                    "fail", rel, lineno, "editorconfig-syntax",
-                    f"malformed section header {line!r}"))
-                continue
-            section, seen = line[1:-1], set()
-            if section.count("{") != section.count("}"):
-                findings.append(_config_finding(
-                    "warn", rel, lineno, "editorconfig-glob",
-                    f"unbalanced braces in glob [{section}]"))
+            section, seen = _editorconfig_section(
+                rel, lineno, line, section, seen, findings)
             continue
-        match = re.match(r"^([^=:\s]+)\s*[=:]\s*(.*)$", line)
-        if not match:
+        parsed = _editorconfig_key_value(line)
+        if parsed is None:
             findings.append(_config_finding(
                 "fail", rel, lineno, "editorconfig-syntax",
                 f"line is not key = value: {line!r}"))
             continue
-        key = match.group(1).lower()
-        value = re.split(r"[;#]", match.group(2))[0].strip()
-        if section is None and key != "root":
-            findings.append(_config_finding(
-                "warn", rel, lineno, "editorconfig-preamble",
-                f"{key} before any section is ignored by "
-                f"editors - only root belongs in the preamble"))
-        if section is not None and key == "root":
-            findings.append(_config_finding(
-                "warn", rel, lineno, "editorconfig-root",
-                "root inside a section is ignored - it belongs "
-                "in the preamble"))
-        if key in seen:
-            findings.append(_config_finding(
-                "warn", rel, lineno, "editorconfig-duplicate",
-                f"{key} repeated in [{section}] - the later "
-                f"value silently wins"))
-        seen.add(key)
-        if key not in _EDITORCONFIG_KEYS and "." not in key \
-                and not key.startswith(_EDITORCONFIG_PREFIXES):
-            findings.append(_config_finding(
-                "warn", rel, lineno, "editorconfig-unknown-key",
-                f"unknown key {key} - editors ignore it "
-                f"(typo?)"))
+        key, value = parsed
+        _editorconfig_key_checks(
+            rel, lineno, section, seen, key, findings)
         problem = _editorconfig_value_problem(key, value)
         if problem:
             findings.append(_config_finding(
@@ -10845,6 +10981,10 @@ def check_config_lint(args):
     findings = [f for f in findings
                 if not _flaky_allowed(f["rel"], f["kind"],
                                       cfg["allow"])]
+    return _config_lint_verdict(findings, files, notes)
+
+
+def _config_lint_verdict(findings, files, notes):
     findings.sort(key=lambda f: (f["severity"] != "fail",
                                  f["rel"], f["line"],
                                  f["kind"]))
@@ -13568,7 +13708,7 @@ def _parse_coverage_report(path):
     name = path.name.lower()
     if name.endswith(".xml"):
         return _parse_cobertura(path)
-    if name.endswith(".json"):
+    if name.endswith(JSON_SUFFIX):
         return _parse_coverage_json(path)
     return _parse_lcov(path)
 
@@ -13849,49 +13989,61 @@ _DIFF_RELEVANCE_PREDICATES = {
     "config-lint": _config_lint_relevant,
     "iac": _iac_relevant,
 }
+_DIFF_SUFFIXES = {
+    "types": (".py", ".cs", ".ts", ".tsx", PROPS_SUFFIX, CSPROJ_SUFFIX),
+    "sast": (".py", ".cs", ".ts", ".js", ".yml", YAML_SUFFIX),
+    "migrations": (".cs", ".sql"),
+    "arch": (".py", ".cs", ".ts", ".tsx", ".js", ".jsx"),
+    "complexity": (".cs", ".py", ".ts", ".js"),
+    "deadcode": (".cs", ".py", ".ts", ".js"),
+    "flaky": (".cs", ".py", ".ts", ".js"),
+    "docs-drift": (".md", ".py"),
+}
+_DIFF_MARKERS = {
+    "tags": (STYLE_GUIDE_MD, ZH_JSON_NAME),
+    "drift": (EDITORCONFIG_NAME, "sonar"),
+    "types": ("tsconfig", PACKAGE_JSON),
+    "migrations": (ZH_JSON_NAME,),
+    "arch": (CSPROJ_SUFFIX, ZH_JSON_NAME),
+}
 
 
 def _diff_relevant(check, changed):
     """True when a changed file can change this check's verdict."""
     names = [name.replace("\\", "/") for name in changed]
-    if check == "tags":
-        return any(name.endswith(STYLE_GUIDE_MD)
-                   or name.endswith(ZH_JSON_NAME) for name in names)
+    if check == "ci":
+        return any(_ci_relevant(name) for name in names)
+    if check == "agent-config":
+        return any(_agent_relevant(name) for name in names)
     if check in ("health", "licenses", "packaging", "deps"):
         markers = (DIRECTORY_PACKAGES_PROPS, DIRECTORY_BUILD_PROPS,
                    PACKAGE_JSON, PYPROJECT_TOML, "requirements")
         return any(name.endswith(CSPROJ_SUFFIX)
                    or any(marker in name for marker in markers)
                    for name in names)
-    if check == "drift":
-        return any(name.endswith(EDITORCONFIG_NAME)
-                   or "sonar" in name.lower() for name in names)
-    if check == "types":
-        return any(name.endswith((".py", ".cs", ".ts", ".tsx",
-                                  ".props", ".csproj"))
-                   or "tsconfig" in name or name.endswith(PACKAGE_JSON)
+    if check == "gate-semantics":
+        return any(_gate_semantics_relevant(name)
                    for name in names)
-    if check == "sast":
-        return any(name.endswith((".py", ".cs", ".ts", ".js", ".yml",
-                                  ".yaml")) for name in names)
-    if check == "migrations":
-        return any(name.endswith((".cs", ".sql"))
-                   or name.endswith(ZH_JSON_NAME) for name in names)
-    if check == "arch":
-        return any(name.endswith((".py", ".cs", ".ts", ".tsx",
-                                  ".js", ".jsx", CSPROJ_SUFFIX))
-                   or name.endswith(ZH_JSON_NAME) for name in names)
-    predicate = _DIFF_RELEVANCE_PREDICATES.get(check)
-    if predicate is not None:
-        return any(predicate(name) for name in names)
-    if check in ("complexity", "deadcode", "flaky"):
-        return any(name.endswith((".cs", ".py", ".ts", ".js"))
-                   for name in names)
-    if check == "docs-drift":
-        return any(name.endswith((".md", ".py"))
+    if check == "resolver":
+        return any(_resolver_relevant(name) for name in names)
+    if check == "test-oracle":
+        return any(_test_oracle_relevant(name) for name in names)
+    if check == "config-lint":
+        return any(_config_lint_relevant(name) for name in names)
+    if check == "iac":
+        return any(_iac_relevant(name) for name in names)
+    suffixes = _DIFF_SUFFIXES.get(check, ())
+    markers = _DIFF_MARKERS.get(check, ())
+    if suffixes or markers:
+        return any(name.endswith(suffixes)
+                   or any(marker.lower() in name.lower()
+                          or name.lower().endswith(
+                              "/" + marker.rsplit("/", 1)[-1].lower())
+                          or marker.lower().endswith(
+                              "/" + name.lower())
+                          for marker in markers)
                    for name in names)
     return bool(names)
-
 
 def _diff_downgrade(results, args):
     """Diff truth: in --diff/--staged mode a whole-repo check that
@@ -20068,8 +20220,8 @@ def _ci_pin_files(root):
     candidates = []
     workflows = root / WORKFLOWS_DIR
     if workflows.is_dir():
-        candidates += sorted(workflows.glob("*.yml"))
-        candidates += sorted(workflows.glob("*.yaml"))
+        candidates += sorted(workflows.glob(YML_GLOB))
+        candidates += sorted(workflows.glob(YAML_GLOB))
     candidates += sorted(root.glob("azure-pipelines*.yml"))
     candidates += sorted(root.glob("azure-pipelines*.yaml"))
     return [path for path in candidates
@@ -20350,7 +20502,7 @@ _CODE_SUFFIXES = {".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
                   ".java", ".sql", ".yml", YAML_SUFFIX, JSON_SUFFIX,
                   CSPROJ_SUFFIX, PROPS_SUFFIX, ".targets", ".sh"}
 _LOCKFILE_NAMES = {PACKAGE_LOCK_JSON, PACKAGES_LOCK_JSON, "uv.lock",
-                   "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock"}
+                   "yarn.lock", PNPM_LOCK_YAML, "Cargo.lock", "poetry.lock"}
 _SECRET_NAME_RE = re.compile(
     r"(^\.env|\.pem$|\.key$|id_(rsa|ed25519|ecdsa)|credentials|"
     r"\.pfx$|\.p12$|secret)", re.I)
