@@ -9702,6 +9702,10 @@ def _diff_relevant(check, changed):
     if suffixes or markers:
         return any(name.endswith(suffixes)
                    or any(marker in name.lower()
+                          or name.lower().endswith(
+                              "/" + marker.rsplit("/", 1)[-1].lower())
+                          or marker.lower().endswith(
+                              "/" + name.lower())
                           for marker in markers)
                    for name in names)
     return bool(names)
