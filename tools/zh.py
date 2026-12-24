@@ -6138,8 +6138,6 @@ _GATE_POSITION = (
     "warning ceilings only ratchet down (docs/gate-semantics.md)")
 _ZH_EXPIRES_RE = re.compile(r"zh-expires\s*:\s*(\S+)")
 _FINGERPRINT_LINE_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
-_FINGERPRINT_FILE_LINE_RE = re.compile(
-    r"[\w./\\-]++:\d++(?::\d++)?")
 _FINGERPRINT_DATE_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b")
 _FINGERPRINT_HASH_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -6249,6 +6247,15 @@ def _expiry_finding(label, value, today, fails, missing, hint):
                      f"a reason ({_SUPPRESSION_RULE})")
 
 
+def _is_file_line_token(token):
+    """True for a path:line or path:line:col token, judged by
+    splitting on colons - no regex, no backtracking."""
+    parts = token.rstrip(".,;)").split(":")
+    if len(parts) not in (2, 3) or not parts[0]:
+        return False
+    return all(part.isdigit() for part in parts[1:])
+
+
 def _normalize_fingerprint_context(context):
     """Context with volatile text removed: line numbers (bare
     and file:line), dates/timestamps and hex hashes never enter
@@ -6257,7 +6264,9 @@ def _normalize_fingerprint_context(context):
     text = str(context or "")
     # Location is volatile as a whole: file:line and bare line
     # numbers drop out, the code that remains is the identity.
-    text = _FINGERPRINT_FILE_LINE_RE.sub("", text)
+    text = " ".join(
+        token for token in text.split()
+        if not _is_file_line_token(token))
     text = _FINGERPRINT_LINE_RE.sub("", text)
     text = _FINGERPRINT_DATE_RE.sub("<date>", text)
     text = _FINGERPRINT_HASH_RE.sub("<hash>", text)
