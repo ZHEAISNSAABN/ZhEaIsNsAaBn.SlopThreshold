@@ -10604,10 +10604,10 @@ def _shell_set_flags(lines):
         code = line.strip()
         if code.startswith("#"):
             continue
-        match = re.match(r"set\s+(.+)$", code)
-        if not match:
+        parts = code.split(None, 1)
+        if len(parts) < 2 or parts[0] != "set":
             continue
-        for word in match.group(1).split("#")[0].split():
+        for word in parts[1].split("#")[0].split():
             _shell_set_word(word, flags)
     return flags
 
@@ -10801,6 +10801,21 @@ def _editorconfig_key_checks(rel, lineno, section, seen, key,
             f"(typo?)"))
 
 
+def _editorconfig_section(rel, lineno, line, section, seen,
+                          findings):
+    if not line.endswith("]") or len(line) < 3:
+        findings.append(_config_finding(
+            "fail", rel, lineno, "editorconfig-syntax",
+            f"malformed section header {line!r}"))
+        return section, seen
+    section, seen = line[1:-1], set()
+    if section.count("{") != section.count("}"):
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-glob",
+            f"unbalanced braces in glob [{section}]"))
+    return section, seen
+
+
 def _config_lint_editorconfig(rel, text, findings):
     section, seen = None, set()
     for lineno, raw in enumerate(text.splitlines(), 1):
@@ -10808,16 +10823,8 @@ def _config_lint_editorconfig(rel, text, findings):
         if not line or line[0] in ";#":
             continue
         if line.startswith("["):
-            if not line.endswith("]") or len(line) < 3:
-                findings.append(_config_finding(
-                    "fail", rel, lineno, "editorconfig-syntax",
-                    f"malformed section header {line!r}"))
-                continue
-            section, seen = line[1:-1], set()
-            if section.count("{") != section.count("}"):
-                findings.append(_config_finding(
-                    "warn", rel, lineno, "editorconfig-glob",
-                    f"unbalanced braces in glob [{section}]"))
+            section, seen = _editorconfig_section(
+                rel, lineno, line, section, seen, findings)
             continue
         parsed = _editorconfig_key_value(line)
         if parsed is None:
