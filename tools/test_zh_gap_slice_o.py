@@ -99,18 +99,17 @@ class JunitWriteTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_write_creates_parent_dirs(self):
-        self.assertEqual(
-            zh._write_junit(RESULTS, "reports/zh-junit.xml"),
-            True)
+        self.assertTrue(
+            zh._write_junit(RESULTS, "reports/zh-junit.xml"))
         path = pathlib.Path("reports/zh-junit.xml")
         root = _parse(path.read_text(encoding="utf-8"))
         self.assertEqual(root.get("failures"), "1")
 
     def test_write_refuses_escape(self):
-        self.assertEqual(
-            zh._write_junit(RESULTS, "../escape.xml"), False)
-        self.assertEqual(
-            pathlib.Path("../escape.xml").exists(), False)
+        self.assertFalse(
+            zh._write_junit(RESULTS, "../escape.xml"))
+        self.assertFalse(
+            pathlib.Path("../escape.xml").exists())
 
     def test_parser_and_emit(self):
         args = zh._build_parser().parse_args(
