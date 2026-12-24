@@ -3,7 +3,10 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
-## Unreleased
+## 2.8.0 (in preparation)
+
+Carries the 2.7.0 whole-fixes set (never published on its own;
+see its section below) plus the depth-4 gap closure slices A-P.
 
 - Slice P (consumer feedback 2026-12-24): `zh chars <file>...`
   honors its file arguments instead of scanning the repo;
@@ -28,8 +31,7 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   finding; CRLF in the index still fails.
 
 Depth-4 gap closure, slices A-O (audit map in
-docs/gap-closure.md; A-G merged, H-O stacked awaiting merge in
-order, no release implied): A SARIF output, pre-commit provider
+docs/gap-closure.md; A-P merged): A SARIF output, pre-commit provider
 manifest, distribution truth (this changelog, deprecation
 policy, PyPI counts); B agent-config standing audit; C ACIG
 defects plus NuGet/npm/Python package admission; D
@@ -205,7 +207,7 @@ default off for existing adopters. Detail per slice:
   appeal-packet warning on flagged verdicts, trust-boundary
   presence in shipped skills (docs/skill-scanners.md).
 
-## 2.7.0 (on Prod, not yet published)
+## 2.7.0 (never published; folded into 2.8.0)
 
 Whole-fixes release from the all-chats open-issues compilation:
 stealth integrity (stealth adopt writes nothing tracked or

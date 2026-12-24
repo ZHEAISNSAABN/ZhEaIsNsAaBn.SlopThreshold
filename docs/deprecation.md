@@ -28,5 +28,5 @@ called out in the changelog entry for that release.
 ## Beta pins
 
 Dev/UAT prereleases sort before the stable they precede
-(`2.7.0.dev123` < `2.7.0`), so `--pre` alone resolves stable.
-Install betas by exact pin: `pip install slopthreshold==2.7.0.dev123`.
+(`2.8.0.dev123` < `2.8.0`), so `--pre` alone resolves stable.
+Install betas by exact pin: `pip install slopthreshold==2.8.0.dev123`.

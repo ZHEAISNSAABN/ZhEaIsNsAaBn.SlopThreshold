@@ -51,7 +51,7 @@ front.
 
 The review skill judges code. The `zh` CLI enforces the rules
 automatically. It needs Python 3.11 or newer. Bootstrap it once
-(2.7.0), then plain `zh` works anywhere:
+(2.8.0), then plain `zh` works anywhere:
 
 ```bash
 pipx run slopthreshold self-install
@@ -137,11 +137,11 @@ never grade with different versions; a repo with only a CI pin and
 no local pin file is updated the same way.
 
 Beta pins are exact or nothing: a prerelease such as
-`2.7.0.dev123` sorts before the stable release it precedes, so
+`2.8.0.dev123` sorts before the stable release it precedes, so
 `pip install --pre slopthreshold` and an unpinned
 `zheaisnsaabn` meta-package both resolve the latest stable, not
 the beta. Install a beta with the exact pin of the beta you
-mean (`pip install "slopthreshold==2.7.0.dev123"` is the shape);
+mean (`pip install "slopthreshold==2.8.0.dev123"` is the shape);
 `zh doctor`'s pin
 row warns when a prerelease pin or a newer global version makes
 that trap live. `zh self-uninstall` removes the wrapper
