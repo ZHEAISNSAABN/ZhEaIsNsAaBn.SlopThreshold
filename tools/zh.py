@@ -253,6 +253,8 @@ ANGULAR_JSON = "angular.json"
 JSON_SUFFIX = ".json"
 TEST_PY_SUFFIX = "_test.py"
 YAML_SUFFIX = ".yaml"
+HADOLINT_CONFIG = ".hadolint.yaml"
+WEAK_TLS_MESSAGE = "minimum TLS version below 1.2"
 HTML_SUFFIX = ".html"
 PROPS_SUFFIX = ".props"
 ZH_JSON_NAME = "zh.json"
@@ -1879,7 +1881,7 @@ def _lint_hadolint():
         return None
     if not shutil.which("hadolint"):
         return ("hadolint-not-installed", 0)
-    code, _ = run(["hadolint", "--config", ".hadolint.yaml", *dockerfiles])
+    code, _ = run(["hadolint", "--config", HADOLINT_CONFIG, *dockerfiles])
     return ("hadolint", code)
 
 
@@ -11127,7 +11129,7 @@ def _iac_category(rel):
         return "terraform"
     if name.endswith(".bicep"):
         return "bicep"
-    if name.endswith((".yml", ".yaml")):
+    if name.endswith((".yml", YAML_SUFFIX)):
         return "yaml-candidate"
     if name.endswith(".json"):
         return "json-candidate"
@@ -11136,6 +11138,25 @@ def _iac_category(rel):
 
 def _iac_relevant(name):
     return name == ZH_JSON_NAME or _iac_category(name) is not None
+
+
+def _iac_candidate(rel, notes):
+    if rel in _VENDORED_TOOL_FILES or rel.startswith(
+            _SUPPRESSION_SKIP_PREFIXES):
+        return None
+    category = _iac_category(rel)
+    if category is None:
+        return None
+    try:
+        size = pathlib.Path(rel).stat().st_size
+    except OSError:
+        return None
+    if size > _IAC_MAX_BYTES:
+        notes.append(
+            f"skipped: {rel} is {size} bytes (over the "
+            f"{_IAC_MAX_BYTES}-byte iac cap)")
+        return None
+    return category
 
 
 def _iac_files():
@@ -11148,22 +11169,9 @@ def _iac_files():
         for name in filenames:
             rel = (pathlib.Path(dirpath) / name).as_posix()
             rel = rel[2:] if rel.startswith("./") else rel
-            if rel in _VENDORED_TOOL_FILES or rel.startswith(
-                    _SUPPRESSION_SKIP_PREFIXES):
-                continue
-            category = _iac_category(rel)
-            if category is None:
-                continue
-            try:
-                size = pathlib.Path(rel).stat().st_size
-            except OSError:
-                continue
-            if size > _IAC_MAX_BYTES:
-                notes.append(
-                    f"skipped: {rel} is {size} bytes (over the "
-                    f"{_IAC_MAX_BYTES}-byte iac cap)")
-                continue
-            found.append((rel, category))
+            category = _iac_candidate(rel, notes)
+            if category is not None:
+                found.append((rel, category))
     return sorted(found), notes
 
 
@@ -11205,6 +11213,40 @@ def _iac_secret_literal(name, value):
     return value.lower() not in ("true", "false", "null", "none")
 
 
+def _iac_dockerfile_from(rel, lineno, line, match, stages,
+                         alias_users, findings):
+    image = match.group(1)
+    alias = re.search(r"\sAS\s+(\S+)", line, re.IGNORECASE)
+    if _docker_base_unpinned(image, stages):
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "dockerfile-unpinned-base",
+            f"base image {image} is not pinned to a "
+            f"version tag or digest (ST-DEP-14, same "
+            f"verdict as zh packaging)"))
+    inherited = alias_users.get(image.lower())
+    if alias:
+        stages.add(alias.group(1).lower())
+    return (lineno, inherited,
+            alias.group(1).lower() if alias else None)
+
+
+def _iac_dockerfile_final(rel, stage_users, findings):
+    if not stage_users:
+        return
+    line, user, _alias = stage_users[-1]
+    if user is None:
+        findings.append(_iac_finding(
+            "warn", rel, line, "dockerfile-no-user",
+            "final stage declares no USER, so it runs as "
+            "root by default (ST-BUILD-06) - add a non-root "
+            "USER"))
+    elif user.split(":")[0].lower() in ("root", "0"):
+        findings.append(_iac_finding(
+            "fail", rel, line, "dockerfile-root-user",
+            f"final stage runs as {user} (ST-BUILD-06) - "
+            f"run as a non-root user"))
+
+
 def _iac_dockerfile(rel, text, findings):
     stages, stage_users, alias_users = set(), [], {}
     for lineno, line in _shell_logical_lines(text.splitlines()):
@@ -11213,20 +11255,9 @@ def _iac_dockerfile(rel, text, findings):
             continue
         match = _FROM_RE.match(line)
         if match:
-            image = match.group(1)
-            alias = re.search(r"\sAS\s+(\S+)", line, re.IGNORECASE)
-            if _docker_base_unpinned(image, stages):
-                findings.append(_iac_finding(
-                    "fail", rel, lineno, "dockerfile-unpinned-base",
-                    f"base image {image} is not pinned to a "
-                    f"version tag or digest (ST-DEP-14, same "
-                    f"verdict as zh packaging)"))
-            inherited = alias_users.get(image.lower())
-            if alias:
-                stages.add(alias.group(1).lower())
-            stage_users.append((lineno, inherited,
-                                alias.group(1).lower()
-                                if alias else None))
+            stage_users.append(_iac_dockerfile_from(
+                rel, lineno, line, match, stages,
+                alias_users, findings))
             continue
         user = re.match(r"(?i)USER\s+(\S+)", stripped)
         if user and stage_users:
@@ -11236,19 +11267,7 @@ def _iac_dockerfile(rel, text, findings):
                 alias_users[stage_users[-1][2]] = user.group(1)
             continue
         _iac_dockerfile_line(rel, lineno, stripped, findings)
-    if stage_users:
-        line, user, _alias = stage_users[-1]
-        if user is None:
-            findings.append(_iac_finding(
-                "warn", rel, line, "dockerfile-no-user",
-                "final stage declares no USER, so it runs as "
-                "root by default (ST-BUILD-06) - add a non-root "
-                "USER"))
-        elif user.split(":")[0].lower() in ("root", "0"):
-            findings.append(_iac_finding(
-                "fail", rel, line, "dockerfile-root-user",
-                f"final stage runs as {user} (ST-BUILD-06) - "
-                f"run as a non-root user"))
+    _iac_dockerfile_final(rel, stage_users, findings)
 
 
 
@@ -11257,10 +11276,10 @@ def _iac_dockerfile_line(rel, lineno, stripped, findings):
     env = re.match(r"(?i)(ENV|ARG)\s+(.+)$", stripped)
     if env:
         pairs = re.findall(
-            r"([A-Za-z_][A-Za-z0-9_]*)=(\S+)", env.group(2))
+            r"([A-Za-z_]\w*)=(\S+)", env.group(2))
         if not pairs:
             legacy = re.match(
-                r"([A-Za-z_][A-Za-z0-9_]*)\s+(\S+)",
+                r"([A-Za-z_]\w*)\s+(\S+)",
                 env.group(2))
             pairs = [legacy.groups()] if legacy else []
         for pair in pairs:
@@ -11329,6 +11348,52 @@ def _iac_yaml_value(line):
         if ":" in line else ""
 
 
+def _iac_compose_line(rel, lineno, line, justified, findings):
+    if re.match(r"privileged:\s*true\b", line) \
+            and not justified:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "compose-privileged",
+            "privileged: true removes container isolation "
+            "(ST-COMPOSE-02) - drop it, or record a "
+            "zh-compose-ok reason beside the service"))
+    host_ns = re.match(
+        r"(network_mode|pid|ipc):\s*[\"']?host\b", line)
+    if host_ns and not justified:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "compose-host-namespace",
+            f"{host_ns.group(1)}: host shares the host "
+            f"namespace (ST-COMPOSE-02) - use a bridge "
+            f"network, or record a zh-compose-ok reason"))
+    if line.startswith("image:"):
+        image = _iac_yaml_value(line)
+        if _iac_image_unpinned(image):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "compose-unpinned-image",
+                f"image {image} is not pinned to a version "
+                f"tag or digest (ST-COMPOSE-01)"))
+    cap = re.match(r"-\s*[\"']?(ALL|SYS_ADMIN)\b", line)
+    if cap and not justified:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "compose-capability",
+            f"cap_add {cap.group(1)} grants host-level "
+            f"power (ST-COMPOSE-02)"))
+    if "/var/run/docker.sock" in line \
+            or "/run/docker.sock" in line:
+        findings.append(_iac_finding(
+            "warn", rel, lineno, "compose-docker-sock",
+            "the Docker socket is mounted into the "
+            "service - that is root-equivalent host "
+            "access; prefer a scoped API proxy"))
+    env = re.match(
+        r"-?\s*([A-Za-z_]\w*)\s*[:=]\s*(\S.*)$", line)
+    if env and _iac_secret_literal(env.group(1), env.group(2)):
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "compose-secret-env",
+            f"{env.group(1)} carries a plaintext secret "
+            f"value (ST-COMPOSE-05/ST-SEC-01) - use an "
+            f"env file or secret reference"))
+
+
 def _iac_compose(rel, text, findings):
     lines = text.splitlines()
     for lineno, raw in enumerate(lines, 1):
@@ -11337,51 +11402,7 @@ def _iac_compose(rel, text, findings):
             continue
         justified = _iac_marker_near(lines, lineno,
                                      "zh-compose-ok")
-        if re.match(r"privileged:\s*true\b", line) \
-                and not justified:
-            findings.append(_iac_finding(
-                "fail", rel, lineno, "compose-privileged",
-                "privileged: true removes container isolation "
-                "(ST-COMPOSE-02) - drop it, or record a "
-                "zh-compose-ok reason beside the service"))
-        host_ns = re.match(
-            r"(network_mode|pid|ipc):\s*[\"']?host\b", line)
-        if host_ns and not justified:
-            findings.append(_iac_finding(
-                "fail", rel, lineno, "compose-host-namespace",
-                f"{host_ns.group(1)}: host shares the host "
-                f"namespace (ST-COMPOSE-02) - use a bridge "
-                f"network, or record a zh-compose-ok reason"))
-        if line.startswith("image:"):
-            image = _iac_yaml_value(line)
-            if _iac_image_unpinned(image):
-                findings.append(_iac_finding(
-                    "fail", rel, lineno, "compose-unpinned-image",
-                    f"image {image} is not pinned to a version "
-                    f"tag or digest (ST-COMPOSE-01)"))
-        cap = re.match(r"-\s*[\"']?(ALL|SYS_ADMIN)\b", line)
-        if cap and not justified:
-            findings.append(_iac_finding(
-                "fail", rel, lineno, "compose-capability",
-                f"cap_add {cap.group(1)} grants host-level "
-                f"power (ST-COMPOSE-02)"))
-        if "/var/run/docker.sock" in line \
-                or "/run/docker.sock" in line:
-            findings.append(_iac_finding(
-                "warn", rel, lineno, "compose-docker-sock",
-                "the Docker socket is mounted into the "
-                "service - that is root-equivalent host "
-                "access; prefer a scoped API proxy"))
-        env = re.match(
-            r"-?\s*([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*(\S.*)$",
-            line)
-        if env and _iac_secret_literal(env.group(1),
-                                       env.group(2)):
-            findings.append(_iac_finding(
-                "fail", rel, lineno, "compose-secret-env",
-                f"{env.group(1)} carries a plaintext secret "
-                f"value (ST-COMPOSE-05/ST-SEC-01) - use an "
-                f"env file or secret reference"))
+        _iac_compose_line(rel, lineno, line, justified, findings)
 
 
 def _iac_k8s_kind(text):
@@ -11395,59 +11416,62 @@ def _iac_k8s_kind(text):
     return match.group(1).lower()
 
 
+_IAC_K8S_TABLE = (
+    (r"privileged:\s*true\b", "k8s-privileged",
+     "privileged: true removes container isolation "
+     "- drop it and grant only the capability "
+     "actually needed"),
+    (r"runAsUser:\s*0\b|runAsNonRoot:\s*false\b",
+     "k8s-root-user",
+     "the workload runs as root (runAsUser: 0 / "
+     "runAsNonRoot: false) - set runAsNonRoot: "
+     "true with a non-zero runAsUser"),
+    (r"allowPrivilegeEscalation:\s*true\b",
+     "k8s-privilege-escalation",
+     "allowPrivilegeEscalation: true lets the "
+     "process gain more privileges than its parent"),
+    (r"hostPath:", "k8s-host-path",
+     "hostPath volume mounts node filesystem into "
+     "the pod - prefer a PersistentVolumeClaim"),
+)
+
+
+def _iac_k8s_line(rel, lineno, line, findings):
+    for pattern, kind, message in _IAC_K8S_TABLE:
+        if re.match(pattern, line):
+            severity = "warn" if kind == "k8s-host-path" \
+                else "fail"
+            findings.append(_iac_finding(
+                severity, rel, lineno, kind, message))
+    host = re.match(
+        r"(hostNetwork|hostPID|hostIPC):\s*true\b", line)
+    if host:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "k8s-host-namespace",
+            f"{host.group(1)}: true shares the host "
+            f"namespace - the pod can see and reach the "
+            f"node itself"))
+    cap = re.match(r"-\s*[\"']?(ALL|SYS_ADMIN)\b", line)
+    if cap:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "k8s-capability",
+            f"capabilities add {cap.group(1)} grants "
+            f"host-level power"))
+    if line.startswith("image:"):
+        image = _iac_yaml_value(line)
+        if _iac_image_unpinned(image):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "k8s-unpinned-image",
+                f"image {image} is not pinned to a version "
+                f"tag or digest - latest/untagged moves "
+                f"under the deployment"))
+
+
 def _iac_kubernetes(rel, text, kind, findings):
-    lines = text.splitlines()
-    for lineno, raw in enumerate(lines, 1):
+    for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if re.match(r"privileged:\s*true\b", line):
-            findings.append(_iac_finding(
-                "fail", rel, lineno, "k8s-privileged",
-                "privileged: true removes container isolation "
-                "- drop it and grant only the capability "
-                "actually needed"))
-        host = re.match(
-            r"(hostNetwork|hostPID|hostIPC):\s*true\b", line)
-        if host:
-            findings.append(_iac_finding(
-                "fail", rel, lineno, "k8s-host-namespace",
-                f"{host.group(1)}: true shares the host "
-                f"namespace - the pod can see and reach the "
-                f"node itself"))
-        if re.match(r"runAsUser:\s*0\b", line) \
-                or re.match(r"runAsNonRoot:\s*false\b", line):
-            findings.append(_iac_finding(
-                "fail", rel, lineno, "k8s-root-user",
-                "the workload runs as root (runAsUser: 0 / "
-                "runAsNonRoot: false) - set runAsNonRoot: "
-                "true with a non-zero runAsUser"))
-        if re.match(r"allowPrivilegeEscalation:\s*true\b",
-                    line):
-            findings.append(_iac_finding(
-                "fail", rel, lineno,
-                "k8s-privilege-escalation",
-                "allowPrivilegeEscalation: true lets the "
-                "process gain more privileges than its parent"))
-        cap = re.match(r"-\s*[\"']?(ALL|SYS_ADMIN)\b", line)
-        if cap:
-            findings.append(_iac_finding(
-                "fail", rel, lineno, "k8s-capability",
-                f"capabilities add {cap.group(1)} grants "
-                f"host-level power"))
-        if line.startswith("image:"):
-            image = _iac_yaml_value(line)
-            if _iac_image_unpinned(image):
-                findings.append(_iac_finding(
-                    "fail", rel, lineno, "k8s-unpinned-image",
-                    f"image {image} is not pinned to a version "
-                    f"tag or digest - latest/untagged moves "
-                    f"under the deployment"))
-        if re.match(r"hostPath:", line):
-            findings.append(_iac_finding(
-                "warn", rel, lineno, "k8s-host-path",
-                "hostPath volume mounts node filesystem into "
-                "the pod - prefer a PersistentVolumeClaim"))
+        if line and not line.startswith("#"):
+            _iac_k8s_line(rel, lineno, line, findings)
     if kind in _IAC_WORKLOAD_KINDS \
             and not re.search(r"runAsNonRoot:\s*true\b", text):
         findings.append(_iac_finding(
@@ -11494,7 +11518,7 @@ _IAC_TF_FAILS = (
      "terraform-public-bucket",
      "public-read ACL makes the bucket world-readable"),
     (r"\ballow_(?:blob_)?public_access\s*=\s*true\b"
-     r"|\ballow_nested_items_to_be_public\s*=\s*true\b",
+     + r"|\ballow_nested_items_to_be_public\s*=\s*true\b",
      "terraform-public-bucket",
      "public blob access is allowed on the storage "
      "account"),
@@ -11517,7 +11541,7 @@ _IAC_TF_FAILS = (
 _IAC_TF_WARNS = (
     (r"\bmin(?:imum)?_tls_version\s*=\s*\"?TLS1_[01]\b",
      "terraform-weak-tls",
-     "minimum TLS version below 1.2"),
+     WEAK_TLS_MESSAGE),
     (r"\bpublic_network_access(?:_enabled)?\s*=\s*"
      r"(?:true|\"Enabled\")",
      "terraform-public-network",
@@ -11530,59 +11554,66 @@ _IAC_TF_WARNS = (
 )
 
 
+def _iac_tf_nearest_type(lines, lineno):
+    for back in range(lineno - 1, max(0, lineno - 11), -1):
+        found = re.search(r'type\s*=\s*"(ingress|egress)"',
+                          lines[back - 1])
+        if found:
+            return found.group(1)
+    return None
+
+
+def _iac_tf_cidr(rel, lineno, line, lines, headers, findings):
+    if "0.0.0.0/0" not in line and "::/0" not in line:
+        return
+    context = " ".join(headers.get(lineno, [])).lower()
+    nearest = _iac_tf_nearest_type(lines, lineno)
+    ingress = "ingress" in context or "firewall" in context \
+        or "network_security" in context \
+        or nearest == "ingress"
+    if "egress" in context or nearest == "egress":
+        return
+    if ingress:
+        findings.append(_iac_finding(
+            "fail", rel, lineno, "terraform-public-ingress",
+            "ingress open to 0.0.0.0/0 (the whole "
+            "internet) - scope the CIDR to the "
+            "networks that actually connect"))
+    else:
+        findings.append(_iac_finding(
+            "warn", rel, lineno, "terraform-public-cidr",
+            "0.0.0.0/0 outside a named ingress/egress "
+            "block - verify this is egress-only"))
+
+
+def _iac_table_line(rel, lineno, line, table, severity,
+                    findings):
+    for pattern, kind, message in table:
+        if re.search(pattern, line):
+            findings.append(_iac_finding(
+                severity, rel, lineno, kind, message))
+
+
 def _iac_terraform(rel, text, findings, repo_texts):
     lines = text.splitlines()
-    headers_by_line = dict(_iac_block_stack(lines))
+    headers = dict(_iac_block_stack(lines))
     for lineno, raw in enumerate(lines, 1):
         line = raw.strip()
         if not line or line.startswith(("#", "//")):
             continue
-        if "0.0.0.0/0" in line or "::/0" in line:
-            context = " ".join(
-                headers_by_line.get(lineno, [])).lower()
-            nearest = None
-            for back in range(lineno - 1,
-                              max(0, lineno - 11), -1):
-                found = re.search(
-                    r'type\s*=\s*"(ingress|egress)"',
-                    lines[back - 1])
-                if found:
-                    nearest = found.group(1)
-                    break
-            ingress = "ingress" in context \
-                or "firewall" in context \
-                or "network_security" in context \
-                or nearest == "ingress"
-            if ingress and "egress" not in context \
-                    and nearest != "egress":
-                findings.append(_iac_finding(
-                    "fail", rel, lineno,
-                    "terraform-public-ingress",
-                    "ingress open to 0.0.0.0/0 (the whole "
-                    "internet) - scope the CIDR to the "
-                    "networks that actually connect"))
-            elif "egress" not in context \
-                    and nearest != "egress":
-                findings.append(_iac_finding(
-                    "warn", rel, lineno,
-                    "terraform-public-cidr",
-                    "0.0.0.0/0 outside a named ingress/egress "
-                    "block - verify this is egress-only"))
-        for pattern, kind, message in _IAC_TF_FAILS:
-            if re.search(pattern, line):
-                findings.append(_iac_finding(
-                    "fail", rel, lineno, kind, message))
-        for pattern, kind, message in _IAC_TF_WARNS:
-            if re.search(pattern, line):
-                findings.append(_iac_finding(
-                    "warn", rel, lineno, kind, message))
+        _iac_tf_cidr(rel, lineno, line, lines, headers,
+                     findings)
+        _iac_table_line(rel, lineno, line, _IAC_TF_FAILS,
+                        "fail", findings)
+        _iac_table_line(rel, lineno, line, _IAC_TF_WARNS,
+                        "warn", findings)
         secret = re.match(
-            r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\"([^\"]+)\"",
-            line)
+            r"([A-Za-z_]\w*)\s*=\s*\"([^\"]+)\"", line)
         if secret and _iac_secret_literal(secret.group(1),
                                           secret.group(2)):
             findings.append(_iac_finding(
-                "fail", rel, lineno, "terraform-secret-literal",
+                "fail", rel, lineno,
+                "terraform-secret-literal",
                 f"{secret.group(1)} is a literal secret in "
                 f"Terraform (ST-SEC-01) - use a variable "
                 f"marked sensitive, sourced from a secret "
@@ -11658,7 +11689,7 @@ _IAC_BICEP_FAILS = (
 )
 _IAC_BICEP_WARNS = (
     (r"\bminimumTlsVersion:\s*'TLS1_[01]'",
-     "bicep-weak-tls", "minimum TLS version below 1.2"),
+     "bicep-weak-tls", WEAK_TLS_MESSAGE),
     (r"\benablePurgeProtection:\s*false\b",
      "bicep-purge-protection",
      "Key Vault purge protection is disabled - a "
@@ -11681,12 +11712,10 @@ def _iac_bicep(rel, text, findings):
                     "public-network") else "fail"
                 findings.append(_iac_finding(
                     severity, rel, lineno, kind, message))
-        for pattern, kind, message in _IAC_BICEP_WARNS:
-            if re.search(pattern, line):
-                findings.append(_iac_finding(
-                    "warn", rel, lineno, kind, message))
+        _iac_table_line(rel, lineno, line, _IAC_BICEP_WARNS,
+                        "warn", findings)
         secret = re.match(
-            r"(?:var|param)\s+([A-Za-z_][A-Za-z0-9_]*)\s+"
+            r"(?:var|param)\s+([A-Za-z_]\w*)\s+"
             r"(?:string\s*)?=\s*'([^']+)'", line)
         if secret and _iac_secret_literal(secret.group(1),
                                           secret.group(2)):
@@ -11724,7 +11753,7 @@ _IAC_ARM_WARNS = (
      "publicNetworkAccess Enabled - prefer Disabled "
      "with a private endpoint"),
     (r"\"minimumTlsVersion\"\s*:\s*\"TLS1_[01]\"",
-     "arm-weak-tls", "minimum TLS version below 1.2"),
+     "arm-weak-tls", WEAK_TLS_MESSAGE),
 )
 
 
@@ -11739,7 +11768,7 @@ def _iac_arm(rel, text, findings):
                 findings.append(_iac_finding(
                     "warn", rel, lineno, kind, message))
         secret = re.search(
-            r"\"([A-Za-z_][A-Za-z0-9_]*)\"\s*:\s*"
+            r"\"([A-Za-z_]\w*)\"\s*:\s*"
             r"\"([^\"]+)\"", raw)
         if secret and _iac_secret_literal(secret.group(1),
                                           secret.group(2)):
@@ -11773,14 +11802,48 @@ def _iac_external_findings(tool, code, out, fallback_rel,
             f"{tool} exited {code} with no output"))
 
 
-def _iac_external(graded, findings, notes):
-    """hadolint/tflint/Checkov/Conftest when installed, named
-    skip when missing. Only the tools whose surface exists
-    are mentioned - a repo with no Terraform is not told
-    tflint is missing."""
-    by_category = {}
-    for rel, category in graded:
-        by_category.setdefault(category, []).append(rel)
+def _iac_external_hadolint(by_category, findings, notes):
+    files = by_category["dockerfile"]
+    cmd = ["hadolint"]
+    if pathlib.Path(HADOLINT_CONFIG).is_file():
+        cmd += ["--config", HADOLINT_CONFIG]
+    code, out = run([*cmd, *files], timeout=120)
+    notes.append(
+        f"hadolint graded {len(files)} Dockerfile(s) "
+        f"(zh lint runs it too; here it is the deep "
+        f"Dockerfile lint beside the built-in checks)")
+    _iac_external_findings("hadolint", code, out, files[0],
+                           findings)
+
+
+def _iac_external_tflint(by_category, findings, notes):
+    dirs = sorted({str(pathlib.PurePosixPath(rel).parent)
+                   for rel in by_category["terraform"]})
+    for directory in dirs:
+        code, out = run(
+            ["tflint", "--format", "compact"],
+            cwd=None if directory == "." else directory,
+            timeout=120)
+        _iac_external_findings(
+            "tflint", code, out,
+            by_category["terraform"][0], findings)
+    notes.append(
+        f"tflint graded {len(dirs)} Terraform "
+        f"director{'y' if len(dirs) == 1 else 'ies'}")
+
+
+def _iac_external_checkov(graded, findings, notes):
+    files = [rel for rel, _c in graded]
+    cmd = ["checkov", "--compact", "--quiet"]
+    for rel in files:
+        cmd += ["--file", rel]
+    code, out = run(cmd, timeout=300)
+    notes.append(f"checkov graded {len(files)} IaC file(s)")
+    _iac_external_findings("checkov", code, out, files[0],
+                           findings)
+
+
+def _iac_external_wanted(graded, by_category):
     wanted = []
     if by_category.get("dockerfile"):
         wanted.append("hadolint")
@@ -11791,52 +11854,33 @@ def _iac_external(graded, findings, notes):
     if any(by_category.get(name) for name in
            ("kubernetes", "terraform", "compose")):
         wanted.append("conftest")
+    return wanted
+
+
+def _iac_external(graded, findings, notes):
+    """hadolint/tflint/Checkov/Conftest when installed, named
+    skip when missing. Only the tools whose surface exists
+    are mentioned - a repo with no Terraform is not told
+    tflint is missing."""
+    by_category = {}
+    for rel, category in graded:
+        by_category.setdefault(category, []).append(rel)
     installs = dict(_IAC_EXTERNAL)
-    for tool in wanted:
+    for tool in _iac_external_wanted(graded, by_category):
         if not shutil.which(tool):
             notes.append(
                 f"skipped: {tool} not installed - built-in "
                 f"IaC checks ran instead (install: "
                 f"{installs[tool]})")
-            continue
-        if tool == "conftest":
+        elif tool == "conftest":
             _iac_conftest(by_category, findings, notes)
         elif tool == "hadolint":
-            files = by_category["dockerfile"]
-            cmd = ["hadolint"]
-            if pathlib.Path(".hadolint.yaml").is_file():
-                cmd += ["--config", ".hadolint.yaml"]
-            code, out = run([*cmd, *files], timeout=120)
-            notes.append(
-                f"hadolint graded {len(files)} Dockerfile(s) "
-                f"(zh lint runs it too; here it is the deep "
-                f"Dockerfile lint beside the built-in checks)")
-            _iac_external_findings(
-                tool, code, out, files[0], findings)
+            _iac_external_hadolint(by_category, findings,
+                                   notes)
         elif tool == "tflint":
-            dirs = sorted({str(pathlib.PurePosixPath(rel).parent)
-                           for rel in by_category["terraform"]})
-            for directory in dirs:
-                code, out = run(
-                    ["tflint", "--format", "compact"],
-                    cwd=None if directory == "." else directory,
-                    timeout=120)
-                _iac_external_findings(
-                    tool, code, out,
-                    by_category["terraform"][0], findings)
-            notes.append(
-                f"tflint graded {len(dirs)} Terraform "
-                f"director{'y' if len(dirs) == 1 else 'ies'}")
+            _iac_external_tflint(by_category, findings, notes)
         elif tool == "checkov":
-            files = [rel for rel, _c in graded]
-            cmd = ["checkov", "--compact", "--quiet"]
-            for rel in files:
-                cmd += ["--file", rel]
-            code, out = run(cmd, timeout=300)
-            notes.append(
-                f"checkov graded {len(files)} IaC file(s)")
-            _iac_external_findings(
-                tool, code, out, files[0], findings)
+            _iac_external_checkov(graded, findings, notes)
 
 
 def _iac_conftest(by_category, findings, notes):
