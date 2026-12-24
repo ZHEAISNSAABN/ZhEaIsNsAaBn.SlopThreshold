@@ -80,12 +80,21 @@ expected:
 ```
 
 Letters inline in code still warn: move user-facing text to
-localization resources, declare the message files in `zh.json`
-`"message_files"` globs (raw language letters there count as
-expected content, while invisible and typographic characters still
-fail - narrower than `chars_allow`), or record an
+localization resources - convention message files (`Messages*.cs`,
+`Localization/`, `Resources/`, `i18n/`, `locales/`, `.resx`,
+`.arb`) are recognized built-in, so the exemption travels with the
+tool instead of living in a local-only `zh.json` that CI never
+sees; declare extra shapes in `zh.json` `"message_files"` globs
+(raw language letters there count as expected content, while
+invisible and typographic characters still fail - narrower than
+`chars_allow`; `"message_files_conventions": false` opts out), or
+record an
 `OVERRIDE ST-FMT-15` scoped to the files that genuinely need them.
 Generated and gitignored files are never scanned. `zh chars
 <file>...` grades only the named files, and `zh check --diff`
 grades only changed files and lines - pre-existing findings in
-untouched files never block a diff.
+untouched files never block a diff. CRLF that only exists in the
+working tree because checkout conversion (core.autocrlf or
+`eol=lf` attributes) rewrote an LF index blob is reported as an
+info artifact, not an error; CRLF in the index itself still
+fails.

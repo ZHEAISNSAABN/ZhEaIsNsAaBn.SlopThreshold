@@ -395,7 +395,8 @@ def _zh_config_shape_error(config):
                 and all(isinstance(item, str) for item in value)):
             return f"zh.json {key} must be a list of strings"
     for key in ("neutral_guide", "house_packages",
-                "agent_config_include_docs"):
+                "agent_config_include_docs",
+                "message_files_conventions"):
         value = config.get(key)
         if value is not None and not isinstance(value, bool):
             return f"zh.json {key} must be true or false"
@@ -18500,8 +18501,11 @@ def _chars_message_args():
     raw language letters are the content (ST-FMT-15 INFO), while
     invisible/typographic characters still error. Narrower than
     chars_allow, which also exempts typographic checks."""
-    return [a for g in ZH_CONFIG.get("message_files", [])
+    args = [a for g in ZH_CONFIG.get("message_files", [])
             for a in ("--message-file", g)]
+    if ZH_CONFIG.get("message_files_conventions") is False:
+        args.append("--no-message-conventions")
+    return args
 
 
 def _hook_changed_lines(files):

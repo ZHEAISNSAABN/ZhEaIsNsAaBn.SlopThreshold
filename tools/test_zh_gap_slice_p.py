@@ -210,3 +210,116 @@ class PrDescriptionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConventionMessageFileTests(unittest.TestCase):
+    def test_convention_globs_match_localization_shapes(self):
+        for name in ("src/Localization/Messages.cs",
+                     "src/Messages.ar.cs",
+                     "src/AppMessages.cs",
+                     "src/Resources/Strings.resx",
+                     "web/src/i18n/ar.json",
+                     "web/locales/ar/app.json"):
+            self.assertTrue(check_characters._is_allowed(
+                pathlib.Path(name),
+                check_characters.CONVENTION_MESSAGE_GLOBS), name)
+        self.assertFalse(check_characters._is_allowed(
+            pathlib.Path("src/Services/ClaimService.cs"),
+            check_characters.CONVENTION_MESSAGE_GLOBS))
+
+    def test_conventions_travel_without_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp) / "Localization"
+            folder.mkdir()
+            msg = folder / "Messages.cs"
+            msg.write_text(f'class M {{ string s = "{ARABIC}"; }}\n',
+                           encoding="utf-8")
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                code = check_characters.main(["Localization/Messages.cs"])
+                self.assertEqual(code, 0)
+            finally:
+                os.chdir(cwd)
+
+    def test_conventions_opt_out_via_config(self):
+        with mock.patch.dict(zh.ZH_CONFIG,
+                             {"message_files_conventions": False}):
+            self.assertIn("--no-message-conventions",
+                          zh._chars_message_args())
+
+
+class CrlfCheckoutArtifactTests(unittest.TestCase):
+    def _repo(self, tmp, autocrlf):
+        def git(*argv):
+            subprocess.run([_GIT, *argv], cwd=tmp, check=True,
+                           capture_output=True)
+        git("init", "-q")
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        if autocrlf:
+            # eol attribute: the travelling form of autocrlf
+            # conversion (core.autocrlf is per-clone config).
+            pathlib.Path(tmp, ".gitattributes").write_text(
+                "*.cs text eol=lf\n", encoding="utf-8")
+        target = pathlib.Path(tmp) / "a.cs"
+        target.write_bytes(b"class A {}\n")
+        git("add", ".")
+        git("commit", "-qm", "init")
+        # Simulate autocrlf checkout: working tree CRLF, index LF.
+        target.write_bytes(b"class A {}\r\n")
+        return target
+
+    def test_autocrlf_checkout_crlf_is_info_not_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, autocrlf=True)
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertTrue(
+                    check_characters._crlf_checkout_artifact(
+                        pathlib.Path("a.cs")))
+                self.assertEqual(check_characters.main(["a.cs"]), 0)
+            finally:
+                os.chdir(cwd)
+
+    def test_crlf_without_conversion_still_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._repo(tmp, autocrlf=False)
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertFalse(
+                    check_characters._crlf_checkout_artifact(
+                        pathlib.Path("a.cs")))
+                self.assertEqual(check_characters.main(["a.cs"]), 1)
+            finally:
+                os.chdir(cwd)
+
+    def test_crlf_in_index_still_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*argv):
+                return subprocess.run([_GIT, *argv], cwd=tmp,
+                                      check=True, capture_output=True)
+            git("init", "-q")
+            git("config", "user.email", "t@example.com")
+            git("config", "user.name", "t")
+            pathlib.Path(tmp, ".gitattributes").write_text(
+                "*.cs text eol=lf\n", encoding="utf-8")
+            target = pathlib.Path(tmp) / "a.cs"
+            target.write_bytes(b"class A {}\r\n")
+            blob = subprocess.run(
+                [_GIT, "hash-object", "-w", "--stdin"], cwd=tmp,
+                input=b"class A {}\r\n", check=True,
+                capture_output=True).stdout.decode().strip()
+            git("update-index", "--add", "--cacheinfo",
+                f"100644,{blob},a.cs")
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertFalse(
+                    check_characters._crlf_checkout_artifact(
+                        pathlib.Path("a.cs")))
+                self.assertEqual(check_characters.main(["a.cs"]), 1)
+            finally:
+                os.chdir(cwd)

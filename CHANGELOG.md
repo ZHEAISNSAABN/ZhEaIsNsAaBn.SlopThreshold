@@ -18,6 +18,14 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   or the GitHub event payload - warn by default,
   `"pr_attribution": "block"` fails them where visible
   attribution is a cost, `"allow"` passes explicitly.
+  Convention message files (`Messages*.cs`, `Localization/`,
+  `Resources/`, `i18n/`, `locales/`, `.resx`, `.arb`) are
+  built-in so the ST-FMT-15 exemption travels with the tool -
+  a stealth local-only `zh.json` exemption never reaches CI;
+  `"message_files_conventions": false` opts out. CRLF present
+  only in the working tree from autocrlf/eol checkout
+  conversion of an LF index blob is an info artifact, not a
+  finding; CRLF in the index still fails.
 
 Depth-4 gap closure, slices A-O (audit map in
 docs/gap-closure.md; A-G merged, H-O stacked awaiting merge in

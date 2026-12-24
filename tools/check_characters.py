@@ -44,7 +44,8 @@ CODE_EXTS = {
     ".yml", ".yaml", ".csproj", ".props", ".targets", ".sln", ".xml",
     ".sh", ".ps1", ".editorconfig", ".toml",
 }
-CONTENT_EXTS = {".html", ".htm", ".css", ".scss", ".json", ".md", ".txt", ".rst"}
+CONTENT_EXTS = {".html", ".htm", ".css", ".scss", ".json", ".md", ".txt",
+                ".rst", ".resx", ".arb"}
 TEXT_EXTS = CODE_EXTS | CONTENT_EXTS
 SKIP_DIRS = {
     ".git", "node_modules", "bin", "obj", "dist", "__pycache__", ".venv",
@@ -82,6 +83,16 @@ SCRIPT_PREFIXES = (
     ("THAI", "Thai"), ("LATIN", "Latin"),
 )
 
+# Convention message files: localization shapes every bilingual
+# codebase already uses. Built in so the ST-FMT-15 exemption travels
+# with the tool - a zh.json chars_allow/message_files entry in a
+# stealth (local-only, git-excluded) adoption never reaches CI or
+# another clone, and the same Arabic strings fail there.
+CONVENTION_MESSAGE_GLOBS = (
+    "**/Messages*.cs", "**/*Messages.cs", "**/Localization/**",
+    "**/Resources/**", "**/i18n/**", "**/locales/**",
+    "**/*.resx", "**/*.arb",
+)
 TOKEN_RE = re.compile(r"[^\W\d_]\w*")
 MAX_EXAMPLES = 3
 
@@ -138,7 +149,7 @@ def _mixed_script_tokens(line):
 
 
 def analyze_file(path, kind, languages=(), allowed=False, only_lines=None,
-                 message_file=False):
+                 message_file=False, crlf_artifact=False):
     """Bucket counts and examples for one file.
 
     Returns {"errors": [...], "buckets": Counter, "language": Counter,
@@ -162,7 +173,8 @@ def analyze_file(path, kind, languages=(), allowed=False, only_lines=None,
         declared |= LANGUAGE_SCRIPTS.get(code.lower(), set())
     ctx = {"result": result, "path": path, "kind": kind,
            "declared": declared, "allowed": allowed,
-           "message_file": message_file}
+           "message_file": message_file,
+           "crlf_artifact": crlf_artifact}
     lines = text.split("\n")
     has_conflict_side = any(_conflict_side(line) for line in lines)
     for lineno, line in enumerate(lines, 1):
@@ -212,7 +224,7 @@ def looks_like_text(path):
         return False
 
 
-def final_newline_analysis(path, only_lines=None):
+def final_newline_analysis(path, only_lines=None, crlf_artifact=False):
     """ST-FMT-16-only analysis for text files outside the char-scan set.
 
     Git treats every non-binary file as text, and its diffs flag any of
@@ -234,7 +246,8 @@ def final_newline_analysis(path, only_lines=None):
     lines = text.split("\n")
     has_conflict_side = any(_conflict_side(line) for line in lines)
     ctx = {"result": result, "path": path, "kind": "content",
-           "declared": set(), "allowed": False}
+           "declared": set(), "allowed": False,
+           "crlf_artifact": crlf_artifact}
     for lineno, line in enumerate(lines, 1):
         if only_lines is not None and lineno not in only_lines:
             scratch = {"errors": [], "buckets": Counter(),
@@ -301,9 +314,17 @@ def _scan_line_endings(ctx, lineno, line, has_conflict_side,
     result, path = ctx["result"], ctx["path"]
     if "\r" in line:
         col = line.index("\r") + 1
-        _note(result, "crlf", lineno, col, "CR/CRLF line ending")
-        result["errors"].append((str(path), lineno, col,
-                                 "CR/CRLF line ending, use LF (ST-FMT-16)"))
+        if ctx.get("crlf_artifact"):
+            # Checkout artifact: core.autocrlf/eol rewrote LF to CRLF
+            # in the working tree while the index blob is LF - git
+            # normalizes on commit, nothing to fix (ST-FMT-16).
+            _note(result, "crlf_checkout", lineno, col,
+                  "CRLF from checkout conversion, index is LF")
+        else:
+            _note(result, "crlf", lineno, col, "CR/CRLF line ending")
+            result["errors"].append(
+                (str(path), lineno, col,
+                 "CR/CRLF line ending, use LF (ST-FMT-16)"))
     content = line.rstrip("\r")
     if whitespace and content != content.rstrip(" \t"):
         col = len(content.rstrip(" \t")) + 1
@@ -433,8 +454,52 @@ def iter_files(roots):
 
 
 def _is_allowed(path, patterns):
-    return any(fnmatch.fnmatch(str(path), pat) or fnmatch.fnmatch(path.name, pat)
+    posix = pathlib.PurePosixPath(str(path).replace("\\", "/"))
+    return any(fnmatch.fnmatch(str(path), pat)
+               or fnmatch.fnmatch(path.name, pat)
+               or posix.match(pat)
                for pat in patterns)
+
+
+def _crlf_checkout_artifact(path):
+    """True when CRLF in the working tree is checkout conversion:
+    the index blob is LF and git is configured to convert
+    (core.autocrlf true/input, or eol/text attributes). A CRLF
+    index blob is real debt and still errors."""
+    git = shutil.which("git")
+    if not git:
+        return False
+    try:
+        rel = path.resolve().relative_to(pathlib.Path.cwd().resolve())
+    except (OSError, ValueError):
+        return False
+    try:
+        proc = subprocess.run(
+            [git, "show", f":{rel.as_posix()}"],
+            capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if proc.returncode != 0 or b"\r" in proc.stdout:
+        return False
+    return _git_converts_eol(git, rel)
+
+
+def _git_converts_eol(git, rel):
+    try:
+        cfg = subprocess.run([git, "config", "--get", "core.autocrlf"],
+                             capture_output=True, timeout=30,
+                             check=False)
+        if cfg.stdout.decode(errors="replace").strip().lower() in (
+                "true", "input"):
+            return True
+        attr = subprocess.run(
+            [git, "check-attr", "eol", "text", "--", rel.as_posix()],
+            capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    out = attr.stdout.decode(errors="replace")
+    return ": eol: lf" in out or ": text: set" in out or \
+        ": text: auto" in out
 
 
 def _format_examples(per_file, bucket):
@@ -467,6 +532,13 @@ def summarize(per_file, checked, strict):
     warnings = (totals["typographic_content"] + totals["language"]
                 + totals["symbol"] + totals["trailing_ws_content"])
     lines = _error_lines(per_file, totals)
+    if totals["crlf_checkout"]:
+        lines.append(
+            f"INFO CRLF checkout artifact (ST-FMT-16): "
+            f"{totals['crlf_checkout']} line(s) in "
+            f"{_bucket_files(per_file, 'crlf_checkout')} file(s) - "
+            "working tree CRLF from autocrlf/eol conversion, index "
+            "blob is LF, not blocking")
     lines.extend(_warn_lines(per_file, totals, language_scripts))
     unreadable = [p for p, a in per_file if a["unreadable"]]
     if unreadable:
@@ -595,6 +667,13 @@ def _read_cli_json_file(raw_path):
     return path.read_text(encoding="utf-8")
 
 
+def _has_crlf(path):
+    try:
+        return b"\r" in path.read_bytes()
+    except OSError:
+        return False
+
+
 def _changed_only(changed, f):
     """Changed lines for f, or empty set when f is untouched.
 
@@ -623,6 +702,10 @@ def main(argv=None):
                     help="glob of localization/message files: language "
                          "letters are INFO there (ST-FMT-15), invisible "
                          "and typographic still error")
+    ap.add_argument("--no-message-conventions", action="store_true",
+                    help="disable built-in convention message-file "
+                         "globs (Messages*.cs, Localization/, "
+                         "Resources/, i18n/, locales/, .resx, .arb)")
     ap.add_argument("--strict", action="store_true",
                     help="fail on WARN buckets too, not only ERROR buckets")
     ap.add_argument("--changed-lines-file",
@@ -645,15 +728,22 @@ def main(argv=None):
             # text when it has no NUL bytes - ST-FMT-16 applies to it.
             if looks_like_text(f):
                 checked += 1
-                per_file.append((str(f),
-                                 final_newline_analysis(f, only_lines=only)))
+                per_file.append((str(f), final_newline_analysis(
+                    f, only_lines=only,
+                    crlf_artifact=_has_crlf(f)
+                    and _crlf_checkout_artifact(f))))
             continue
         checked += 1
         kind = "code" if ext in CODE_EXTS else "content"
+        conventions = () if args.no_message_conventions \
+            else CONVENTION_MESSAGE_GLOBS
         per_file.append((str(f), analyze_file(
             f, kind, args.language, _is_allowed(f, args.allow),
             only_lines=only,
-            message_file=_is_allowed(f, args.message_file))))
+            message_file=_is_allowed(
+                f, (*args.message_file, *conventions)),
+            crlf_artifact=_has_crlf(f)
+            and _crlf_checkout_artifact(f))))
     lines, failed = summarize(per_file, checked, args.strict)
     for line in lines:
         print(line)
