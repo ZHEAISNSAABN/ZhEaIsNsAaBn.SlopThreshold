@@ -230,6 +230,7 @@ GITIGNORE_NAME = ".gitignore"
 REQ_TOOLS_NAME = "requirements-tools.txt"
 PACKAGES_LOCK_JSON = "packages.lock.json"
 PACKAGE_LOCK_JSON = "package-lock.json"
+PNPM_LOCK_YAML = "pnpm-lock.yaml"
 SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
 CSPROJ_SUFFIX = ".csproj"
@@ -7353,7 +7354,7 @@ def _npm_floating_warns(rel, declared, warns):
 
 def _npm_missing_lock(rel, prefix, lock_rel, declared,
                       fails, warns):
-    alt = [name for name in ("yarn.lock", "pnpm-lock.yaml")
+    alt = [name for name in ("yarn.lock", PNPM_LOCK_YAML)
            if pathlib.Path(prefix + name).is_file()]
     if alt:
         warns.append(
@@ -10128,9 +10129,9 @@ _CONFIG_LINT_POSITION = (
 _CONFIG_LINT_RULES = "ST-CI-06/ST-CI-04/ST-FMT-16"
 _CONFIG_LINT_SUFFIXES = {
     ".yml": "yaml", ".yaml": "yaml",
-    ".json": "json", ".jsonc": "json",
+    JSON_SUFFIX: "json", ".jsonc": "json",
     ".toml": "toml",
-    ".xml": "xml", ".csproj": "xml", ".props": "xml",
+    ".xml": "xml", CSPROJ_SUFFIX: "xml", PROPS_SUFFIX: "xml",
     ".targets": "xml", ".nuspec": "xml", ".resx": "xml",
     ".config": "xml", ".slnx": "xml", ".fsproj": "xml",
     ".vbproj": "xml",
@@ -10139,7 +10140,7 @@ _CONFIG_LINT_SUFFIXES = {
 # Generated lockfiles: their own tool (and zh resolver/deps)
 # owns the binding; re-parsing megabytes of generated JSON/YAML
 # here would only duplicate that verdict.
-_CONFIG_LINT_SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml",
+_CONFIG_LINT_SKIP_NAMES = {"package-lock.json", PNPM_LOCK_YAML,
                            "pipfile.lock", "composer.lock"}
 _CONFIG_LINT_MAX_BYTES = 2_000_000
 _YAML_KEY_RE = re.compile(
@@ -10155,7 +10156,7 @@ _SHELL_DOWNLOAD_EXEC_RE = re.compile(
     r"|\beval\b[^\n]*\$\(\s*(?:curl|wget)\b"
     r"|\b(?:ba|z|da|k)?sh\s+-c\s+[\"']?\$\(\s*(?:curl|wget)\b")
 _SHELL_VAR_RE = re.compile(
-    r"\$(?:\{)?([A-Za-z_][A-Za-z0-9_]*|[@*]|[1-9])")
+    r"\$(?:\{)?([A-Za-z_]\w*|[@*]|[1-9])")
 _EDITORCONFIG_KEYS = {
     "root", "indent_style", "indent_size", "tab_width",
     "end_of_line", "charset", "trim_trailing_whitespace",
@@ -10249,6 +10250,33 @@ def _config_lint_is_shell_script(path):
     return bool(_SHELL_SHEBANG_RE.match(first))
 
 
+def _config_lint_candidate(dirpath, name, notes):
+    """(rel, category) when one walked file is gradable."""
+    rel = (pathlib.Path(dirpath) / name).as_posix()
+    rel = rel[2:] if rel.startswith("./") else rel
+    if rel in _VENDORED_TOOL_FILES or rel.startswith(
+            _SUPPRESSION_SKIP_PREFIXES):
+        return None
+    category = _config_lint_category(rel)
+    path = pathlib.Path(rel)
+    if category is None and "." not in name \
+            and _config_lint_is_shell_script(path):
+        category = "shell"
+    if category is None:
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size > _CONFIG_LINT_MAX_BYTES:
+        notes.append(
+            f"skipped: {rel} is {size} bytes "
+            f"(over the {_CONFIG_LINT_MAX_BYTES}-byte "
+            f"config-lint cap)")
+        return None
+    return rel, category
+
+
 def _config_lint_files():
     """([(rel, category)], notes) for every gradable config
     file, generated copies and oversized files named, not
@@ -10258,29 +10286,10 @@ def _config_lint_files():
         dirnames[:] = [d for d in dirnames
                        if d.lower() not in _DISCOVERY_SKIP_DIRS]
         for name in filenames:
-            rel = (pathlib.Path(dirpath) / name).as_posix()
-            rel = rel[2:] if rel.startswith("./") else rel
-            if rel in _VENDORED_TOOL_FILES or rel.startswith(
-                    _SUPPRESSION_SKIP_PREFIXES):
-                continue
-            category = _config_lint_category(rel)
-            path = pathlib.Path(rel)
-            if category is None and "." not in name \
-                    and _config_lint_is_shell_script(path):
-                category = "shell"
-            if category is None:
-                continue
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-            if size > _CONFIG_LINT_MAX_BYTES:
-                notes.append(
-                    f"skipped: {rel} is {size} bytes "
-                    f"(over the {_CONFIG_LINT_MAX_BYTES}-byte "
-                    f"config-lint cap)")
-                continue
-            found.append((rel, category))
+            candidate = _config_lint_candidate(
+                dirpath, name, notes)
+            if candidate is not None:
+                found.append(candidate)
     return sorted(found), notes
 
 
@@ -10341,32 +10350,42 @@ def _yaml_duplicate_findings(rel, lines):
             continue
         match = _YAML_KEY_RE.match(line)
         if not match:
-            indent = len(line) - len(line.lstrip(" "))
-            if line.lstrip().startswith("- "):
-                stack = [f for f in stack if f[0] <= indent]
+            stack = _yaml_nonkey_stack(line, stack)
             continue
-        indent = len(match.group("indent"))
-        if match.group("dash"):
-            stack = [f for f in stack if f[0] <= indent]
-            indent += len(match.group("dash"))
-        else:
-            stack = [f for f in stack if f[0] <= indent]
-        if not stack or stack[-1][0] < indent:
-            stack.append((indent, {}))
-        key = match.group("key").strip().strip("\"'")
-        frame = stack[-1][1]
-        if key != "<<" and key in frame:
-            findings.append(_config_finding(
-                "fail", rel, lineno, "yaml-duplicate-key",
-                f"key {key!r} already defined at line "
-                f"{frame[key]} - the later value silently "
-                f"overrides the earlier one"))
-        else:
-            frame.setdefault(key, lineno)
-        value = (match.group("value") or "").strip()
-        if re.match(r"^[|>][+-]?\d*\s*(?:#.*)?$", value):
-            block_indent = len(match.group("indent"))
+        stack, block_indent = _yaml_key_line(
+            rel, lineno, match, stack, findings, block_indent)
     return findings
+
+
+def _yaml_nonkey_stack(line, stack):
+    indent = len(line) - len(line.lstrip(" "))
+    if line.lstrip().startswith("- "):
+        return [f for f in stack if f[0] <= indent]
+    return stack
+
+
+def _yaml_key_line(rel, lineno, match, stack, findings,
+                   block_indent):
+    indent = len(match.group("indent"))
+    stack = [f for f in stack if f[0] <= indent]
+    if match.group("dash"):
+        indent += len(match.group("dash"))
+    if not stack or stack[-1][0] < indent:
+        stack.append((indent, {}))
+    key = match.group("key").strip().strip("\"'")
+    frame = stack[-1][1]
+    if key != "<<" and key in frame:
+        findings.append(_config_finding(
+            "fail", rel, lineno, "yaml-duplicate-key",
+            f"key {key!r} already defined at line "
+            f"{frame[key]} - the later value silently "
+            f"overrides the earlier one"))
+    else:
+        frame.setdefault(key, lineno)
+    value = (match.group("value") or "").strip()
+    if re.match(r"^[|>][+-]?\d*\s*(?:#.*)?$", value):
+        block_indent = len(match.group("indent"))
+    return stack, block_indent
 
 
 def _config_lint_yaml_module():
@@ -10432,31 +10451,30 @@ def _jsonc_lenient(text):
     JSONC by design; strict JSON there would false-fail."""
     out, index, in_string = [], 0, False
     while index < len(text):
-        char = text[index]
-        if in_string:
-            out.append(char)
-            if char == "\\" and index + 1 < len(text):
-                out.append(text[index + 1])
-                index += 2
-                continue
-            if char == "\"":
-                in_string = False
-            index += 1
-            continue
-        if char == "\"":
-            in_string = True
-            out.append(char)
-            index += 1
-        elif text.startswith("//", index):
-            newline = text.find("\n", index)
-            index = len(text) if newline == -1 else newline
-        elif text.startswith("/*", index):
-            close = text.find("*/", index + 2)
-            index = len(text) if close == -1 else close + 2
-        else:
-            out.append(char)
-            index += 1
+        index, in_string = _jsonc_step(
+            text, index, in_string, out)
     return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+
+
+def _jsonc_step(text, index, in_string, out):
+    char = text[index]
+    if in_string:
+        out.append(char)
+        if char == "\\" and index + 1 < len(text):
+            out.append(text[index + 1])
+            return index + 2, True
+        return index + 1, char != "\""
+    if char == "\"":
+        out.append(char)
+        return index + 1, True
+    if text.startswith("//", index):
+        newline = text.find("\n", index)
+        return (len(text) if newline == -1 else newline), False
+    if text.startswith("/*", index):
+        close = text.find("*/", index + 2)
+        return (len(text) if close == -1 else close + 2), False
+    out.append(char)
+    return index + 1, False
 
 
 def _config_lint_is_jsonc(rel):
@@ -10590,13 +10608,30 @@ def _shell_set_flags(lines):
         if not match:
             continue
         for word in match.group(1).split("#")[0].split():
-            if re.match(r"^-[a-zA-Z]+$", word):
-                flags.update(word[1:])
-            elif word == "pipefail":
-                flags.add("pipefail")
-            elif word in ("errexit", "nounset"):
-                flags.add("e" if word == "errexit" else "u")
+            _shell_set_word(word, flags)
     return flags
+
+
+def _shell_set_word(word, flags):
+    if re.match(r"^-[a-zA-Z]+$", word):
+        flags.update(word[1:])
+    elif word == "pipefail":
+        flags.add("pipefail")
+    elif word in ("errexit", "nounset"):
+        flags.add("e" if word == "errexit" else "u")
+
+
+def _shell_is_assignment(code):
+    text = code.lstrip()
+    for prefix in ("export", "local", "readonly", "declare"):
+        if text.startswith(prefix) and text[len(prefix):][:1].isspace():
+            text = text[len(prefix):].lstrip()
+            if prefix == "declare" and text.startswith("-"):
+                parts = text.split(None, 1)
+                text = parts[1] if len(parts) > 1 else ""
+            break
+    name, sep, _rest = text.partition("=")
+    return bool(sep) and name.isidentifier()
 
 
 def _shell_unquoted_vars(line):
@@ -10612,9 +10647,7 @@ def _shell_unquoted_vars(line):
     code = re.sub(r"\[\[.*?\]\]", " ", code)
     code = re.sub(r"\$\(\(.*?\)\)", " ", code)
     code = code.split("#", 1)[0]
-    if re.match(r"^\s*(?:export\s+|local\s+|readonly\s+|"
-                r"declare\s+(?:-\w+\s+)?)?"
-                r"[A-Za-z_][A-Za-z0-9_]*=", code) \
+    if _shell_is_assignment(code) \
             and ";" not in code and "&&" not in code:
         return []
     return sorted({m.group(1)
@@ -10653,6 +10686,10 @@ def _config_lint_shell_builtin(rel, text, findings):
             f"strict mode incomplete: missing {label} "
             f"(want set -euo pipefail"
             f"{'' if 'pipefail' in wanted else ' without pipefail on sh/dash'})"))
+    _shell_unquoted_scan(rel, lines, findings)
+
+
+def _shell_unquoted_scan(rel, lines, findings):
     heredoc = None
     for lineno, line in _shell_logical_lines(lines):
         if heredoc is not None:
@@ -10727,6 +10764,43 @@ def _editorconfig_value_problem(key, value):
     return None
 
 
+def _editorconfig_key_value(line):
+    for index, char in enumerate(line):
+        if char in "=:":
+            key = line[:index].strip()
+            if not key or any(c.isspace() for c in key):
+                return None
+            value = re.split(r"[;#]", line[index + 1:])[0]
+            return key.lower(), value.strip()
+    return None
+
+
+def _editorconfig_key_checks(rel, lineno, section, seen, key,
+                             findings):
+    if section is None and key != "root":
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-preamble",
+            f"{key} before any section is ignored by "
+            f"editors - only root belongs in the preamble"))
+    if section is not None and key == "root":
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-root",
+            "root inside a section is ignored - it belongs "
+            "in the preamble"))
+    if key in seen:
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-duplicate",
+            f"{key} repeated in [{section}] - the later "
+            f"value silently wins"))
+    seen.add(key)
+    if key not in _EDITORCONFIG_KEYS and "." not in key \
+            and not key.startswith(_EDITORCONFIG_PREFIXES):
+        findings.append(_config_finding(
+            "warn", rel, lineno, "editorconfig-unknown-key",
+            f"unknown key {key} - editors ignore it "
+            f"(typo?)"))
+
+
 def _config_lint_editorconfig(rel, text, findings):
     section, seen = None, set()
     for lineno, raw in enumerate(text.splitlines(), 1):
@@ -10745,36 +10819,15 @@ def _config_lint_editorconfig(rel, text, findings):
                     "warn", rel, lineno, "editorconfig-glob",
                     f"unbalanced braces in glob [{section}]"))
             continue
-        match = re.match(r"^([^=:\s]+)\s*[=:]\s*(.*)$", line)
-        if not match:
+        parsed = _editorconfig_key_value(line)
+        if parsed is None:
             findings.append(_config_finding(
                 "fail", rel, lineno, "editorconfig-syntax",
                 f"line is not key = value: {line!r}"))
             continue
-        key = match.group(1).lower()
-        value = re.split(r"[;#]", match.group(2))[0].strip()
-        if section is None and key != "root":
-            findings.append(_config_finding(
-                "warn", rel, lineno, "editorconfig-preamble",
-                f"{key} before any section is ignored by "
-                f"editors - only root belongs in the preamble"))
-        if section is not None and key == "root":
-            findings.append(_config_finding(
-                "warn", rel, lineno, "editorconfig-root",
-                "root inside a section is ignored - it belongs "
-                "in the preamble"))
-        if key in seen:
-            findings.append(_config_finding(
-                "warn", rel, lineno, "editorconfig-duplicate",
-                f"{key} repeated in [{section}] - the later "
-                f"value silently wins"))
-        seen.add(key)
-        if key not in _EDITORCONFIG_KEYS and "." not in key \
-                and not key.startswith(_EDITORCONFIG_PREFIXES):
-            findings.append(_config_finding(
-                "warn", rel, lineno, "editorconfig-unknown-key",
-                f"unknown key {key} - editors ignore it "
-                f"(typo?)"))
+        key, value = parsed
+        _editorconfig_key_checks(
+            rel, lineno, section, seen, key, findings)
         problem = _editorconfig_value_problem(key, value)
         if problem:
             findings.append(_config_finding(
@@ -10912,6 +10965,10 @@ def check_config_lint(args):
     findings = [f for f in findings
                 if not _flaky_allowed(f["rel"], f["kind"],
                                       cfg["allow"])]
+    return _config_lint_verdict(findings, files, notes)
+
+
+def _config_lint_verdict(findings, files, notes):
     findings.sort(key=lambda f: (f["severity"] != "fail",
                                  f["rel"], f["line"],
                                  f["kind"]))
@@ -12685,7 +12742,7 @@ def _parse_coverage_report(path):
     name = path.name.lower()
     if name.endswith(".xml"):
         return _parse_cobertura(path)
-    if name.endswith(".json"):
+    if name.endswith(JSON_SUFFIX):
         return _parse_coverage_json(path)
     return _parse_lcov(path)
 
@@ -12957,7 +13014,7 @@ def _changed_file_set(args):
 
 
 _DIFF_SUFFIXES = {
-    "types": (".py", ".cs", ".ts", ".tsx", ".props", ".csproj"),
+    "types": (".py", ".cs", ".ts", ".tsx", PROPS_SUFFIX, CSPROJ_SUFFIX),
     "sast": (".py", ".cs", ".ts", ".js", ".yml", YAML_SUFFIX),
     "migrations": (".cs", ".sql"),
     "arch": (".py", ".cs", ".ts", ".tsx", ".js", ".jsx"),
@@ -19466,7 +19523,7 @@ _CODE_SUFFIXES = {".cs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".rs",
                   ".java", ".sql", ".yml", YAML_SUFFIX, JSON_SUFFIX,
                   CSPROJ_SUFFIX, PROPS_SUFFIX, ".targets", ".sh"}
 _LOCKFILE_NAMES = {PACKAGE_LOCK_JSON, PACKAGES_LOCK_JSON, "uv.lock",
-                   "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock"}
+                   "yarn.lock", PNPM_LOCK_YAML, "Cargo.lock", "poetry.lock"}
 _SECRET_NAME_RE = re.compile(
     r"(^\.env|\.pem$|\.key$|id_(rsa|ed25519|ecdsa)|credentials|"
     r"\.pfx$|\.p12$|secret)", re.I)
