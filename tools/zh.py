@@ -91,6 +91,14 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  Python imports, C# using/ProjectReference and
                  TS/JS imports; no rules skips with the position
                  (docs/architecture.md)
+  zh migrations  EF Core/SQL Server migration safety (opt-in,
+                 in pr): Migrations/*.cs Up + Migrations/*.sql
+                 graded statically - drops/renames, non-nullable
+                 AddColumn without default, AlterColumn
+                 narrowing, raw Sql() and EnsureCreated fail or
+                 warn at file:line; destructive ops need a
+                 zh-migration-ack reason; no database connection
+                 (docs/migrations.md)
   zh stats       local-only gate outcome counts (opt-in recording
                  to .slopthreshold/stats.jsonl; nothing leaves
                  this machine)
@@ -4101,6 +4109,493 @@ def check_arch(args):
         "arch", "pass",
         f"architecture rules clean ({len(rules)} rule(s), "
         f"{len(files)} file(s) checked)")
+
+
+
+# --- EF Core / SQL Server migration safety (zh migrations) ---------
+#
+# A migration runs once, against production data, usually while the
+# previous release is still serving traffic. The dangerous shapes
+# are known statically: drops and renames break the old code and
+# lose data, a non-nullable column without a default fails or locks
+# on existing rows, narrowing a column truncates, a plain index
+# build locks writes on a large table, raw SQL and bulk data ops
+# hide locking and irreversibility, and EnsureCreated bypasses
+# migrations entirely. This gate reads Migrations/*.cs (the Up
+# method only; Down drops are the rollback doing its job) and
+# Migrations/*.sql as text. It never connects to a database and
+# never runs a migration. Destructive ops fail unless the file
+# carries a zh-migration-ack comment with a reason; risky ops warn
+# at file:line. Opt-in, default off: direct zh migrations always
+# runs; in pr it skips until zh.json migrations.enabled is true,
+# so existing adopters are never surprised. No migrations found
+# skips with the position stated, never a silent pass
+# (docs/migrations.md).
+
+_MIG_POSITION = (
+    "position: zh migrations is static only - no database "
+    "connection, no migration run; expand-contract (add nullable, "
+    "backfill in batches, constrain/drop in a later release), "
+    "online/concurrent index builds, and a zh-migration-ack "
+    "reason for destructive ops (docs/migrations.md)")
+_MIG_ACK_RE = re.compile(r"zh-migration-ack\s*:\s*(\S.*)?$")
+_MIG_OP_RE = re.compile(
+    r"\bmigrationBuilder ?\. ?([A-Za-z_]\w*) ?(?:<([^>]*)>)? ?\(")
+_MIG_DESTRUCTIVE_OPS = {
+    "DropTable": "drops a table (data loss; old code still "
+                 "reading it breaks)",
+    "DropColumn": "drops a column (data loss; old code still "
+                  "reading it breaks)",
+    "DropIndex": "drops an index (query plans regress until it "
+                 "is rebuilt)",
+    "DropPrimaryKey": "drops a primary key (identity and "
+                      "referential guarantees go with it)",
+    "DropForeignKey": "drops a foreign key (referential "
+                      "guarantee goes with it)",
+    "DropUniqueConstraint": "drops a unique constraint "
+                            "(duplicates become possible)",
+    "DropCheckConstraint": "drops a check constraint (invalid "
+                           "rows become possible)",
+    "DropSequence": "drops a sequence (generated keys can "
+                    "collide or restart)",
+    "RenameTable": "renames a table (the previous release still "
+                   "queries the old name during rollout)",
+    "RenameColumn": "renames a column (the previous release "
+                    "still queries the old name during rollout)",
+    "RenameIndex": "renames an index (scripts and hints naming "
+                   "it break)",
+}
+_MIG_RISKY_OPS = {
+    "DeleteData": "bulk delete in a migration (locking, "
+                  "irreversible; batch it and state the row "
+                  "count expected)",
+    "UpdateData": "bulk update in a migration (locking; batch "
+                  "large backfills outside the schema change)",
+    "AddForeignKey": "adds a foreign key (validation scan and "
+                     "lock on large tables; consider NOT "
+                     "VALID / check-constraint staging where "
+                     "the provider supports it)",
+    "AddPrimaryKey": "adds a primary key (table rewrite and "
+                     "lock on large tables)",
+}
+_MIG_SQL_DESTRUCTIVE_RES = (
+    (re.compile(r"\bDROP\s+(TABLE|COLUMN|INDEX|CONSTRAINT|"
+                r"SEQUENCE|DATABASE)\b", re.IGNORECASE),
+     "DROP in raw SQL (data or guarantee loss)"),
+    (re.compile(r"\bTRUNCATE\s+TABLE\b", re.IGNORECASE),
+     "TRUNCATE in raw SQL (all rows, minimal logging, "
+     "irreversible)"),
+    (re.compile(r"\bsp_rename\b", re.IGNORECASE),
+     "sp_rename in raw SQL (the previous release still uses "
+     "the old name during rollout)"),
+    (re.compile(r"\bALTER\s+TABLE\s+[\w.\[\]]+\s+DROP\b",
+                re.IGNORECASE),
+     "ALTER TABLE ... DROP in raw SQL"),
+)
+_MIG_ENSURE_RE = re.compile(r"\b(EnsureCreated|EnsureDeleted)\s*\(")
+_MIG_LENGTH_RE = re.compile(
+    r"\b(?:n?var)?char\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
+
+
+def _mig_config():
+    """(opted_in, problems) from zh.json migrations. Absent is
+    the opt-out; a declared-but-malformed block is a named
+    problem, never silently ignored (a typo must not disable
+    or enable the gate by accident)."""
+    config = ZH_CONFIG.get("migrations")
+    if config is None:
+        return False, []
+    if not isinstance(config, dict):
+        return False, ["zh.json migrations must be an object "
+                       "like {\"enabled\": true}"]
+    unknown = sorted(set(config) - {"enabled"})
+    if unknown:
+        return False, [f"zh.json migrations has unknown key(s) "
+                       f"{', '.join(unknown)} (allowed: enabled)"]
+    enabled = config.get("enabled", False)
+    if not isinstance(enabled, bool):
+        return False, ["zh.json migrations.enabled must be "
+                       "true or false"]
+    return enabled, []
+
+
+def _mig_classify(rel, name):
+    parts = [p.lower() for p in pathlib.PurePosixPath(rel).parts]
+    suffix = pathlib.PurePosixPath(name).suffix.lower()
+    generated = name.lower().endswith(
+        (".designer.cs", "modelsnapshot.cs"))
+    if generated:
+        return ""
+    if "migrations" in parts[:-1]:
+        return "migration" if suffix in (".cs", ".sql") else ""
+    if suffix == ".cs" and not any("test" in p for p in parts):
+        return "prod"
+    return ""
+
+
+def _mig_files():
+    """(migration_files, prod_cs_files), repo-relative posix.
+    Migration files are .cs/.sql under a Migrations folder,
+    minus the generated designer/snapshot companions (they
+    describe the model, they run no operations). Prod C# is
+    everything else, minus test trees, for the EnsureCreated
+    scan."""
+    migrations, prod = [], []
+    skip = _ARCH_SKIP_DIRS_LOWER | set(_AGENT_DIRS)
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in skip]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            kind = _mig_classify(rel, name)
+            if kind == "migration":
+                migrations.append(rel)
+            elif kind == "prod":
+                prod.append(rel)
+    return sorted(migrations), sorted(prod)
+
+
+def _mig_read(rel):
+    try:
+        return pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return ""
+
+
+def _mig_blank(out, start, stop):
+    for j in range(start, stop):
+        if out[j] != "\n":
+            out[j] = " "
+
+
+def _mig_strip_comments(text):
+    """Blank // and /* */ comments, preserving offsets and
+    newlines, so an op named in a comment is not graded and
+    line numbers stay true. String literals are left alone:
+    raw SQL content is graded on purpose."""
+    out = list(text)
+    i, end = 0, len(text)
+    while i < end - 1:
+        pair = text[i:i + 2]
+        if pair == "//":
+            stop = text.find("\n", i)
+            stop = end if stop < 0 else stop
+        elif pair == "/*":
+            close = text.find("*/", i + 2)
+            stop = end if close < 0 else close + 2
+        else:
+            i += 1
+            continue
+        _mig_blank(out, i, stop)
+        i = stop
+    return "".join(out)
+
+
+def _mig_balanced(text, start, opener, closer):
+    """Index just past the closer matching text[start], or
+    len(text). String/char literals are skipped so a paren in
+    raw SQL cannot end a call early."""
+    depth, i, end = 0, start, len(text)
+    while i < end:
+        char = text[i]
+        if char in "\"'":
+            i = _mig_skip_literal(text, i, char)
+            continue
+        if char == opener:
+            depth += 1
+        elif char == closer:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return end
+
+
+def _mig_skip_literal(text, start, quote):
+    """Index just past the literal starting at start. Handles
+    backslash escapes and doubled quotes (verbatim strings and
+    SQL '' escapes)."""
+    i, end = start + 1, len(text)
+    while i < end:
+        if text[i] == "\\" and quote == "\"":
+            i += 2
+            continue
+        if text[i] == quote:
+            if i + 1 < end and text[i + 1] == quote:
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return end
+
+
+def _mig_up_span(text):
+    """(start, end) of the Up method body, or the whole file
+    when no Up is found. Down is never graded: dropping in
+    Down what Up created is the rollback working as designed."""
+    match = re.search(r"\bvoid\s+Up\s*\([^)]*\)\s*\{", text)
+    if not match:
+        return 0, len(text)
+    brace = text.index("{", match.start())
+    return brace, _mig_balanced(text, brace, "{", "}")
+
+
+def _mig_ack(text):
+    """(reason, problem): the zh-migration-ack comment. An ack
+    without a reason is a problem, not an acknowledgement."""
+    for line in text.splitlines():
+        match = _MIG_ACK_RE.search(line)
+        if match:
+            reason = (match.group(1) or "").strip()
+            if reason:
+                return reason, ""
+            return "", ("zh-migration-ack carries no reason; "
+                        "state why this destructive change is "
+                        "safe (zh-migration-ack: <reason>)")
+    return "", ""
+
+
+def _mig_line(text, offset):
+    return text.count("\n", 0, offset) + 1
+
+
+def _mig_add_column(rel, line, generic, block, fails, warns):
+    where = f"{rel}:{line} AddColumn"
+    if re.search(r"\bnullable\s*:\s*false\b", block):
+        if "defaultValue" not in block:
+            fails.append(
+                f"{where} is non-nullable without a default "
+                "(fails or locks on existing rows; add "
+                "nullable, backfill in batches, then "
+                "constrain - or give a defaultValue)")
+        return
+    if generic and "nullable" not in block \
+            and "defaultValue" not in block \
+            and not generic.rstrip().endswith("?") \
+            and generic.strip().lower() not in (
+                "string", "byte[]", "object"):
+        warns.append(
+            f"{where}<{generic.strip()}> declares no "
+            "nullable/default (a non-nullable column without "
+            "a default fails or locks on existing rows)")
+
+
+def _mig_int_arg(block, name):
+    match = re.search(rf"\b{name}\s*:\s*(\d+)", block)
+    return int(match.group(1)) if match else None
+
+
+def _mig_type_arg(block, name):
+    match = re.search(rf'\b{name}\s*:\s*"([^"]*)"', block)
+    return match.group(1) if match else ""
+
+
+def _mig_alter_narrowing(block):
+    """Why this AlterColumn narrows, or ''."""
+    new_len = _mig_int_arg(block, "maxLength")
+    old_len = _mig_int_arg(block, "oldMaxLength")
+    if new_len is not None and old_len is not None \
+            and new_len < old_len:
+        return (f"maxLength {old_len} -> {new_len} truncates "
+                "existing values")
+    new_type = _MIG_LENGTH_RE.search(
+        _mig_type_arg(block, "type"))
+    old_type = _MIG_LENGTH_RE.search(
+        _mig_type_arg(block, "oldType"))
+    if new_type and old_type and int(new_type.group(1)) \
+            < int(old_type.group(1)):
+        return (f"type length {old_type.group(1)} -> "
+                f"{new_type.group(1)} truncates existing "
+                "values")
+    if re.search(r"\bnullable\s*:\s*false\b", block) \
+            and re.search(r"\boldNullable\s*:\s*true\b", block):
+        return ("nullable -> non-nullable fails on existing "
+                "NULLs; backfill first, constrain in a later "
+                "release")
+    return ""
+
+
+def _mig_sql_block_findings(rel, line, block, fails):
+    """Grade one raw-SQL body (a Sql() call or a .sql file)."""
+    for pattern, why in _MIG_SQL_DESTRUCTIVE_RES:
+        for match in pattern.finditer(block):
+            fails.append(
+                f"{rel}:{line + _mig_line(block, match.start()) - 1} "
+                f"raw SQL: {why}")
+    delete = re.search(r"\bDELETE\s+(?:FROM\s+)?\w+",
+                       block, re.IGNORECASE)
+    if delete and not re.search(r"\bWHERE\b", block,
+                                 re.IGNORECASE):
+        fails.append(
+            f"{rel}:{line + _mig_line(block, delete.start()) - 1} "
+            "raw SQL: DELETE without WHERE (every row; batch "
+            "and bound it, or ack why all rows go)")
+
+
+def _mig_op_findings(rel, text, match, fails, warns):
+    op, generic = match.group(1), match.group(2) or ""
+    line = _mig_line(text, match.start())
+    paren = text.index("(", match.start())
+    block = text[paren:_mig_balanced(text, paren, "(", ")")]
+    if op in _MIG_DESTRUCTIVE_OPS:
+        fails.append(f"{rel}:{line} {op} "
+                     f"{_MIG_DESTRUCTIVE_OPS[op]}")
+    elif op == "AddColumn":
+        _mig_add_column(rel, line, generic, block, fails, warns)
+    elif op == "AlterColumn":
+        narrowing = _mig_alter_narrowing(block)
+        if narrowing:
+            fails.append(f"{rel}:{line} AlterColumn "
+                         f"{narrowing}")
+        else:
+            warns.append(
+                f"{rel}:{line} AlterColumn rewrites/locks on "
+                "large tables (state the table size or stage "
+                "it expand-contract)")
+    elif op == "Sql":
+        before = len(fails)
+        _mig_sql_block_findings(rel, line, block, fails)
+        if len(fails) == before:
+            warns.append(
+                f"{rel}:{line} raw Sql() is unreviewed by the "
+                "model (check idempotency, locking and "
+                "rollback by hand)")
+    elif op == "CreateIndex":
+        lowered = block.lower()
+        if "online" not in lowered \
+                and "concurrently" not in lowered:
+            warns.append(
+                f"{rel}:{line} CreateIndex without an "
+                "online/concurrent marker (plain index builds "
+                "lock writes on large tables; SQL Server "
+                "WITH (ONLINE = ON) or Postgres CREATE INDEX "
+                "CONCURRENTLY via raw SQL, or ack the table "
+                "is small)")
+    elif op in _MIG_RISKY_OPS:
+        warns.append(f"{rel}:{line} {op} {_MIG_RISKY_OPS[op]}")
+
+
+def _mig_apply_ack(rel, original, fails, warns):
+    """Destructive findings fail unless the file acks them
+    with a reason; acked ones stay visible as warnings so the
+    decision is reviewed, not buried."""
+    reason, problem = _mig_ack(original)
+    if problem:
+        fails.append(f"{rel}: {problem}")
+        return fails, warns
+    if reason and fails:
+        warns.extend(f"{finding} [acknowledged: {reason}]"
+                     for finding in fails)
+        return [], warns
+    return fails, warns
+
+
+def _mig_cs_findings(rel):
+    original = _mig_read(rel)
+    text = _mig_strip_comments(original)
+    start, end = _mig_up_span(text)
+    fails, warns = [], []
+    for match in _MIG_OP_RE.finditer(text, start, end):
+        _mig_op_findings(rel, text, match, fails, warns)
+    return _mig_apply_ack(rel, original, fails, warns)
+
+
+def _mig_sql_findings(rel):
+    original = _mig_read(rel)
+    fails, warns = [], []
+    _mig_sql_block_findings(rel, 1, original, fails)
+    if re.search(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\b", original,
+                 re.IGNORECASE) \
+            and not re.search(r"\bONLINE\s*=\s*ON\b|"
+                              r"\bCONCURRENTLY\b", original,
+                              re.IGNORECASE):
+        warns.append(
+            f"{rel}: CREATE INDEX without ONLINE = ON / "
+            "CONCURRENTLY (plain index builds lock writes on "
+            "large tables)")
+    return _mig_apply_ack(rel, original, fails, warns)
+
+
+def _mig_ensure_findings(prod_files):
+    """EnsureCreated/EnsureDeleted outside migrations and
+    tests: the schema then exists with no migration history,
+    and the first real migration collides with it."""
+    fails, warns = [], []
+    for rel in prod_files:
+        original = _mig_read(rel)
+        if "Ensure" not in original:
+            continue
+        text = _mig_strip_comments(original)
+        file_fails = []
+        for match in _MIG_ENSURE_RE.finditer(text):
+            line = _mig_line(text, match.start())
+            if match.group(1) == "EnsureDeleted":
+                file_fails.append(
+                    f"{rel}:{line} EnsureDeleted in production "
+                    "code drops the whole database")
+            else:
+                warns.append(
+                    f"{rel}:{line} EnsureCreated in production "
+                    "code bypasses migrations (no history "
+                    "table; the first real migration collides "
+                    "with the schema it made)")
+        acked_fails, warns = _mig_apply_ack(
+            rel, original, file_fails, warns)
+        fails.extend(acked_fails)
+    return fails, warns
+
+
+def check_migrations(args):
+    """EF Core/SQL Server migration safety gate
+    (docs/migrations.md). Opt-in, default off in composites;
+    direct zh migrations always runs."""
+    opted_in, problems = _mig_config()
+    if problems:
+        return result("migrations", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "migrations" \
+            and not opted_in:
+        return result(
+            "migrations", "skip",
+            "migration safety not agreed (opt-in, default "
+            "off); set zh.json migrations.enabled=true to "
+            "grade it in pr; " + _MIG_POSITION)
+    migration_files, prod_files = _mig_files()
+    fails, warns = _mig_ensure_findings(prod_files)
+    for rel in migration_files:
+        found_fails, found_warns = (
+            _mig_sql_findings(rel) if rel.endswith(".sql")
+            else _mig_cs_findings(rel))
+        fails.extend(found_fails)
+        warns.extend(found_warns)
+    if not migration_files and not fails and not warns:
+        return result(
+            "migrations", "skip",
+            "no EF Core Migrations/*.cs or Migrations/*.sql "
+            "found to grade; " + _MIG_POSITION)
+    shown = "; ".join((fails + warns)[:20])
+    total = len(fails) + len(warns)
+    extra = f"; and {total - 20} more" if total > 20 else ""
+    counted = (f"{len(migration_files)} migration file(s) "
+               "graded")
+    if fails:
+        return result(
+            "migrations", "fail",
+            f"{shown}{extra}; {len(fails)} destructive "
+            f"finding(s), {len(warns)} warning(s), {counted} "
+            "- fix expand-contract or add a "
+            "zh-migration-ack: <reason> comment to the file "
+            "(docs/migrations.md)")
+    if warns:
+        return result(
+            "migrations", "warn",
+            f"{shown}{extra}; {len(warns)} migration "
+            f"warning(s), {counted} (docs/migrations.md)")
+    return result(
+        "migrations", "pass",
+        f"migrations clean ({counted}; no destructive or "
+        "locking pattern found)")
 
 
 # --- Skill-scanner flag packet (zh skill-scan) ---------------------
@@ -9164,7 +9659,7 @@ def _doctor_stats_row():
 _DIFF_WHOLE_REPO_CHECKS = {
     "tags", "ci", "git", "drift", "agent-config", "docs-drift",
     "licenses", "deadcode", "complexity", "flaky", "packaging",
-    "deps", "types", "health", "sast", "arch",
+    "deps", "types", "health", "sast", "arch", "migrations",
 }
 
 
@@ -9174,6 +9669,25 @@ def _changed_file_set(args):
     return set(_changed_lines(False))
 
 
+_DIFF_SUFFIXES = {
+    "types": (".py", ".cs", ".ts", ".tsx", ".props", ".csproj"),
+    "sast": (".py", ".cs", ".ts", ".js", ".yml", ".yaml"),
+    "migrations": (".cs", ".sql"),
+    "arch": (".py", ".cs", ".ts", ".tsx", ".js", ".jsx"),
+    "complexity": (".cs", ".py", ".ts", ".js"),
+    "deadcode": (".cs", ".py", ".ts", ".js"),
+    "flaky": (".cs", ".py", ".ts", ".js"),
+    "docs-drift": (".md", ".py"),
+}
+_DIFF_MARKERS = {
+    "tags": (STYLE_GUIDE_MD, ZH_JSON_NAME),
+    "drift": (EDITORCONFIG_NAME, "sonar"),
+    "types": ("tsconfig", PACKAGE_JSON),
+    "migrations": (ZH_JSON_NAME,),
+    "arch": (CSPROJ_SUFFIX, ZH_JSON_NAME),
+}
+
+
 def _diff_relevant(check, changed):
     """True when a changed file can change this check's verdict."""
     names = [name.replace("\\", "/") for name in changed]
@@ -9181,38 +9695,24 @@ def _diff_relevant(check, changed):
         return any(_ci_relevant(name) for name in names)
     if check == "agent-config":
         return any(_agent_relevant(name) for name in names)
-    if check == "tags":
-        return any(name.endswith(STYLE_GUIDE_MD)
-                   or name.endswith(ZH_JSON_NAME) for name in names)
     if check in ("health", "licenses", "packaging", "deps"):
         markers = (DIRECTORY_PACKAGES_PROPS, DIRECTORY_BUILD_PROPS,
                    PACKAGE_JSON, PYPROJECT_TOML, "requirements")
         return any(name.endswith(CSPROJ_SUFFIX)
                    or any(marker in name for marker in markers)
                    for name in names)
-    if check == "drift":
-        return any(name.endswith(EDITORCONFIG_NAME)
-                   or "sonar" in name.lower() for name in names)
-    if check == "types":
-        return any(name.endswith((".py", ".cs", ".ts", ".tsx",
-                                  ".props", ".csproj"))
-                   or "tsconfig" in name or name.endswith(PACKAGE_JSON)
-                   for name in names)
-    if check == "sast":
-        return any(name.endswith((".py", ".cs", ".ts", ".js", ".yml",
-                                  ".yaml")) for name in names)
-    if check == "arch":
-        return any(name.endswith((".py", ".cs", ".ts", ".tsx",
-                                  ".js", ".jsx", CSPROJ_SUFFIX))
-                   or name.endswith(ZH_JSON_NAME) for name in names)
-    if check in ("complexity", "deadcode", "flaky"):
-        return any(name.endswith((".cs", ".py", ".ts", ".js"))
-                   for name in names)
-    if check == "docs-drift":
-        return any(name.endswith((".md", ".py"))
+    suffixes = _DIFF_SUFFIXES.get(check, ())
+    markers = _DIFF_MARKERS.get(check, ())
+    if suffixes or markers:
+        return any(name.endswith(suffixes)
+                   or any(marker.lower() in name.lower()
+                          or name.lower().endswith(
+                              "/" + marker.rsplit("/", 1)[-1].lower())
+                          or marker.lower().endswith(
+                              "/" + name.lower())
+                          for marker in markers)
                    for name in names)
     return bool(names)
-
 
 def _diff_downgrade(results, args):
     """Diff truth: in --diff/--staged mode a whole-repo check that
@@ -9278,6 +9778,7 @@ GRANULAR = {
     "sast": check_sast,
     "skill-scan": check_skill_scan,
     "arch": check_arch,
+    "migrations": check_migrations,
 }
 
 COMPOSITES = {
@@ -9285,7 +9786,7 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],
