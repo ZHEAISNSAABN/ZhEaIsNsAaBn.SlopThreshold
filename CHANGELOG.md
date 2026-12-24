@@ -5,6 +5,20 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- Resolver binding `zh resolver` (opt-in, in `pr`): the
+  manifest-to-artifact binding across NuGet, npm and Python,
+  static and offline - package source mapping required for
+  multi-feed `nuget.config` (ST-DEP-09), cleartext feed
+  credentials and plain-http feeds/registries fail,
+  `packages.lock.json` present and fresh vs the csproj with
+  CI restoring `--locked-mode` (ST-DEP-07), npm
+  `package-lock.json` version/root/`resolved`+`integrity`
+  binding with `npm ci` in CI (ST-FE-DEP-03), Python
+  lockfile/hash binding extending `zh deps` lockfile findings
+  in static mode (no `uv` run), `--extra-index-url` fails,
+  floating versions warn (ST-BUILD-02); no manifests skips
+  with the position (docs/resolver.md).
+
 - Hold-the-line gate semantics `zh gate-semantics` (opt-in,
   in `pr`): every standing suppression (inline, baseline
   counts/entries/health pins, type exemptions) carries a reason

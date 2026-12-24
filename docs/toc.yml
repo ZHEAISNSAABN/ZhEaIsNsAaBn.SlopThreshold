@@ -30,6 +30,8 @@
   href: migrations.md
 - name: Gate semantics (hold-the-line)
   href: gate-semantics.md
+- name: Resolver binding
+  href: resolver.md
 - name: Direction-aware CI
   href: ci-direction.md
 - name: Troubleshooting
