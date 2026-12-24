@@ -49,10 +49,14 @@ Granular gates run standalone too: `zh tags`, `zh chars`, `zh git`,
 `zh ci`, `zh health`, `zh drift`, `zh format`, `zh lint`, `zh secrets`,
 `zh build`, `zh test`, `zh types`, `zh deps`, `zh agent-config`,
 `zh suppressions`, `zh baseline`, `zh licenses`, `zh deadcode`, `zh complexity`,
-`zh flaky`, `zh mutation`,
+`zh flaky`, `zh mutation`, `zh coverage`,
 `zh docs-drift`, `zh api-diff`, `zh packaging`, `zh profile`,
 `zh metrics`, `zh stats`,
-`zh codeql`, `zh skillspector`; composites are `zh check`, `zh pr`
+`zh sast`, `zh codeql`, `zh skillspector`, `zh skill-scan`, `zh arch`,
+`zh migrations`, `zh gate-semantics`, `zh resolver`,
+`zh test-oracle`, `zh config-lint`, `zh iac`,
+`zh pr-description`;
+composites are `zh check`, `zh pr`
 and `zh release`.
 
 ## Status
@@ -70,3 +74,7 @@ fallback.
   AI edit.
 - [Build reports](https://hassanragai.dev/BuildReports/slopthreshold/)
   — this repo's own gate results, coverage, and badges.
+- [Gap closure](gap-closure.md) - the depth-4 audit: fifteen
+  ranked misses mapped to slices A-O, the SARIF/JUnit
+  report-format position, and the named left-outs with their
+  reopening triggers.

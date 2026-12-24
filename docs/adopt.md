@@ -145,7 +145,14 @@ surface too — `/AGENTS.md`, `/CLAUDE.md`, `/.mcp.json`, `/.claude/`,
 `/.codex/`, `/.cursor/rules/` beside workflows, hooks and gate
 wiring. Existing adopters keep their recorded decision (the group
 was already decided; the new paths ride it), and re-running
-`zh adopt` updates the managed CODEOWNERS block in place. `zh doctor`
+`zh adopt` updates the managed CODEOWNERS block in place. The gate
+also audits what is committed now, not only the diff: an MCP server
+piping a download into a shell, a literal secret in MCP `env`,
+unscoped `Bash(*)` or committed `bypassPermissions`, a hook piping
+a download into a shell, and invalid MCP/settings JSON fail;
+unpinned `npx`/`uvx` servers, plain-http MCP URLs, shell-command
+servers, `enableAllProjectMcpServers`, and committed Codex
+approval/sandbox disabling warn by name. `zh doctor`
 reports the agent-config files found and whether CODEOWNERS covers
 the agent paths.
 
@@ -193,8 +200,11 @@ from 59 to 413 rules in Ruff 0.16 and would silently change the
 gate on upgrade. Keep the Ruff version identical everywhere it
 runs — lockfile, pre-commit and CI pin the same version (pin
 parity) and bump them together. Test files keep unittest style:
-PT009/PT027 are ignored for `tools/test_*.py` only, with the
-reason recorded in the file.
+PT009/PT027 are ignored for test files only (`tools/test_*.py`,
+`tests/test_*.py`, `tests/**/test_*.py`), with the reason recorded
+in the file. The generated Python workflow installs its own pinned
+ruff and runs `pip-audit` as a command (it is not a Python module);
+a project `requirements.txt` is never assumed to provide tooling.
 
 Adopt is stack-aware in monorepos: it detects subproject roots
 (solution, `angular.json`/`package.json`, Python markers) and
@@ -332,9 +342,17 @@ heuristics in test sources — sleep, wall clock, unseeded random,
 real network, order-dependence markers, shared mutable state or
 session/module fixtures — and grades the recorded CI history in
 `.slopthreshold/flaky.json`: a test whose recorded runs flip
-between pass and fail is flagged by name, quarantine entries park
-a test only with a reason and an expiry date, and an expired
-quarantine fails. The `flaky` feature group (minimal/full
+between pass and fail is flagged by name (past
+`flips_threshold`, default 3, with an auto-quarantine
+suggestion), quarantine entries park a test only with an
+owner, an issue link, a reason and an expiry date
+(ST-TEST-14), an expired quarantine fails, and CI retry
+counts warn as masking. The test oracle itself is a separate
+opt-in gate, `zh test-oracle` (in `pr` once a `test_oracle`
+block is declared): assertion-free, empty, tautological,
+snapshot-only, mock-only, no-assert async and commented-out
+assertions warn whole-repo and fail when the diff introduces
+them (docs/test-oracle.md). The `flaky` feature group (minimal/full
 templates) writes the starter, existing adopters get it as a
 pending decision, default off, and semi-smelly commits the file
 because CI needs the same verdict.

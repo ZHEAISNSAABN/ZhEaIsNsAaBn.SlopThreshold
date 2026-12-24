@@ -263,6 +263,8 @@ class RuffExplicitSelectTests(unittest.TestCase):
     def test_unittest_conflicts_ignored_for_tests_only(self):
         text = self._pack_text()
         self.assertIn('"tools/test_*.py"', text)
+        self.assertIn('"tests/test_*.py"', text)
+        self.assertIn('"tests/**/test_*.py"', text)
         for code in ("PT009", "PT027"):
             self.assertIn(code, text)
 

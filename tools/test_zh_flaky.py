@@ -117,6 +117,8 @@ class FlakyGateTests(unittest.TestCase):
             "history": {"t::x": ["fail", "pass"]},
             "quarantine": [{"test": "t::x",
                             "reason": "clock race in fixture",
+                            "owner": "hassan",
+                            "issue": "https://example.com/issues/1",
                             "expires": FUTURE}]})
         res = zh.check_flaky(_args())
         self.assertEqual(res["status"], "warn")
@@ -126,6 +128,8 @@ class FlakyGateTests(unittest.TestCase):
         self.write("test_app.py", CLEAN)
         self.write_config({"quarantine": [{
             "test": "t::x", "reason": "clock race in fixture",
+            "owner": "hassan",
+            "issue": "#1",
             "expires": PAST}]})
         res = zh.check_flaky(_args())
         self.assertEqual(res["status"], "fail")

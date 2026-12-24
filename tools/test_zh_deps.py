@@ -437,8 +437,11 @@ class DepsAdoptAndDoctorTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn(zh.PIP_AUDIT_PIN, quality)
         self.assertIn("pip-audit -r requirements.txt", quality)
+        self.assertNotIn("python3 -m pip-audit", quality)
+        self.assertIn(zh.RUFF_PIN, quality)
         audit = (workflows / "deps-audit-python.yml").read_text(
             encoding="utf-8")
+        self.assertNotIn("python3 -m pip-audit", audit)
         self.assertIn(zh.PIP_AUDIT_PIN, audit)
         self.assertIn("actions/checkout@", audit)
         self.assertIn("actions/setup-python@", audit)

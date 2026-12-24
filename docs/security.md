@@ -1,5 +1,11 @@
 # Security: supply chain and provenance
 
+Skill-scanner flags are a separate surface from package provenance:
+the trust boundary of the shipped review skills, dated per-scanner
+status, the pre-publish SkillSpector + Snyk agent-scan pair, the
+stale-audit rule, and the appeal packet are in
+[Skill scanners](skill-scanners.md), graded by `zh skill-scan`.
+
 ## What is pinned today
 
 Every `pip install` this repository runs in CI or in the publish path is

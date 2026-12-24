@@ -1,0 +1,243 @@
+# Changelog
+
+All notable changes to SlopThreshold. Versions follow the
+deprecation policy in [docs/deprecation.md](docs/deprecation.md).
+
+## 2.8.0 (in preparation)
+
+Carries the 2.7.0 whole-fixes set (never published on its own;
+see its section below) plus the depth-4 gap closure slices A-P.
+
+- Slice P (consumer feedback 2026-12-24): `zh chars <file>...`
+  honors its file arguments instead of scanning the repo;
+  `zh check --diff` chars targets changed files only and skips
+  with a named reason when nothing changed, so pre-existing
+  BOMs/smart quotes in untouched files no longer fail a diff;
+  `zh.json` `"message_files"` globs declare localization/message
+  files where raw language letters are expected content
+  (ST-FMT-15) while invisible/typographic characters still
+  error; new `zh pr-description` (in `pr`) flags AI-attribution
+  lines in PR descriptions (ST-GIT-10) from a body file, stdin,
+  or the GitHub event payload - warn by default,
+  `"pr_attribution": "block"` fails them where visible
+  attribution is a cost, `"allow"` passes explicitly.
+  Convention message files (`Messages*.cs`, `Localization/`,
+  `Resources/`, `i18n/`, `locales/`, `.resx`, `.arb`) are
+  built-in so the ST-FMT-15 exemption travels with the tool -
+  a stealth local-only `zh.json` exemption never reaches CI;
+  `"message_files_conventions": false` opts out. CRLF present
+  only in the working tree from autocrlf/eol checkout
+  conversion of an LF index blob is an info artifact, not a
+  finding; CRLF in the index still fails.
+
+Depth-4 gap closure, slices A-O (audit map in
+docs/gap-closure.md; A-P merged): A SARIF output, pre-commit provider
+manifest, distribution truth (this changelog, deprecation
+policy, PyPI counts); B agent-config standing audit; C ACIG
+defects plus NuGet/npm/Python package admission; D
+cross-workflow trust and server-side gate reality in `zh ci`;
+E named type gate across stacks plus `zh sast`; F diff
+coverage plus Stryker mutation for .NET/Angular; G
+skill-scanner flag packet `zh skill-scan`; H architecture
+dependency rules `zh arch`; I EF Core/SQL Server migration
+safety `zh migrations`; J hold-the-line gate semantics
+`zh gate-semantics`; K resolver binding `zh resolver`; L
+test-oracle smells `zh test-oracle` plus flaky lifecycle; M
+config lint pack `zh config-lint`; N container/IaC lint
+`zh iac`; O final closure audit, JUnit report output
+(`zh check --junit`, the Azure/GitLab native test-report
+format beside SARIF), and the docs/install.md beta-pin fix
+that makes `zh docs-drift` green. New gates are opt-in and
+default off for existing adopters. Detail per slice:
+
+- JUnit report output `zh check --junit <path>` (also on
+  granular commands and `zh pr`/`zh release`): one testcase
+  per check, counts mirror the verdict, warn detail in
+  `system-out` (JUnit has no warning state; SARIF keeps the
+  level), repo-confined path like `--sarif`. Azure
+  `PublishTestResults@2` and GitLab `artifacts:reports:junit`
+  ingest it natively; SARIF covers GitHub Code Scanning,
+  GitLab Ultimate ingestion and IDE viewers, while Azure
+  SARIF stays an extension tab - position and pipeline shapes
+  in docs/gap-closure.md, which also maps all fifteen
+  depth-4 ranked items to slice/PR/gate and names the
+  deliberate exclusions and left-outs (Azure/GitLab native
+  security formats, GraphQL/proto diff, DAST) with triggers.
+  The pre-existing `zh docs-drift` failure is fixed at the
+  source: the install-page beta-pin example now carries the
+  current base version, gate unchanged.
+
+- Container/IaC lint `zh iac` (opt-in, in `pr`): Dockerfile
+  built-in checks (pinned base reusing the `zh packaging`
+  ST-DEP-14 verdict, non-root final stage, no secret
+  ENV/ARG literal, no download piped into a shell,
+  package-cache cleanup), compose privileged/host
+  network/capability and plaintext secret env
+  (ST-COMPOSE-01/02/05, `zh-compose-ok` justification),
+  Kubernetes privileged/hostNetwork/root/latest-image,
+  Terraform/Bicep/ARM public ingress (`0.0.0.0/0`),
+  public buckets and unencrypted storage heuristics;
+  hadolint (also in `zh lint`), tflint, Checkov and
+  Conftest (with a policy directory) run when installed,
+  missing tools are named skips, built-in coverage always
+  runs; static and offline (docs/iac.md).
+- Config lint pack `zh config-lint` (opt-in, in `pr`):
+  YAML/JSON/TOML/XML validity (stdlib parsers; PyYAML for
+  full YAML syntax when installed, built-in tab/duplicate-key
+  checks always), duplicate JSON/YAML keys and YAML tab
+  indentation fail, JSONC-by-design files (tsconfig/.vscode)
+  graded leniently, XML ENTITY declarations fail; shell
+  scripts fail on download-piped-to-shell (ST-CI-04, graded
+  with or without ShellCheck) and warn on missing
+  `set -euo pipefail` / unquoted variables - ShellCheck when
+  installed replaces the built-in shell checks, a missing
+  external tool is a named skip, never silent;
+  `.editorconfig`/`.gitattributes` sanity warns
+  (ST-FMT-16). Extends, never duplicates: actionlint stays
+  in `zh lint` (ST-CI-06), zizmor in `zh ci` (ST-CI-12),
+  workflow semantics stay with check_ci_config
+  (docs/config-lint.md).
+- Test-oracle smells `zh test-oracle` (opt-in, in `pr`) plus
+  flaky lifecycle in `zh flaky`: assertion-free, empty,
+  tautological (`assert True`), snapshot-only, mock-only,
+  no-assert async and commented-out assertions in Python
+  (AST), C# (`[Fact]`/`[Test]`-family) and TS/JS
+  (`it`/`test`) tests warn whole-repo and fail when the diff
+  introduces them (ST-TEST-01/ST-TEST-06); separate from
+  `zh flaky` because the opt-in and severity differ. Flaky
+  quarantine now requires owner + issue link beside reason +
+  expiry (ST-TEST-14; expired still fails), recorded flips
+  at/past `flips_threshold` (default 3) carry an
+  auto-quarantine suggestion, and CI retry counts
+  (`max_attempts`, `--reruns`, retry actions) warn as
+  masking (docs/test-oracle.md).
+- Resolver binding `zh resolver` (opt-in, in `pr`): the
+  manifest-to-artifact binding across NuGet, npm and Python,
+  static and offline - package source mapping required for
+  multi-feed `nuget.config` (ST-DEP-09), cleartext feed
+  credentials and plain-http feeds/registries fail,
+  `packages.lock.json` present and fresh vs the csproj with
+  CI restoring `--locked-mode` (ST-DEP-07), npm
+  `package-lock.json` version/root/`resolved`+`integrity`
+  binding with `npm ci` in CI (ST-FE-DEP-03), Python
+  lockfile/hash binding extending `zh deps` lockfile findings
+  in static mode (no `uv` run), `--extra-index-url` fails,
+  floating versions warn (ST-BUILD-02); no manifests skips
+  with the position (docs/resolver.md).
+
+- Hold-the-line gate semantics `zh gate-semantics` (opt-in,
+  in `pr`): every standing suppression (inline, baseline
+  counts/entries/health pins, type exemptions) carries a reason
+  and an expiry date (`zh-expires: YYYY-MM-DD` inline, `expires`/
+  `expiries` in baseline.json); expired fails, missing warns or
+  fails per `gate_semantics.missing`. Baseline fingerprints are
+  stable over check/file/rule/context - never line numbers or
+  volatile text - and `zh baseline add --expires` stamps them.
+  `gate_semantics.max_warnings` and per-check `ceilings` cap
+  recorded warning debt and only ratchet down vs the base ref
+  (docs/gate-semantics.md).
+
+- EF Core/SQL Server migration safety `zh migrations` (opt-in,
+  in `pr`): `Migrations/*.cs` `Up` methods and `Migrations/*.sql`
+  graded statically - drops/renames, non-nullable `AddColumn`
+  without a default, `AlterColumn` narrowing, destructive raw
+  `Sql()` and `EnsureDeleted` fail unless the file carries a
+  `zh-migration-ack: <reason>` comment; plain `CreateIndex`,
+  bulk `DeleteData`/`UpdateData`, raw `Sql()` and production
+  `EnsureCreated` warn at file:line. No migrations skips with
+  the position; zh never connects to a database
+  (docs/migrations.md).
+
+- Architecture dependency rules `zh arch` (opt-in, in `pr`):
+  declared `zh.json` `architecture.rules`
+  (`{from, deny}` / `{from, allow_only}`) graded on Python AST
+  imports, C# `using`/`ProjectReference` and TS/JS imports with
+  path-segment/namespace-prefix matching; violations fail at
+  file:line, malformed rules fail named, no rules skips with the
+  position (ArchUnitNET/import-linter/dependency-cruiser are the
+  deeper layer; zh ships no architecture engine,
+  docs/architecture.md).
+
+- SARIF output: `zh check --sarif <path>` writes findings as
+  SARIF 2.1.0 for GitHub Code Scanning and IDE viewers.
+- `.pre-commit-hooks.yaml` provider manifest for the pre-commit
+  framework (zh on PATH, pinned).
+- This changelog and the deprecation policy; PyPI page rule count
+  corrected to 332.
+- Agent-config standing audit of committed MCP/hooks/permissions;
+  adopt-output fixes (ruff `tests/` ignores, `pip-audit` command).
+- `--diff` grades vs `HEAD` by default (explicit `--base` for
+  PR ranges); health is cache-only in diff mode and
+  deadline-bounded (`ZH_HEALTH_TIMEOUT_SECONDS`); chars never
+  fails with empty detail; adopt plan annotates local-only
+  (git-excluded) placement per file.
+- Wrapper truth: zh.cmd echo no longer breaks on unescaped
+  parentheses; doctor/self-install name an older zh shadowing
+  the wrapper on PATH; format failures always print detail;
+  non-smelly tracked-file guard is case-insensitive.
+- Package admission for NuGet/npm: new near-miss package names
+  (slopsquat pattern) and npm install scripts piping a download
+  into a shell fail `zh deps`, beside the Python gate.
+- Cross-workflow trust and gate reality in `zh ci`: privileged
+  triggers (`pull_request_target`/`workflow_run`) executing
+  downloaded artifacts or event-derived refs with secrets fail;
+  `secrets: inherit` to an external reusable workflow fails;
+  declared `ci.required_checks` in `zh.json` must match real
+  pull_request job names; `continue-on-error` jobs, paths-filtered
+  pull_request workflows, and duplicate job names warn.
+- Named type gate across stacks: `zh types` also audits .NET
+  `AnalysisLevelSecurity`/`Nullable` (ST-DEP-11, ST-BUILD-03) and
+  TypeScript/Angular `strict`/`strictTemplates` (ST-FE-NG-01),
+  running a declared npm `typecheck` script; explicit disabling
+  fails, absence warns.
+- Diff coverage gate `zh coverage` (ST-TEST-06): changed lines
+  graded against Cobertura/lcov/coverage.py reports, shards
+  merged, stale reports fail, absent files count uncovered;
+  opt-in, in `zh pr`. Stryker mutation deepened for .NET/Angular:
+  config discovered in project folders, run scoped with
+  `--mutate` to changed files, only this run's report grades it,
+  survived-mutant files named (docs/coverage.md).
+- SAST gate `zh sast`: Semgrep CE with committed house rules in
+  `check`/`pr`/`release`; CodeQL stays the UAT/Prod deep scan,
+  Sonar taint the named compensating control (docs/sast.md).
+- Skill-scanner flag packet `zh skill-scan` (opt-in, in
+  `release`): dated per-scanner audit record beside SkillSpector
+  with Snyk agent-scan as the required pre-publish second opinion,
+  stale-audit failure when `auditedAt` predates the fix commit,
+  appeal-packet warning on flagged verdicts, trust-boundary
+  presence in shipped skills (docs/skill-scanners.md).
+
+## 2.7.0 (never published; folded into 2.8.0)
+
+Whole-fixes release from the all-chats open-issues compilation:
+stealth integrity (stealth adopt writes nothing tracked or
+build-changing, `--skip-group`, purge cleans leftovers), diff truth
+(`--diff`/hooks grade new code, pre-existing failures non-blocking,
+health baseline bootstrap), format house style and diagnostics,
+semi-smelly coherence (gate files committed or group off,
+`update --local` rewrites CI pins, beta pin trap closed), and small
+gate items (Arabic punctuation, scanner skip guidance, lint path
+detection, `Migrations/` casing).
+
+## 2.6.1 - 2026-12-22
+
+CI findings detail restored (per-file ERROR/WARN lines, not bare
+summaries); adopt output reworded descriptive and human-only;
+Sonar cache steps removed from CI.
+
+## 2.6.0 - 2026-12-16
+
+Guide 296 to 332 rules, 21 adopt groups; AI attribution trailers;
+suppression/baseline governance; docs-drift, licenses, deadcode,
+api-diff, complexity, packaging/EOL, flaky and mutation gates
+(opt-in, default off); Python floor >=3.11; Angular rules.
+
+## 2.5.0 - 2026-12-14
+
+Python support, pinned Ruff, `zh types`, `zh deps`,
+`zh agent-config`, diff-scoped stop hooks, package profiles.
+
+## 2.4.0 - 2026-12-14
+
+Interactive adopt: stealth/minimal/full by
+smelly/semi-smelly/non-smelly; checkbox CLI; `--plan` preview.
