@@ -5,6 +5,22 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- Config lint pack `zh config-lint` (opt-in, in `pr`):
+  YAML/JSON/TOML/XML validity (stdlib parsers; PyYAML for
+  full YAML syntax when installed, built-in tab/duplicate-key
+  checks always), duplicate JSON/YAML keys and YAML tab
+  indentation fail, JSONC-by-design files (tsconfig/.vscode)
+  graded leniently, XML ENTITY declarations fail; shell
+  scripts fail on download-piped-to-shell (ST-CI-04, graded
+  with or without ShellCheck) and warn on missing
+  `set -euo pipefail` / unquoted variables - ShellCheck when
+  installed replaces the built-in shell checks, a missing
+  external tool is a named skip, never silent;
+  `.editorconfig`/`.gitattributes` sanity warns
+  (ST-FMT-16). Extends, never duplicates: actionlint stays
+  in `zh lint` (ST-CI-06), zizmor in `zh ci` (ST-CI-12),
+  workflow semantics stay with check_ci_config
+  (docs/config-lint.md).
 - Test-oracle smells `zh test-oracle` (opt-in, in `pr`) plus
   flaky lifecycle in `zh flaky`: assertion-free, empty,
   tautological (`assert True`), snapshot-only, mock-only,

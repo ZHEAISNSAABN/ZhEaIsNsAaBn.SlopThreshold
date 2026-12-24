@@ -34,6 +34,8 @@
   href: resolver.md
 - name: Test oracle and flaky lifecycle
   href: test-oracle.md
+- name: Config lint pack
+  href: config-lint.md
 - name: Direction-aware CI
   href: ci-direction.md
 - name: Troubleshooting
