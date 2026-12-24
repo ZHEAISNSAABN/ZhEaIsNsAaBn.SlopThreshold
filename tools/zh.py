@@ -9172,16 +9172,7 @@ def _flaky_apply_source(where, data, cfg, problems):
         else:
             problems.append(
                 f"{where} flaky.history must be an object")
-    raw_threshold = data.get("flips_threshold")
-    if raw_threshold is not None:
-        if isinstance(raw_threshold, int) \
-                and not isinstance(raw_threshold, bool) \
-                and raw_threshold >= 1:
-            cfg["flips_threshold"] = raw_threshold
-        else:
-            problems.append(
-                f"{where} flaky.flips_threshold must be an "
-                "integer >= 1")
+    _flaky_apply_threshold(where, data, cfg, problems)
     raw_quarantine = data.get("quarantine")
     if raw_quarantine is not None:
         if isinstance(raw_quarantine, list):
@@ -9189,6 +9180,19 @@ def _flaky_apply_source(where, data, cfg, problems):
         else:
             problems.append(
                 f"{where} flaky.quarantine must be a list")
+
+
+def _flaky_apply_threshold(where, data, cfg, problems):
+    raw = data.get("flips_threshold")
+    if raw is None:
+        return
+    if isinstance(raw, int) and not isinstance(raw, bool) \
+            and raw >= 1:
+        cfg["flips_threshold"] = raw
+    else:
+        problems.append(
+            f"{where} flaky.flips_threshold must be an "
+            "integer >= 1")
 
 
 def _flaky_config():
@@ -9308,23 +9312,8 @@ def _flaky_quarantine_state(cfg, today):
         owner = str(entry.get("owner") or "").strip()
         issue = str(entry.get("issue") or "").strip()
         expires = str(entry.get("expires") or "").strip()
-        valid = True
-        if len(reason.split()) < 2:
-            valid = False
-            failures.append(
-                f"quarantined {test} needs a reason (two words "
-                f"minimum) ({_FLAKY_RULE})")
-        if not owner:
-            valid = False
-            failures.append(
-                f"quarantined {test} needs an owner "
-                f"(ST-TEST-14) ({_FLAKY_RULE})")
-        if not _FLAKY_ISSUE_RE.match(issue):
-            valid = False
-            failures.append(
-                f"quarantined {test} needs an issue link "
-                f"(https://... or #123) (ST-TEST-14) "
-                f"({_FLAKY_RULE})")
+        valid = _flaky_quarantine_fields(
+            test, reason, owner, issue, failures)
         try:
             expiry = datetime.date.fromisoformat(expires)
         except ValueError:
@@ -9340,6 +9329,28 @@ def _flaky_quarantine_state(cfg, today):
         elif valid:
             parked[test] = expires
     return parked, failures
+
+
+def _flaky_quarantine_fields(test, reason, owner, issue,
+                             failures):
+    valid = True
+    if len(reason.split()) < 2:
+        valid = False
+        failures.append(
+            f"quarantined {test} needs a reason (two words "
+            f"minimum) ({_FLAKY_RULE})")
+    if not owner:
+        valid = False
+        failures.append(
+            f"quarantined {test} needs an owner "
+            f"(ST-TEST-14) ({_FLAKY_RULE})")
+    if not _FLAKY_ISSUE_RE.match(issue):
+        valid = False
+        failures.append(
+            f"quarantined {test} needs an issue link "
+            f"(https://... or #123) (ST-TEST-14) "
+            f"({_FLAKY_RULE})")
+    return valid
 
 
 def _flaky_history_findings(cfg, parked):
@@ -9376,7 +9387,7 @@ def _flaky_ci_files():
         found += sorted(
             path.as_posix() for path in workflows.iterdir()
             if path.is_file() and path.suffix.lower()
-            in (".yml", ".yaml"))
+            in (".yml", YAML_SUFFIX))
     found += [name for name in _FLAKY_CI_ROOT_FILES
               if pathlib.Path(name).is_file()]
     return found
@@ -9572,7 +9583,9 @@ _ORACLE_TS_TAUTOLOGY = re.compile(
     r"|\bassert\s*\.\s*(?:equal|strictEqual)\s*\(\s*"
     r"([\w.]+)\s*,\s*\2\s*\)")
 _ORACLE_SNAPSHOT_MATCHER = re.compile(
-    r"\bto(?:ThrowError)?Match\w*Snapshot\w*\s*\(")
+    r"\bto(?:MatchSnapshot|MatchInlineSnapshot"
+    r"|ThrowErrorMatchingSnapshot"
+    r"|ThrowErrorMatchingInlineSnapshot)\s*\(")
 _ORACLE_MOCK_MATCHER = re.compile(
     r"\btoHaveBeenCalled\w*\s*\(|\btoBeCalled\w*\s*\("
     r"|\bsinon\.assert\.called\w*\s*\(")
@@ -9771,7 +9784,7 @@ def _oracle_py_empty(node):
                for stmt in body)
 
 
-def _oracle_py_tests(rel, text, lines):
+def _oracle_py_tests(text, lines):
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -9851,7 +9864,7 @@ def _oracle_cs_method(lines, attr_index):
     return None
 
 
-def _oracle_cs_tests(rel, text, lines):
+def _oracle_cs_tests(lines):
     tests = []
     seen = set()
     for index, line in enumerate(lines):
@@ -9901,18 +9914,11 @@ def _oracle_ts_brace_span(text, open_index):
     skipping strings and comments; None when unbalanced."""
     depth, index = 0, open_index
     while index < len(text):
+        skipped = _oracle_ts_skip_noncode(text, index)
+        if skipped is not None:
+            index = skipped
+            continue
         char = text[index]
-        if char in "'\"`":
-            index = _oracle_ts_skip_string(text, index)
-            continue
-        if text.startswith("//", index):
-            newline = text.find("\n", index)
-            index = len(text) if newline == -1 else newline
-            continue
-        if text.startswith("/*", index):
-            close = text.find("*/", index + 2)
-            index = len(text) if close == -1 else close + 2
-            continue
         if char == "{":
             depth += 1
         elif char == "}":
@@ -9920,6 +9926,19 @@ def _oracle_ts_brace_span(text, open_index):
             if depth == 0:
                 return index
         index += 1
+    return None
+
+
+def _oracle_ts_skip_noncode(text, index):
+    """Index past a string/comment at index, or None."""
+    if text[index] in "'\"`":
+        return _oracle_ts_skip_string(text, index)
+    if text.startswith("//", index):
+        newline = text.find("\n", index)
+        return len(text) if newline == -1 else newline
+    if text.startswith("/*", index):
+        close = text.find("*/", index + 2)
+        return len(text) if close == -1 else close + 2
     return None
 
 
@@ -9938,7 +9957,7 @@ def _oracle_ts_skip_string(text, index):
     return index
 
 
-def _oracle_ts_tests(rel, text, lines):
+def _oracle_ts_tests(text, lines):
     tests = []
     for match in _ORACLE_TS_TEST.finditer(text):
         if match.group(2) in (".skip", ".todo"):
@@ -9985,11 +10004,11 @@ def _test_oracle_findings(files, allow):
         lines = text.splitlines()
         suffix = pathlib.PurePosixPath(rel).suffix.lower()
         if suffix == ".py":
-            tests = _oracle_py_tests(rel, text, lines)
+            tests = _oracle_py_tests(text, lines)
         elif suffix == ".cs":
-            tests = _oracle_cs_tests(rel, text, lines)
+            tests = _oracle_cs_tests(lines)
         else:
-            tests = _oracle_ts_tests(rel, text, lines)
+            tests = _oracle_ts_tests(text, lines)
         graded += len(tests)
         for test in tests:
             findings += _oracle_test_findings(rel, test, allow)
@@ -12076,7 +12095,7 @@ def _changed_file_set(args):
 
 _DIFF_SUFFIXES = {
     "types": (".py", ".cs", ".ts", ".tsx", ".props", ".csproj"),
-    "sast": (".py", ".cs", ".ts", ".js", ".yml", ".yaml"),
+    "sast": (".py", ".cs", ".ts", ".js", ".yml", YAML_SUFFIX),
     "migrations": (".cs", ".sql"),
     "arch": (".py", ".cs", ".ts", ".tsx", ".js", ".jsx"),
     "complexity": (".cs", ".py", ".ts", ".js"),

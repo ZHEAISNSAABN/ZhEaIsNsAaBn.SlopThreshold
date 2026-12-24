@@ -58,10 +58,10 @@ class _TmpRepo(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
-    def oracle(self, **overrides):
+    def run_oracle(self, **overrides):
         return zh.check_test_oracle(_args(**overrides))
 
-    def flaky(self):
+    def run_flaky(self):
         return zh.check_flaky(_args(command="flaky"))
 
     def write_flaky(self, data):
@@ -81,44 +81,44 @@ class _TmpRepo(unittest.TestCase):
 class ConfigOptInTests(_TmpRepo):
     def test_composite_skips_until_declared(self):
         self.write("test_app.py", "def test_x():\n    pass\n")
-        res = self.oracle(command="pr")
+        res = self.run_oracle(command="pr")
         self.assertEqual(res["status"], "skip")
         self.assertIn("opt-in, default off", res["detail"])
 
     def test_declared_block_grades_in_pr(self):
         zh.ZH_CONFIG = {"test_oracle": {"enabled": True}}
         self.write("test_app.py", PY_CLEAN)
-        res = self.oracle(command="pr")
+        res = self.run_oracle(command="pr")
         self.assertEqual(res["status"], "pass")
 
     def test_enabled_false_skips_pr_direct_still_runs(self):
         zh.ZH_CONFIG = {"test_oracle": {"enabled": False}}
         self.write("test_app.py", PY_CLEAN)
-        self.assertEqual(self.oracle(command="pr")["status"],
+        self.assertEqual(self.run_oracle(command="pr")["status"],
                          "skip")
-        self.assertEqual(self.oracle()["status"], "pass")
+        self.assertEqual(self.run_oracle()["status"], "pass")
 
     def test_unknown_key_fails_named(self):
         zh.ZH_CONFIG = {"test_oracle": {"enabeld": True}}
         self.write("test_app.py", PY_CLEAN)
-        res = self.oracle()
+        res = self.run_oracle()
         self.assertEqual(res["status"], "fail")
         self.assertIn("unknown key(s) enabeld", res["detail"])
 
     def test_non_bool_enabled_fails(self):
         zh.ZH_CONFIG = {"test_oracle": {"enabled": "yes"}}
-        res = self.oracle()
+        res = self.run_oracle()
         self.assertEqual(res["status"], "fail")
         self.assertIn("enabled must be", res["detail"])
 
     def test_allow_must_be_a_list(self):
         zh.ZH_CONFIG = {"test_oracle": {"allow": "test_app.py"}}
-        res = self.oracle()
+        res = self.run_oracle()
         self.assertEqual(res["status"], "fail")
         self.assertIn("allow must be a list", res["detail"])
 
     def test_no_test_sources_skips_with_position(self):
-        res = self.oracle()
+        res = self.run_oracle()
         self.assertEqual(res["status"], "skip")
         self.assertIn("position:", res["detail"])
 
@@ -132,7 +132,7 @@ class ConfigOptInTests(_TmpRepo):
 class PythonOracleTests(_TmpRepo):
     def check(self, text):
         self.write("test_app.py", text)
-        return self.oracle()
+        return self.run_oracle()
 
     def test_clean_passes(self):
         res = self.check(PY_CLEAN)
@@ -275,11 +275,11 @@ class CSharpOracleTests(_TmpRepo):
                    "using Xunit;\n\npublic class CalcTests\n{\n"
                    f"    {attr}\n    {signature}\n    {{\n"
                    f"{body}    }}\n}}\n")
-        return self.oracle()
+        return self.run_oracle()
 
     def test_clean_passes(self):
         self.write("CalcTests.cs", CS_CLEAN)
-        self.assertEqual(self.oracle()["status"], "pass")
+        self.assertEqual(self.run_oracle()["status"], "pass")
 
     def test_empty_warns(self):
         res = self.check("")
@@ -351,7 +351,7 @@ class CSharpOracleTests(_TmpRepo):
                    "public class CalcTests\n{\n"
                    "    public void Helper()\n    {\n"
                    "        Calc.Add(1, 1);\n    }\n}\n")
-        self.assertEqual(self.oracle()["status"], "pass")
+        self.assertEqual(self.run_oracle()["status"], "pass")
 
     def test_expression_bodied_assert_passes(self):
         self.write("CalcTests.cs",
@@ -359,13 +359,13 @@ class CSharpOracleTests(_TmpRepo):
                    "    [Fact]\n"
                    "    public void Adds() => "
                    "Assert.Equal(2, Calc.Add(1, 1));\n}\n")
-        self.assertEqual(self.oracle()["status"], "pass")
+        self.assertEqual(self.run_oracle()["status"], "pass")
 
 
 class TypeScriptOracleTests(_TmpRepo):
     def check(self, text):
         self.write("calc.test.ts", text)
-        return self.oracle()
+        return self.run_oracle()
 
     def test_clean_passes(self):
         self.assertEqual(self.check(TS_CLEAN)["status"], "pass")
@@ -432,7 +432,7 @@ class DiffIntroducedTests(_TmpRepo):
     def test_committed_smell_warns(self):
         self.write("test_app.py", "def test_x():\n    pass\n")
         self.git_commit_all()
-        res = self.oracle()
+        res = self.run_oracle()
         self.assertEqual(res["status"], "warn")
         self.assertIn("empty-test", res["detail"])
         self.assertNotIn("new/changed", res["detail"])
@@ -441,7 +441,7 @@ class DiffIntroducedTests(_TmpRepo):
         self.write("test_app.py", PY_CLEAN)
         self.git_commit_all()
         self.write("test_new.py", "def test_y():\n    pass\n")
-        res = self.oracle()
+        res = self.run_oracle()
         self.assertEqual(res["status"], "fail")
         self.assertIn("new/changed", res["detail"])
         self.assertIn("test_y empty-test", res["detail"])
@@ -450,7 +450,7 @@ class DiffIntroducedTests(_TmpRepo):
         self.write("test_app.py", PY_CLEAN)
         self.git_commit_all()
         self.write("test_app.py", "def test_x():\n    pass\n")
-        res = self.oracle()
+        res = self.run_oracle()
         self.assertEqual(res["status"], "fail")
 
     def test_new_smell_fails_beside_pre_existing(self):
@@ -458,7 +458,7 @@ class DiffIntroducedTests(_TmpRepo):
         self.git_commit_all()
         self.write("test_new.py",
                    "def test_new():\n    assert True\n")
-        res = self.oracle()
+        res = self.run_oracle()
         self.assertEqual(res["status"], "fail")
         self.assertIn("test_new tautology", res["detail"])
         self.assertIn("test_old empty-test", res["detail"])
@@ -474,7 +474,7 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write_flaky({
             "history": {"t::x": ["fail", "pass"]},
             "quarantine": [base]})
-        return self.flaky()
+        return self.run_flaky()
 
     def test_valid_quarantine_parks(self):
         res = self.quarantine()
@@ -511,7 +511,7 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write("test_app.py", PY_CLEAN)
         self.write_flaky({"history": {
             "t::x": ["pass", "fail", "pass"]}})
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertEqual(res["status"], "warn")
         self.assertIn("flipped 2x", res["detail"])
         self.assertNotIn("auto-quarantine", res["detail"])
@@ -520,7 +520,7 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write("test_app.py", PY_CLEAN)
         self.write_flaky({"history": {
             "t::x": ["pass", "fail", "pass", "fail"]}})
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertEqual(res["status"], "warn")
         self.assertIn("auto-quarantine suggestion",
                       res["detail"])
@@ -531,7 +531,7 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write_flaky({
             "flips_threshold": 2,
             "history": {"t::x": ["pass", "fail", "pass"]}})
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertIn("auto-quarantine suggestion",
                       res["detail"])
 
@@ -539,14 +539,14 @@ class FlakyLifecycleTests(_TmpRepo):
         zh.ZH_CONFIG = {"flaky": {"flips_threshold": 1}}
         self.write("test_app.py", PY_CLEAN)
         self.write_flaky({"history": {"t::x": ["pass", "fail"]}})
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertIn("auto-quarantine suggestion",
                       res["detail"])
 
     def test_invalid_threshold_fails(self):
         self.write("test_app.py", PY_CLEAN)
         self.write_flaky({"flips_threshold": 0, "history": {}})
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertEqual(res["status"], "fail")
         self.assertIn("flips_threshold must be", res["detail"])
 
@@ -559,7 +559,7 @@ class FlakyLifecycleTests(_TmpRepo):
                 "test": "t::x", "reason": "clock race here",
                 "owner": "hassan", "issue": "#12",
                 "expires": FUTURE}]})
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertIn("quarantined until", res["detail"])
         self.assertNotIn("auto-quarantine", res["detail"])
 
@@ -570,7 +570,7 @@ class FlakyLifecycleTests(_TmpRepo):
                    "      - uses: nick-invision/retry@v3\n"
                    "        with:\n"
                    "          max_attempts: 3\n")
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertEqual(res["status"], "warn")
         self.assertIn("ci-retry x3", res["detail"])
 
@@ -578,14 +578,14 @@ class FlakyLifecycleTests(_TmpRepo):
         self.write("test_app.py", PY_CLEAN)
         self.write(".github/workflows/ci.yml",
                    "      - run: pytest --reruns 2\n")
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertIn("ci-retry x2", res["detail"])
 
     def test_retry_action_without_count_warns(self):
         self.write("test_app.py", PY_CLEAN)
         self.write(".github/workflows/ci.yml",
                    "      - uses: some/retry-action@v1\n")
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertIn("ci-retry x1", res["detail"])
 
     def test_zero_retries_and_comments_pass(self):
@@ -594,7 +594,7 @@ class FlakyLifecycleTests(_TmpRepo):
                    "# retries: 3 was masking, removed\n"
                    "      - run: pytest\n"
                    "        env:\n          retries: 0\n")
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertEqual(res["status"], "pass")
 
     def test_azure_pipelines_retry_warns(self):
@@ -603,7 +603,7 @@ class FlakyLifecycleTests(_TmpRepo):
                    "steps:\n- script: dotnet test\n"
                    "  retryCountOnTaskFailure: 2\n"
                    "- script: pytest --reruns=1\n")
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertIn("azure-pipelines.yml", res["detail"])
         self.assertIn("ci-retry", res["detail"])
 
@@ -613,13 +613,13 @@ class FlakyLifecycleTests(_TmpRepo):
                    "      - run: pytest --reruns 2\n")
         self.write_flaky({"allow": [
             ".github/workflows/ci.yml:ci-retry"]})
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertEqual(res["status"], "pass")
 
     def test_retry_only_repo_warns_not_skips(self):
         self.write(".github/workflows/ci.yml",
                    "      - run: pytest --reruns 2\n")
-        res = self.flaky()
+        res = self.run_flaky()
         self.assertEqual(res["status"], "warn")
         self.assertIn("ci-retry", res["detail"])
 
