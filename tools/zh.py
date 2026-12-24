@@ -6139,7 +6139,7 @@ _GATE_POSITION = (
 _ZH_EXPIRES_RE = re.compile(r"zh-expires\s*:\s*(\S+)")
 _FINGERPRINT_LINE_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
 _FINGERPRINT_FILE_LINE_RE = re.compile(
-    r"[\w./\\-]+\.[A-Za-z][A-Za-z0-9]*:\d+(?::\d+)?\b")
+    r"[\w./\\-]++:\d++(?::\d++)?")
 _FINGERPRINT_DATE_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b")
 _FINGERPRINT_HASH_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -6199,21 +6199,24 @@ def _gate_semantics_config(config=None):
                 "non-negative integer")
         else:
             cfg["max_warnings"] = ceiling
-    ceilings = block.get("ceilings", {})
+    _gate_ceilings(block.get("ceilings", {}), cfg, problems)
+    return cfg, problems
+
+
+def _gate_ceilings(ceilings, cfg, problems):
     if not isinstance(ceilings, dict):
         problems.append("zh.json gate_semantics.ceilings must be "
                         "an object mapping check names to "
                         "non-negative integers")
-    else:
-        for name in sorted(ceilings):
-            ceiling = _gate_ceiling_value(ceilings[name])
-            if ceiling is None:
-                problems.append(
-                    f"zh.json gate_semantics.ceilings.{name} "
-                    "must be a non-negative integer")
-            else:
-                cfg["ceilings"][str(name)] = ceiling
-    return cfg, problems
+        return
+    for name in sorted(ceilings):
+        ceiling = _gate_ceiling_value(ceilings[name])
+        if ceiling is None:
+            problems.append(
+                f"zh.json gate_semantics.ceilings.{name} "
+                "must be a non-negative integer")
+        else:
+            cfg["ceilings"][str(name)] = ceiling
 
 
 def _expiry_state(value, today):
@@ -6481,6 +6484,31 @@ def _gate_fingerprint_findings(entry, label, seen, fails,
             seen[declared] = label
 
 
+def _gate_baseline_counts(counts, reasons, expiries, today,
+                          actual, fails, missing):
+    for name in sorted(counts):
+        count = counts[name]
+        if _gate_ceiling_value(count) is None:
+            fails.append(f"{BASELINE_REL} count for {name} is "
+                         f"not a non-negative integer "
+                         f"({_SUPPRESSION_RULE})")
+            continue
+        actual[name] = count
+        if count <= 0:
+            continue
+        if not _is_reason(str(reasons.get(name, ""))):
+            missing.append(
+                f"{BASELINE_REL} {name} baseline has no reason "
+                f"({_SUPPRESSION_RULE}: add \"reasons\": "
+                f"{{\"{name}\": \"why this debt is "
+                "grandfathered\"}})")
+        _expiry_finding(
+            f"{BASELINE_REL} {name} baseline",
+            expiries.get(name, ""), today, fails, missing,
+            f"add \"expiries\": {{\"{name}\": "
+            "\"YYYY-MM-DD\"}}")
+
+
 def _gate_baseline_findings(today):
     """(fails, missing, actual, total, entries, graded) for
     baseline.json. actual is the recorded warning debt per
@@ -6508,27 +6536,8 @@ def _gate_baseline_findings(today):
                 entry.get("count"), bool):
             check = str(entry.get("check", ""))
             actual[check] = actual.get(check, 0) + entry["count"]
-    for name in sorted(counts):
-        count = counts[name]
-        if _gate_ceiling_value(count) is None:
-            fails.append(f"{BASELINE_REL} count for {name} is "
-                         f"not a non-negative integer "
-                         f"({_SUPPRESSION_RULE})")
-            continue
-        actual[name] = count
-        if count > 0 and not _is_reason(
-                str(reasons.get(name, ""))):
-            missing.append(
-                f"{BASELINE_REL} {name} baseline has no reason "
-                f"({_SUPPRESSION_RULE}: add \"reasons\": "
-                f"{{\"{name}\": \"why this debt is "
-                "grandfathered\"}})")
-        if count > 0:
-            _expiry_finding(
-                f"{BASELINE_REL} {name} baseline",
-                expiries.get(name, ""), today, fails, missing,
-                f"add \"expiries\": {{\"{name}\": "
-                "\"YYYY-MM-DD\"}}")
+    _gate_baseline_counts(counts, reasons, expiries, today,
+                          actual, fails, missing)
     health_pins = data.get("health_pins")
     if isinstance(health_pins, dict) and health_pins:
         _expiry_finding(
