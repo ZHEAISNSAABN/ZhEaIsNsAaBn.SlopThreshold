@@ -40,6 +40,8 @@
   href: iac.md
 - name: Direction-aware CI
   href: ci-direction.md
+- name: Gap closure (slices A-O)
+  href: gap-closure.md
 - name: Troubleshooting
   href: troubleshooting.md
 - name: Deprecation policy

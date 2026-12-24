@@ -5,6 +5,44 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+Depth-4 gap closure, slices A-O (audit map in
+docs/gap-closure.md; A-G merged, H-O stacked awaiting merge in
+order, no release implied): A SARIF output, pre-commit provider
+manifest, distribution truth (this changelog, deprecation
+policy, PyPI counts); B agent-config standing audit; C ACIG
+defects plus NuGet/npm/Python package admission; D
+cross-workflow trust and server-side gate reality in `zh ci`;
+E named type gate across stacks plus `zh sast`; F diff
+coverage plus Stryker mutation for .NET/Angular; G
+skill-scanner flag packet `zh skill-scan`; H architecture
+dependency rules `zh arch`; I EF Core/SQL Server migration
+safety `zh migrations`; J hold-the-line gate semantics
+`zh gate-semantics`; K resolver binding `zh resolver`; L
+test-oracle smells `zh test-oracle` plus flaky lifecycle; M
+config lint pack `zh config-lint`; N container/IaC lint
+`zh iac`; O final closure audit, JUnit report output
+(`zh check --junit`, the Azure/GitLab native test-report
+format beside SARIF), and the docs/install.md beta-pin fix
+that makes `zh docs-drift` green. New gates are opt-in and
+default off for existing adopters. Detail per slice:
+
+- JUnit report output `zh check --junit <path>` (also on
+  granular commands and `zh pr`/`zh release`): one testcase
+  per check, counts mirror the verdict, warn detail in
+  `system-out` (JUnit has no warning state; SARIF keeps the
+  level), repo-confined path like `--sarif`. Azure
+  `PublishTestResults@2` and GitLab `artifacts:reports:junit`
+  ingest it natively; SARIF covers GitHub Code Scanning,
+  GitLab Ultimate ingestion and IDE viewers, while Azure
+  SARIF stays an extension tab - position and pipeline shapes
+  in docs/gap-closure.md, which also maps all fifteen
+  depth-4 ranked items to slice/PR/gate and names the
+  deliberate exclusions and left-outs (Azure/GitLab native
+  security formats, GraphQL/proto diff, DAST) with triggers.
+  The pre-existing `zh docs-drift` failure is fixed at the
+  source: the install-page beta-pin example now carries the
+  current base version, gate unchanged.
+
 - Container/IaC lint `zh iac` (opt-in, in `pr`): Dockerfile
   built-in checks (pinned base reusing the `zh packaging`
   ST-DEP-14 verdict, non-root final stage, no secret

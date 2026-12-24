@@ -73,3 +73,7 @@ fallback.
   AI edit.
 - [Build reports](https://hassanragai.dev/BuildReports/slopthreshold/)
   — this repo's own gate results, coverage, and badges.
+- [Gap closure](gap-closure.md) - the depth-4 audit: fifteen
+  ranked misses mapped to slices A-O, the SARIF/JUnit
+  report-format position, and the named left-outs with their
+  reopening triggers.
