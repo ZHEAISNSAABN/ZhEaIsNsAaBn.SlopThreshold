@@ -4140,7 +4140,7 @@ _MIG_POSITION = (
     "reason for destructive ops (docs/migrations.md)")
 _MIG_ACK_RE = re.compile(r"zh-migration-ack\s*:\s*(\S.*)?$")
 _MIG_OP_RE = re.compile(
-    r"\bmigrationBuilder\s*\.\s*([A-Za-z_]\w*)\s*(?:<([^>]*)>)?\s*\(")
+    r"\bmigrationBuilder ?\. ?([A-Za-z_]\w*) ?(?:<([^>]*)>)? ?\(")
 _MIG_DESTRUCTIVE_OPS = {
     "DropTable": "drops a table (data loss; old code still "
                  "reading it breaks)",
@@ -4264,6 +4264,12 @@ def _mig_read(rel):
         return ""
 
 
+def _mig_blank(out, start, stop):
+    for j in range(start, stop):
+        if out[j] != "\n":
+            out[j] = " "
+
+
 def _mig_strip_comments(text):
     """Blank // and /* */ comments, preserving offsets and
     newlines, so an op named in a comment is not graded and
@@ -4282,9 +4288,7 @@ def _mig_strip_comments(text):
         else:
             i += 1
             continue
-        for j in range(i, stop):
-            if out[j] != "\n":
-                out[j] = " "
+        _mig_blank(out, i, stop)
         i = stop
     return "".join(out)
 
