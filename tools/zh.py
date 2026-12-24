@@ -85,6 +85,12 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  (Snyk agent-scan required pre-publish), stale
                  auditedAt vs fix-commit check, appeal packet and
                  trust-boundary presence (docs/skill-scanners.md)
+  zh arch        architecture dependency rules (opt-in, in pr):
+                 declared zh.json architecture.rules
+                 ({from, deny} / {from, allow_only}) graded on
+                 Python imports, C# using/ProjectReference and
+                 TS/JS imports; no rules skips with the position
+                 (docs/architecture.md)
   zh stats       local-only gate outcome counts (opt-in recording
                  to .slopthreshold/stats.jsonl; nothing leaves
                  this machine)
@@ -3781,6 +3787,320 @@ def cmd_skillspector(args):
         emit(rows, args.json)
         return 2
     return emit(rows, args.json)
+
+
+# --- Architecture dependency rules (zh arch) -----------------------
+#
+# Declared dependency rules only: zh.json architecture.rules is a
+# list of {from, deny: [...]} / {from, allow_only: [...]} entries.
+# zh reads the imports a file actually declares (Python AST, C#
+# using + ProjectReference, TS/JS import/export/require) and fails
+# a dependency the rule forbids, at file:line. Selectors match by
+# path segment / namespace prefix, never substring. No rules means
+# skip with the position stated, never a silent pass. zh ships no
+# architecture engine: ArchUnitNET (.NET), import-linter (Python)
+# and dependency-cruiser (JS/TS) are the deeper layer for cycles,
+# transitive graphs and type-level rules (docs/architecture.md).
+# Opt-in: direct zh arch always runs; in pr it skips until rules
+# are declared.
+
+_ARCH_SUFFIXES = {".py", ".cs", ".ts", ".tsx", ".js", ".jsx",
+                  ".mjs", ".cjs", CSPROJ_SUFFIX}
+_ARCH_JS_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+_ARCH_SKIP_DIRS_LOWER = {d.lower() for d in _DISCOVERY_SKIP_DIRS} | {
+    ".agents", "skills"}
+_ARCH_RULE_KEYS = {"from", "deny", "allow_only"}
+_ARCH_POSITION = (
+    "position: zh arch enforces declared dependency rules only; "
+    "ArchUnitNET (.NET), import-linter (Python) and "
+    "dependency-cruiser (JS/TS) are the deeper layer, zh ships "
+    "no architecture engine (docs/architecture.md)")
+_ARCH_USING_RE = re.compile(
+    r"^\s*(?:global\s+)?using\s+(?:static\s+)?"
+    r"(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;",
+    re.MULTILINE)
+_ARCH_NAMESPACE_RE = re.compile(
+    r"^\s*namespace\s+([A-Za-z_][\w.]*)", re.MULTILINE)
+_ARCH_PROJECT_REF_RE = re.compile(
+    r"<ProjectReference\b[^>]*\bInclude\s*=\s*\"([^\"]+)\"")
+_ARCH_JS_RES = (
+    re.compile(r"\b(?:import|export)\b[^'\";]*?\bfrom\s*"
+               r"['\"]([^'\"]+)['\"]"),
+    re.compile(r"\bimport\s*['\"]([^'\"]+)['\"]"),
+    re.compile(r"\b(?:require|import)\s*\(\s*['\"]([^'\"]+)['\"]"),
+)
+
+
+def _arch_segments(text):
+    """Selector/target as lowercase segments: split on /, \\ and .,
+    drop empties and dot segments, strip a file extension and a
+    leading @ (npm scope). Matching is segment-wise, so 'domain'
+    matches src/domain/x and App.Domain but never 'domainx'."""
+    segments = []
+    for part in re.split(r"[/\\.]", str(text)):
+        part = part.strip().lstrip("@").lower()
+        if part and part not in ("..",):
+            segments.append(part)
+    return tuple(segments)
+
+
+def _arch_matches(selector, target):
+    """True when selector segments appear as a contiguous run in
+    target segments (a namespace prefix is the run at index 0)."""
+    if not selector or len(selector) > len(target):
+        return False
+    span = len(selector)
+    return any(target[i:i + span] == selector
+               for i in range(len(target) - span + 1))
+
+
+def _arch_selector_list(rule, key, where, problems):
+    raw = rule.get(key)
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not raw or not all(
+            isinstance(item, str) and item.strip() for item in raw):
+        problems.append(
+            f"{where}.{key} must be a non-empty list of "
+            "non-empty strings")
+        return []
+    return [(item, _arch_segments(item)) for item in raw]
+
+
+def _arch_rule(raw_rule, index, problems):
+    where = f"zh.json architecture.rules[{index}]"
+    if not isinstance(raw_rule, dict):
+        problems.append(f"{where} must be an object with from "
+                        "plus deny and/or allow_only")
+        return None
+    unknown = sorted(set(raw_rule) - _ARCH_RULE_KEYS)
+    if unknown:
+        problems.append(
+            f"{where} has unknown key(s) {', '.join(unknown)} "
+            "(allowed: from, deny, allow_only)")
+        return None
+    source = raw_rule.get("from")
+    if not isinstance(source, str) or not source.strip():
+        problems.append(f"{where}.from must be a non-empty string")
+        return None
+    if "deny" not in raw_rule and "allow_only" not in raw_rule:
+        problems.append(f"{where} must declare deny and/or "
+                        "allow_only")
+        return None
+    deny = _arch_selector_list(raw_rule, "deny", where, problems)
+    allow = _arch_selector_list(
+        raw_rule, "allow_only", where, problems)
+    if problems:
+        return None
+    return {"from": source, "from_segments": _arch_segments(source),
+            "deny": deny, "allow_only": allow}
+
+
+def _arch_rules():
+    """(rules, problems) from zh.json architecture.rules. Absent
+    architecture or an empty rules list is the opt-out (no rules,
+    no problems); a declared-but-malformed block is a named
+    problem, never silently ignored."""
+    arch = ZH_CONFIG.get("architecture")
+    if arch is None:
+        return [], []
+    if not isinstance(arch, dict):
+        return [], ["zh.json architecture must be an object with "
+                    "a rules list"]
+    unknown = sorted(set(arch) - {"rules"})
+    if unknown:
+        return [], [f"zh.json architecture has unknown key(s) "
+                    f"{', '.join(unknown)} (allowed: rules)"]
+    raw_rules = arch.get("rules")
+    if raw_rules is None or raw_rules == []:
+        return [], []
+    if not isinstance(raw_rules, list):
+        return [], ["zh.json architecture.rules must be a list of "
+                    "{from, deny} / {from, allow_only} objects"]
+    problems = []
+    rules = []
+    for index, raw_rule in enumerate(raw_rules):
+        rule = _arch_rule(raw_rule, index, problems)
+        if rule is not None:
+            rules.append(rule)
+    return rules, problems
+
+
+def _arch_source_files():
+    found = []
+    skip = _ARCH_SKIP_DIRS_LOWER | set(_AGENT_DIRS)
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in skip]
+        for name in filenames:
+            if pathlib.PurePosixPath(name).suffix.lower() \
+                    in _ARCH_SUFFIXES:
+                rel = (pathlib.Path(dirpath) / name).as_posix()
+                found.append(rel[2:] if rel.startswith("./")
+                             else rel)
+    return sorted(found)
+
+
+def _arch_py_deps(rel, text):
+    """(deps, problem): deps are (target, segments, line) from the
+    AST; relative imports resolve against the file's package."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        return [], f"{rel}:{exc.lineno or 1} does not parse " \
+                   f"({exc.msg}); architecture rules cannot grade it"
+    package = list(pathlib.PurePosixPath(rel).parts[:-1])
+    deps = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            deps.extend((alias.name, _arch_segments(alias.name),
+                         node.lineno) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = package[:max(len(package) - node.level + 1, 0)] \
+                if node.level else []
+            module = base + (node.module.split(".")
+                             if node.module else [])
+            for alias in node.names:
+                target = ".".join([*module, alias.name])
+                deps.append((target, _arch_segments(target),
+                             node.lineno))
+    return deps, ""
+
+
+def _arch_cs_deps(text):
+    deps = [(m.group(1), _arch_segments(m.group(1)),
+             text.count("\n", 0, m.start()) + 1)
+            for m in _ARCH_USING_RE.finditer(text)]
+    identities = [_arch_segments(m.group(1))
+                  for m in _ARCH_NAMESPACE_RE.finditer(text)]
+    return deps, identities
+
+
+def _arch_js_target(folder, spec):
+    """Repo-relative target of a JS/TS specifier: relative
+    specifiers resolve against the importing folder, bare
+    specifiers stand as written."""
+    if not spec.startswith("."):
+        return spec
+    parts = list(folder.parts)
+    for part in spec.split("/"):
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part and part != ".":
+            parts.append(part)
+    return "/".join(parts)
+
+
+def _arch_js_deps(rel, text):
+    deps = []
+    seen = set()
+    folder = pathlib.PurePosixPath(rel).parent
+    for pattern in _ARCH_JS_RES:
+        for match in pattern.finditer(text):
+            spec = match.group(1)
+            line = text.count("\n", 0, match.start()) + 1
+            if (line, spec) in seen:
+                continue
+            seen.add((line, spec))
+            target = _arch_js_target(folder, spec)
+            deps.append((spec, _arch_segments(target), line))
+    return deps
+
+
+def _arch_file_deps(rel):
+    """(identities, deps, problem) for one source file. Identity
+    is the file's path segments plus, for C#, its declared
+    namespace(s); a rule applies when its from matches either."""
+    try:
+        text = pathlib.Path(rel).read_text(
+            encoding="utf-8-sig", errors="ignore")
+    except OSError:
+        return [], [], ""
+    suffix = pathlib.PurePosixPath(rel).suffix.lower()
+    identities = [_arch_segments(
+        rel[:len(rel) - len(suffix)] if suffix else rel)]
+    if suffix == ".py":
+        deps, problem = _arch_py_deps(rel, text)
+        return identities, deps, problem
+    if suffix == ".cs":
+        deps, namespaces = _arch_cs_deps(text)
+        return identities + namespaces, deps, ""
+    if suffix == CSPROJ_SUFFIX:
+        deps = [(m.group(1), _arch_segments(m.group(1)),
+                 text.count("\n", 0, m.start()) + 1)
+                for m in _ARCH_PROJECT_REF_RE.finditer(text)]
+        return identities, deps, ""
+    return identities, _arch_js_deps(rel, text), ""
+
+
+def _arch_dep_violations(rel, rule, dep):
+    target, segments, line = dep
+    lines = [
+        f"{rel}:{line} imports '{target}' denied by architecture "
+        f"rule from '{rule['from']}' (deny '{raw}')"
+        for raw, selector in rule["deny"]
+        if _arch_matches(selector, segments)]
+    allowed = _arch_matches(rule["from_segments"], segments) \
+        or any(_arch_matches(selector, segments)
+               for _, selector in rule["allow_only"])
+    if rule["allow_only"] and not allowed:
+        lines.append(
+            f"{rel}:{line} imports '{target}' outside allow_only "
+            f"of architecture rule from '{rule['from']}'")
+    return lines
+
+
+def _arch_violations(rel, identities, deps, rules):
+    lines = []
+    for rule in rules:
+        if not any(_arch_matches(rule["from_segments"], identity)
+                   for identity in identities):
+            continue
+        for dep in deps:
+            lines.extend(_arch_dep_violations(rel, rule, dep))
+    return lines
+
+
+def check_arch(args):
+    """Architecture gate: declared dependency rules from zh.json
+    architecture.rules, graded on the imports files declare.
+    Opt-in, default off: no rules skips with the position stated;
+    malformed rules fail named; a forbidden dependency fails at
+    file:line. In pr; direct zh arch always runs."""
+    rules, problems = _arch_rules()
+    if problems:
+        return result("arch", "fail", "; ".join(problems))
+    if not rules:
+        return result(
+            "arch", "skip",
+            "no architecture rules declared in zh.json "
+            "architecture.rules (opt-in); " + _ARCH_POSITION)
+    files = _arch_source_files()
+    if not files:
+        return result(
+            "arch", "skip",
+            f"{len(rules)} architecture rule(s) declared but no "
+            "Python/C#/TS/JS sources found to grade")
+    violations = []
+    for rel in files:
+        identities, deps, problem = _arch_file_deps(rel)
+        if problem:
+            violations.append(problem)
+        violations.extend(
+            _arch_violations(rel, identities, deps, rules))
+    if violations:
+        shown = "; ".join(violations[:20])
+        extra = (f"; and {len(violations) - 20} more"
+                 if len(violations) > 20 else "")
+        return result(
+            "arch", "fail",
+            f"{shown}{extra}; {len(violations)} architecture "
+            f"violation(s) across {len(files)} file(s)")
+    return result(
+        "arch", "pass",
+        f"architecture rules clean ({len(rules)} rule(s), "
+        f"{len(files)} file(s) checked)")
 
 
 # --- Skill-scanner flag packet (zh skill-scan) ---------------------
@@ -8844,7 +9164,7 @@ def _doctor_stats_row():
 _DIFF_WHOLE_REPO_CHECKS = {
     "tags", "ci", "git", "drift", "agent-config", "docs-drift",
     "licenses", "deadcode", "complexity", "flaky", "packaging",
-    "deps", "types", "health", "sast",
+    "deps", "types", "health", "sast", "arch",
 }
 
 
@@ -8881,6 +9201,10 @@ def _diff_relevant(check, changed):
     if check == "sast":
         return any(name.endswith((".py", ".cs", ".ts", ".js", ".yml",
                                   ".yaml")) for name in names)
+    if check == "arch":
+        return any(name.endswith((".py", ".cs", ".ts", ".tsx",
+                                  ".js", ".jsx", CSPROJ_SUFFIX))
+                   or name.endswith(ZH_JSON_NAME) for name in names)
     if check in ("complexity", "deadcode", "flaky"):
         return any(name.endswith((".cs", ".py", ".ts", ".js"))
                    for name in names)
@@ -8953,6 +9277,7 @@ GRANULAR = {
     "codeql": lambda a: check_codeql(),
     "sast": check_sast,
     "skill-scan": check_skill_scan,
+    "arch": check_arch,
 }
 
 COMPOSITES = {
@@ -8960,7 +9285,7 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],
