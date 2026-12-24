@@ -5,6 +5,18 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- Hold-the-line gate semantics `zh gate-semantics` (opt-in,
+  in `pr`): every standing suppression (inline, baseline
+  counts/entries/health pins, type exemptions) carries a reason
+  and an expiry date (`zh-expires: YYYY-MM-DD` inline, `expires`/
+  `expiries` in baseline.json); expired fails, missing warns or
+  fails per `gate_semantics.missing`. Baseline fingerprints are
+  stable over check/file/rule/context - never line numbers or
+  volatile text - and `zh baseline add --expires` stamps them.
+  `gate_semantics.max_warnings` and per-check `ceilings` cap
+  recorded warning debt and only ratchet down vs the base ref
+  (docs/gate-semantics.md).
+
 - EF Core/SQL Server migration safety `zh migrations` (opt-in,
   in `pr`): `Migrations/*.cs` `Up` methods and `Migrations/*.sql`
   graded statically - drops/renames, non-nullable `AddColumn`

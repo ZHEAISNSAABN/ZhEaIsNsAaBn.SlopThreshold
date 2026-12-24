@@ -99,6 +99,16 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  warn at file:line; destructive ops need a
                  zh-migration-ack reason; no database connection
                  (docs/migrations.md)
+  zh gate-semantics
+                 hold-the-line gate semantics (opt-in, in pr):
+                 every standing suppression (inline, baseline,
+                 type exemptions) carries a reason and an
+                 expiry date, expired fails; baseline
+                 fingerprints ignore line numbers; zh.json
+                 gate_semantics max_warnings / per-check
+                 ceilings cap recorded warning debt and only
+                 ratchet down vs the base ref
+                 (docs/gate-semantics.md)
   zh stats       local-only gate outcome counts (opt-in recording
                  to .slopthreshold/stats.jsonl; nothing leaves
                  this machine)
@@ -5473,6 +5483,9 @@ def _is_reason(text):
     a bare rule list. Two words minimum: 'legacy' alone explains
     nothing a reviewer can act on."""
     prose = (text or "").strip(_REASON_SEPARATORS)
+    # An expiry token is a date, not a justification: strip it so
+    # "zh-expires: 2999-01-01" alone never reads as a reason.
+    prose = re.sub(r"zh-expires\s*:\s*\S+", "", prose)
     prose = re.sub(r"\*/\s*$", "", prose).strip(_REASON_SEPARATORS)
     return len([w for w in prose.split() if any(c.isalnum()
                                                 for c in w)]) >= 2
@@ -5940,6 +5953,17 @@ def _baseline_bootstrap_health(args):
         reasons = {}
     reasons["health"] = args.reason
     data["reasons"] = reasons
+    expires = str(getattr(args, "expires", "") or "").strip()
+    if expires:
+        if _expiry_state(
+                expires, datetime.date.min)[0] == "invalid":
+            return result("baseline", "fail",
+                          "--expires must be a YYYY-MM-DD date")
+        expiries = data.get("expiries")
+        if not isinstance(expiries, dict):
+            expiries = {}
+        expiries["health"] = expires
+        data["expiries"] = expiries
     root = pathlib.Path.cwd().resolve()
     path = (root / BASELINE_REL).resolve()
     if root not in path.parents:
@@ -6037,7 +6061,7 @@ def _baseline_add(args):
             "baseline", "fail",
             "usage: zh baseline add <check> <file> <rule> "
             "<count> --reason \"why this debt is "
-            "grandfathered\"")
+            "grandfathered\" [--expires YYYY-MM-DD]")
     check, file, rule = str(rest[0]), str(rest[1]), str(rest[2])
     if _is_tracked_artifact(file):
         return result(
@@ -6051,11 +6075,21 @@ def _baseline_add(args):
     if count < 0:
         return result("baseline", "fail",
                       "count must be a non-negative integer")
+    expires = str(getattr(args, "expires", "") or "").strip()
+    if expires and _expiry_state(
+            expires, datetime.date.min)[0] == "invalid":
+        return result("baseline", "fail",
+                      "--expires must be a YYYY-MM-DD date")
     data = _load_baseline_data()
     entries = [e for e in _baseline_entries(data)
                if _baseline_entry_key(e) != (check, file, rule)]
-    entries.append({"check": check, "file": file, "rule": rule,
-                    "count": count, "reason": args.reason})
+    entry = {"check": check, "file": file, "rule": rule,
+             "count": count, "reason": args.reason,
+             "fingerprint": _baseline_fingerprint(
+                 check, file, rule)}
+    if expires:
+        entry["expires"] = expires
+    entries.append(entry)
     data.setdefault("version", 1)
     data["entries"] = sorted(entries, key=_baseline_entry_key)
     root = pathlib.Path.cwd().resolve()
@@ -6069,6 +6103,655 @@ def _baseline_add(args):
     return result("baseline", "pass",
                   f"recorded {check} {file} {rule} {count} "
                   f"in {BASELINE_REL}")
+
+
+# --- Gate semantics: hold-the-line (zh gate-semantics) ------------
+#
+# zh suppressions judges the diff (new suppressions carry a reason);
+# this gate judges the standing contract the diff leaves behind
+# (ST-GATE-07). Every suppression carrier zh actually has - inline
+# suppressions in code, baseline.json counts/entries/health pins,
+# and type-exemptions.txt entries - must carry a reason and an
+# expiry date, so grandfathered debt is a dated decision, never a
+# permanent park: an expired suppression fails, a missing reason
+# or expiry warns or fails per zh.json gate_semantics.missing
+# (default warn, so adoption is a sweep the repo schedules, not a
+# surprise red build). zh.json has no suppression list and there
+# is no zh-suppress token to grade; zh.json gate_semantics is the
+# config, not a fourth carrier. Baseline fingerprints are stable
+# by construction (check/file/rule/normalized context, never a
+# line number or volatile text), so moving code does not re-raise
+# grandfathered debt. Hold-the-line ceilings
+# (gate_semantics.max_warnings and gate_semantics.ceilings per
+# check) cap the recorded warning debt in baseline.json - zh has
+# no persisted warning ledger, the baseline counts are that
+# record - and a ceiling may only ratchet down vs the base ref.
+# Opt-in, default off: direct zh gate-semantics always runs; in
+# pr it skips until a gate_semantics block is declared
+# (docs/gate-semantics.md).
+
+_GATE_SEMANTICS_KEYS = {"enabled", "missing", "max_warnings",
+                        "ceilings"}
+_GATE_POSITION = (
+    "position: suppressions and baseline debt carry a reason and "
+    "an expiry date, fingerprints ignore line numbers, and "
+    "warning ceilings only ratchet down (docs/gate-semantics.md)")
+_ZH_EXPIRES_RE = re.compile(r"zh-expires\s*:\s*(\S+)")
+_FINGERPRINT_LINE_RE = re.compile(r"\bline\s+\d+\b", re.IGNORECASE)
+_FINGERPRINT_DATE_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?\b")
+_FINGERPRINT_HASH_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def _gate_ceiling_value(value):
+    """A ceiling is a non-negative int (bool is not an int here),
+    or None when the declared value is not one."""
+    if isinstance(value, int) and not isinstance(value, bool) \
+            and value >= 0:
+        return value
+    return None
+
+
+def _gate_semantics_config(config=None):
+    """(cfg, problems) from zh.json gate_semantics. Absent block
+    is the opt-out; a declared-but-malformed block is a named
+    problem, never silently ignored (a typo must not disable or
+    loosen the gate by accident)."""
+    cfg = {"declared": False, "enabled": False, "missing": "warn",
+           "max_warnings": None, "ceilings": {}}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("gate_semantics") \
+        if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ["zh.json gate_semantics must be an object "
+                     "like {\"missing\": \"warn\", "
+                     "\"max_warnings\": 0, \"ceilings\": {}}"]
+    problems = []
+    unknown = sorted(set(block) - _GATE_SEMANTICS_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json gate_semantics has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: ceilings, enabled, "
+            "max_warnings, missing)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json gate_semantics.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    missing = block.get("missing", "warn")
+    if missing not in ("warn", "fail"):
+        problems.append('zh.json gate_semantics.missing must be '
+                        '"warn" or "fail"')
+    else:
+        cfg["missing"] = missing
+    if "max_warnings" in block:
+        ceiling = _gate_ceiling_value(block["max_warnings"])
+        if ceiling is None:
+            problems.append(
+                "zh.json gate_semantics.max_warnings must be a "
+                "non-negative integer")
+        else:
+            cfg["max_warnings"] = ceiling
+    _gate_ceilings(block.get("ceilings", {}), cfg, problems)
+    return cfg, problems
+
+
+def _gate_ceilings(ceilings, cfg, problems):
+    if not isinstance(ceilings, dict):
+        problems.append("zh.json gate_semantics.ceilings must be "
+                        "an object mapping check names to "
+                        "non-negative integers")
+        return
+    for name in sorted(ceilings):
+        ceiling = _gate_ceiling_value(ceilings[name])
+        if ceiling is None:
+            problems.append(
+                f"zh.json gate_semantics.ceilings.{name} "
+                "must be a non-negative integer")
+        else:
+            cfg["ceilings"][str(name)] = ceiling
+
+
+def _expiry_state(value, today):
+    """("ok"|"missing"|"invalid"|"expired", date-text) for an
+    expiry value. Expired is strictly before today: expiring
+    today still holds, like the flaky quarantine."""
+    text = str(value or "").strip().strip(".,;)\"'")
+    if not text:
+        return "missing", ""
+    try:
+        expiry = datetime.date.fromisoformat(text)
+    except ValueError:
+        return "invalid", text
+    return ("expired" if expiry < today else "ok"), text
+
+
+def _expiry_finding(label, value, today, fails, missing, hint):
+    """Route one expiry to fails (expired/invalid, always) or
+    missing (absent; severity is the repo's config choice)."""
+    state, text = _expiry_state(value, today)
+    if state == "missing":
+        missing.append(f"{label} has no expiry date "
+                       f"({_SUPPRESSION_RULE}: {hint})")
+    elif state == "invalid":
+        fails.append(f"{label} expiry '{text}' is not a "
+                     f"YYYY-MM-DD date ({_SUPPRESSION_RULE})")
+    elif state == "expired":
+        fails.append(f"{label} expired {text} - fix the debt, "
+                     "remove the suppression, or renew it with "
+                     f"a reason ({_SUPPRESSION_RULE})")
+
+
+def _is_file_line_token(token):
+    """True for a path:line or path:line:col token, judged by
+    splitting on colons - no regex, no backtracking."""
+    parts = token.rstrip(".,;)").split(":")
+    if len(parts) not in (2, 3) or not parts[0]:
+        return False
+    return all(part.isdigit() for part in parts[1:])
+
+
+def _normalize_fingerprint_context(context):
+    """Context with volatile text removed: line numbers (bare
+    and file:line), dates/timestamps and hex hashes never enter
+    a fingerprint, and whitespace collapses, so moving or
+    re-indenting code keeps the same fingerprint."""
+    text = str(context or "")
+    # Location is volatile as a whole: file:line and bare line
+    # numbers drop out, the code that remains is the identity.
+    text = " ".join(
+        token for token in text.split()
+        if not _is_file_line_token(token))
+    text = _FINGERPRINT_LINE_RE.sub("", text)
+    text = _FINGERPRINT_DATE_RE.sub("<date>", text)
+    text = _FINGERPRINT_HASH_RE.sub("<hash>", text)
+    return " ".join(text.split())
+
+
+def _baseline_fingerprint(check, file, rule, context=""):
+    """Stable identity of one grandfathered finding:
+    sha256 over check/file/rule/normalized context. No line
+    number, no count, no reason, no expiry - editing those, or
+    moving the code within the file, keeps the fingerprint."""
+    normalized_file = str(file).replace("\\", "/")
+    if normalized_file.startswith("./"):
+        normalized_file = normalized_file[2:]
+    payload = "\0".join((
+        str(check), normalized_file, str(rule),
+        _normalize_fingerprint_context(context)))
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return f"sha256:{digest[:16]}"
+
+
+def _baseline_entry_fingerprint(entry):
+    check, file, rule = _baseline_entry_key(entry)
+    return _baseline_fingerprint(
+        check, file, rule, entry.get("context", ""))
+
+
+def _gate_source_files():
+    """Whole-repo sources for the inline scan. Test sources are
+    excluded: fixtures deliberately contain suppression shapes
+    as data, and grading them would punish the suite for
+    testing the gate; zh suppressions still grades a test file
+    the diff touches."""
+    found = []
+    skip = _ARCH_SKIP_DIRS_LOWER | set(_AGENT_DIRS)
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in skip]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if pathlib.PurePosixPath(rel).suffix.lower() \
+                    not in _SUPPRESSION_SUFFIXES:
+                continue
+            if rel in _VENDORED_TOOL_FILES or rel.startswith(
+                    _SUPPRESSION_SKIP_PREFIXES) \
+                    or _is_test_source(rel):
+                continue
+            found.append(rel)
+    return sorted(found)
+
+
+def _inline_suppression_scope(lines, lineno, window=1):
+    """Text an expiry token may live in: the suppression line,
+    the comment block directly above it (reason line plus
+    expiry line), and (SuppressMessage) the attribute window
+    below."""
+    start = max(lineno - 3, 0)
+    return "\n".join(lines[start:lineno - 1 + window])
+
+
+def _py_inline_suppressions(path, lines):
+    records = []
+    for lineno, comment in sorted(
+            _comment_text_by_line(path).items()):
+        labels = []
+        if _MYPY_IGNORE_ERRORS_RE.search(comment):
+            labels.append("# mypy: ignore-errors")
+        if _NOQA_RE.search(comment):
+            labels.append("# noqa")
+        if _TYPE_IGNORE_RE.search(comment):
+            labels.append("type ignore")
+        if _NOSONAR_RE.search(comment):
+            labels.append("NOSONAR")
+        records.extend(
+            (lineno, label,
+             _inline_suppression_scope(lines, lineno))
+            for label in labels)
+    return records
+
+
+def _cs_inline_suppressions(lines):
+    records = []
+    for lineno, line in enumerate(lines, 1):
+        if _PRAGMA_DISABLE_RE.match(line):
+            records.append(
+                (lineno, "#pragma warning disable",
+                 _inline_suppression_scope(lines, lineno)))
+        if _SUPPRESS_MESSAGE_RE.search(line):
+            records.append(
+                (lineno, "SuppressMessage",
+                 _inline_suppression_scope(lines, lineno, 4)))
+        match = _NOSONAR_RE.search(line)
+        if match and "//" in line[:match.start()]:
+            records.append(
+                (lineno, "NOSONAR",
+                 _inline_suppression_scope(lines, lineno)))
+    return records
+
+
+def _js_inline_suppressions(lines):
+    records = []
+    for lineno, line in enumerate(lines, 1):
+        scope = _inline_suppression_scope(lines, lineno)
+        match = _ESLINT_DISABLE_RE.search(line)
+        if match and _in_js_comment(line, match.start()):
+            records.append(
+                (lineno, "eslint/stylelint disable", scope))
+        match = _TS_SUPPRESSION_RE.search(line)
+        if match and _in_js_comment(line, match.start()):
+            kind = next((k for k in _TS_KINDS
+                         if line[match.end():].startswith(k)),
+                        None)
+            if kind is not None:
+                records.append((lineno, f"@ts-{kind}", scope))
+        match = _NOSONAR_RE.search(line)
+        if match and _in_js_comment(line, match.start()):
+            records.append((lineno, "NOSONAR", scope))
+    return records
+
+
+def _inline_suppressions(path, lines):
+    suffix = pathlib.Path(path).suffix.lower()
+    if suffix in _PY_SUFFIXES:
+        return _py_inline_suppressions(path, lines)
+    if suffix in _CS_SUFFIXES:
+        return _cs_inline_suppressions(lines)
+    return _js_inline_suppressions(lines)
+
+
+def _gate_inline_findings(today):
+    """(fails, missing, suppressions, files) for inline
+    suppressions across the repo. Reason/blanket grading reuses
+    the diff gate's own problems on every line, so the two
+    gates can never disagree on what a reason is; blanket
+    forms fail outright, a missing reason follows the config
+    severity, and expiry is graded here."""
+    fails, missing = [], []
+    suppressions = 0
+    files = _gate_source_files()
+    for path in files:
+        try:
+            lines = pathlib.Path(path).read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for problem in _suppression_file_problems(
+                path, set(range(1, len(lines) + 1))):
+            if "blanket" in problem:
+                fails.append(problem)
+            else:
+                missing.append(problem)
+        for lineno, label, scope in _inline_suppressions(
+                path, lines):
+            suppressions += 1
+            match = _ZH_EXPIRES_RE.search(scope)
+            _expiry_finding(
+                f"{path}:{lineno} {label} suppression",
+                match.group(1) if match else "", today,
+                fails, missing,
+                "add zh-expires: YYYY-MM-DD on the line or in "
+                "the comment block above")
+    return fails, missing, suppressions, len(files)
+
+
+def _gate_baseline_entry_findings(entries, reasons, today,
+                                  fails, missing):
+    seen_keys = set()
+    seen_fingerprints = {}
+    for entry in entries:
+        shape = _baseline_entry_shape(entry)
+        if shape:
+            fails.append(shape)
+            continue
+        check, file, rule = _baseline_entry_key(entry)
+        label = f"{BASELINE_REL} entry {check} {file} {rule}"
+        if (check, file, rule) in seen_keys:
+            fails.append(f"{label} is a duplicate entry "
+                         f"({_SUPPRESSION_RULE})")
+            continue
+        seen_keys.add((check, file, rule))
+        reason = str(entry.get("reason", "")) or str(
+            reasons.get(f"{check}:{file}:{rule}", ""))
+        if entry.get("count", 0) > 0 and not _is_reason(reason):
+            missing.append(
+                f"{label} has no reason ({_SUPPRESSION_RULE}: "
+                "add \"reason\" to the entry)")
+        if entry.get("count", 0) > 0:
+            _expiry_finding(
+                label, entry.get("expires", ""), today,
+                fails, missing,
+                "add \"expires\": \"YYYY-MM-DD\" to the entry")
+        _gate_fingerprint_findings(
+            entry, label, seen_fingerprints, fails, missing)
+
+
+def _gate_fingerprint_findings(entry, label, seen, fails,
+                               missing):
+    """A declared fingerprint must recompute exactly: a stale
+    or hand-edited one means the entry no longer names the
+    debt it grandfathers. Context without a fingerprint asks
+    for the stamp zh baseline add writes."""
+    declared = str(entry.get("fingerprint", "") or "")
+    computed = _baseline_entry_fingerprint(entry)
+    if declared and declared != computed:
+        fails.append(
+            f"{label} fingerprint {declared} does not match "
+            f"the stable fingerprint {computed} "
+            f"({_SUPPRESSION_RULE}: fingerprints cover "
+            "check/file/rule/context only, never line numbers; "
+            "re-record the entry with zh baseline add)")
+    elif not declared and entry.get("context"):
+        missing.append(
+            f"{label} declares context but no fingerprint "
+            f"({_SUPPRESSION_RULE}: record \"fingerprint\": "
+            f"\"{computed}\")")
+    if declared:
+        if declared in seen:
+            fails.append(
+                f"{label} fingerprint duplicates "
+                f"{seen[declared]} ({_SUPPRESSION_RULE}: the "
+                "same debt recorded twice)")
+        else:
+            seen[declared] = label
+
+
+def _gate_baseline_counts(counts, reasons, expiries, today,
+                          actual, fails, missing):
+    for name in sorted(counts):
+        count = counts[name]
+        if _gate_ceiling_value(count) is None:
+            fails.append(f"{BASELINE_REL} count for {name} is "
+                         f"not a non-negative integer "
+                         f"({_SUPPRESSION_RULE})")
+            continue
+        actual[name] = count
+        if count <= 0:
+            continue
+        if not _is_reason(str(reasons.get(name, ""))):
+            missing.append(
+                f"{BASELINE_REL} {name} baseline has no reason "
+                f"({_SUPPRESSION_RULE}: add \"reasons\": "
+                f"{{\"{name}\": \"why this debt is "
+                "grandfathered\"}})")
+        _expiry_finding(
+            f"{BASELINE_REL} {name} baseline",
+            expiries.get(name, ""), today, fails, missing,
+            f"add \"expiries\": {{\"{name}\": "
+            "\"YYYY-MM-DD\"}}")
+
+
+def _gate_baseline_findings(today):
+    """(fails, missing, actual, total, entries, graded) for
+    baseline.json. actual is the recorded warning debt per
+    check (counts, falling back to entry sums like
+    _baseline_covers); total never double-counts both; graded
+    counts every debt record judged (entries, counts, health
+    pins) so a counts-only baseline is graded, not skipped."""
+    path = pathlib.Path(BASELINE_REL)
+    if not path.is_file():
+        return [], [], {}, 0, 0, 0
+    counts, reasons, entries, error = _parse_baseline_text(
+        path.read_text(encoding="utf-8", errors="ignore"))
+    if error:
+        return ([f"{BASELINE_REL} {error} "
+                 f"({_SUPPRESSION_RULE}: a corrupt baseline "
+                 "grandfathers nothing)"], [], {}, 0, 0, 0)
+    data = _load_baseline_data()
+    expiries = data.get("expiries")
+    expiries = expiries if isinstance(expiries, dict) else {}
+    fails, missing = [], []
+    actual = {}
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(
+                entry.get("count"), int) and not isinstance(
+                entry.get("count"), bool):
+            check = str(entry.get("check", ""))
+            actual[check] = actual.get(check, 0) + entry["count"]
+    _gate_baseline_counts(counts, reasons, expiries, today,
+                          actual, fails, missing)
+    health_pins = data.get("health_pins")
+    if isinstance(health_pins, dict) and health_pins:
+        _expiry_finding(
+            f"{BASELINE_REL} health baseline",
+            expiries.get("health", ""), today, fails, missing,
+            "add \"expiries\": {\"health\": \"YYYY-MM-DD\"} or "
+            "re-run zh baseline bootstrap-health --expires")
+    _gate_baseline_entry_findings(
+        entries, reasons, today, fails, missing)
+    total = sum(counts[name] for name in counts
+                if _gate_ceiling_value(counts[name]) is not None) \
+        if counts else sum(actual.values())
+    graded = len(entries) + len(counts) + (
+        1 if isinstance(health_pins, dict) and health_pins
+        else 0)
+    return fails, missing, actual, total, len(entries), graded
+
+
+def _gate_exemption_findings(today):
+    """(fails, missing, count) for type-exemptions.txt: the
+    reason rule already exists there; expiry joins it as a
+    zh-expires token in the reason comment."""
+    entries, problems = _type_exemptions()
+    fails, missing = [], list(problems)
+    for exempt_path in sorted(entries):
+        if entries[exempt_path] and not _is_reason(
+                entries[exempt_path]):
+            missing.append(
+                f"{TYPE_EXEMPTIONS_REL} exemption {exempt_path} "
+                f"has no reason ({_SUPPRESSION_RULE}: an expiry "
+                "date alone is not a justification)")
+        match = _ZH_EXPIRES_RE.search(entries[exempt_path])
+        _expiry_finding(
+            f"{TYPE_EXEMPTIONS_REL} exemption {exempt_path}",
+            match.group(1) if match else "", today,
+            fails, missing,
+            "add zh-expires: YYYY-MM-DD to the reason comment")
+    return fails, missing, len(entries)
+
+
+def _gate_ceiling_findings(cfg, actual, total):
+    """Hold-the-line: recorded debt above a declared ceiling
+    fails. A ceiling for a check with no recorded debt holds
+    at zero."""
+    fails = []
+    if cfg["max_warnings"] is not None \
+            and total > cfg["max_warnings"]:
+        fails.append(
+            f"hold-the-line: {total} recorded warning(s) in "
+            f"{BASELINE_REL} above gate_semantics.max_warnings "
+            f"ceiling {cfg['max_warnings']} "
+            f"({_SUPPRESSION_RULE}: fix debt or shrink the "
+            "baseline; the ceiling only ratchets down)")
+    for name in sorted(cfg["ceilings"]):
+        ceiling = cfg["ceilings"][name]
+        count = actual.get(name, 0)
+        if count > ceiling:
+            fails.append(
+                f"hold-the-line: {name} recorded warnings "
+                f"{count} above gate_semantics.ceilings "
+                f"ceiling {ceiling} ({_SUPPRESSION_RULE}: fix "
+                f"{name} debt or shrink its baseline; the "
+                "ceiling only ratchets down)")
+    return fails
+
+
+def _gate_base_ceilings(args):
+    """(ceilings, base) recorded at the base ref, or (None,
+    base) when no ceiling is determinable there: no zh.json,
+    no gate_semantics block, or a malformed one. Adoption of
+    the first ceiling is allowed; only raising or removing a
+    recorded one fails."""
+    base, _degraded = _effective_base(args)
+    text = _base_text(base, ZH_JSON_NAME)
+    if text is None:
+        return None, base
+    try:
+        config = json.loads(text)
+    except ValueError:
+        return None, base
+    cfg, problems = _gate_semantics_config(config)
+    if problems or not cfg["declared"]:
+        return None, base
+    ceilings = dict(cfg["ceilings"])
+    if cfg["max_warnings"] is not None:
+        ceilings["max_warnings"] = cfg["max_warnings"]
+    return ceilings, base
+
+
+def _gate_ratchet_findings(args, cfg):
+    """(fails, note): a ceiling may only ratchet down vs the
+    base ref. Raising one, or removing one while the gate
+    stays declared, fails; deleting the whole block is the
+    reviewed opt-out and is visible in the config diff."""
+    current = dict(cfg["ceilings"])
+    if cfg["max_warnings"] is not None:
+        current["max_warnings"] = cfg["max_warnings"]
+    if not current and not cfg["declared"]:
+        return [], ""
+    recorded, base = _gate_base_ceilings(args)
+    if recorded is None:
+        if current:
+            return [], (f"ceiling ratchet not determinable vs "
+                        f"{base} (no ceiling recorded there; "
+                        "first ceiling adopted)")
+        return [], ""
+    fails = []
+    for name in sorted(recorded):
+        before = recorded[name]
+        now = current.get(name)
+        label = ("gate_semantics.max_warnings"
+                 if name == "max_warnings" else
+                 f"gate_semantics.ceilings.{name}")
+        if now is None:
+            fails.append(
+                f"hold-the-line: {label} ceiling {before} "
+                f"recorded at {base} was removed "
+                f"({_SUPPRESSION_RULE}: ceilings only ratchet "
+                "down; restore it or lower it)")
+        elif now > before:
+            fails.append(
+                f"hold-the-line: {label} ceiling raised "
+                f"{before} -> {now} vs {base} "
+                f"({_SUPPRESSION_RULE}: ceilings only ratchet "
+                "down; fix debt instead of raising the line)")
+    return fails, ""
+
+
+def _gate_semantics_relevant(name):
+    return (pathlib.Path(name).suffix.lower()
+            in _SUPPRESSION_SUFFIXES
+            or name in (BASELINE_REL, TYPE_EXEMPTIONS_REL,
+                        ZH_JSON_NAME))
+
+
+def check_gate_semantics(args):
+    """Gate semantics (docs/gate-semantics.md): every standing
+    suppression carries a reason and an expiry, baseline
+    fingerprints are line-number stable, and warning ceilings
+    hold the line and only ratchet down. Opt-in, default off
+    in composites; direct zh gate-semantics always runs."""
+    cfg, problems = _gate_semantics_config()
+    if problems:
+        return result("gate-semantics", "fail",
+                      "; ".join(problems))
+    if getattr(args, "command", None) != "gate-semantics" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "gate-semantics", "skip",
+            "gate semantics not agreed (opt-in, default off); "
+            "declare zh.json gate_semantics to grade it in pr; "
+            + _GATE_POSITION)
+    if not _staged_relevant(args, _gate_semantics_relevant):
+        return result(
+            "gate-semantics", "skip",
+            "no code, baseline, exemptions or zh.json staged "
+            "(whole-repo run still grades gate semantics)")
+    today = datetime.datetime.now(
+        datetime.timezone.utc).date()
+    fails, missing, inline, files = _gate_inline_findings(today)
+    base_fails, base_missing, actual, total, entries, \
+        baseline_graded = _gate_baseline_findings(today)
+    exempt_fails, exempt_missing, exemptions = \
+        _gate_exemption_findings(today)
+    fails += base_fails + exempt_fails
+    missing += base_missing + exempt_missing
+    fails += _gate_ceiling_findings(cfg, actual, total)
+    ratchet_fails, ratchet_note = _gate_ratchet_findings(
+        args, cfg)
+    fails += ratchet_fails
+    graded = inline + baseline_graded + exemptions
+    ceilings = len(cfg["ceilings"]) + (
+        1 if cfg["max_warnings"] is not None else 0)
+    if not graded and not ceilings and not fails \
+            and not missing:
+        return result(
+            "gate-semantics", "skip",
+            "no inline suppressions, baseline entries, type "
+            "exemptions or ceilings to grade; "
+            + _GATE_POSITION)
+    if cfg["missing"] == "fail":
+        fails += missing
+        missing = []
+    summary = (
+        f"{inline} inline suppression(s) in {files} file(s), "
+        f"{entries} baseline entr"
+        f"{'y' if entries == 1 else 'ies'}, {exemptions} type "
+        f"exemption(s), {total} recorded warning(s), "
+        f"{ceilings} ceiling(s) ({_SUPPRESSION_RULE})")
+    if ratchet_note:
+        summary += f"; {ratchet_note}"
+    parts = (fails + missing)[:20]
+    extra = len(fails) + len(missing) - 20
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    parts.append(summary)
+    if fails:
+        return result("gate-semantics", "fail",
+                      "; ".join(parts))
+    if missing:
+        return result("gate-semantics", "warn",
+                      "; ".join(parts))
+    parts.insert(0, "gate semantics hold: every suppression "
+                    "carries a reason and a live expiry")
+    return result("gate-semantics", "pass", "; ".join(parts))
 
 
 
@@ -9660,6 +10343,7 @@ _DIFF_WHOLE_REPO_CHECKS = {
     "tags", "ci", "git", "drift", "agent-config", "docs-drift",
     "licenses", "deadcode", "complexity", "flaky", "packaging",
     "deps", "types", "health", "sast", "arch", "migrations",
+    "gate-semantics",
 }
 
 
@@ -9700,6 +10384,9 @@ def _diff_relevant(check, changed):
                    PACKAGE_JSON, PYPROJECT_TOML, "requirements")
         return any(name.endswith(CSPROJ_SUFFIX)
                    or any(marker in name for marker in markers)
+                   for name in names)
+    if check == "gate-semantics":
+        return any(_gate_semantics_relevant(name)
                    for name in names)
     suffixes = _DIFF_SUFFIXES.get(check, ())
     markers = _DIFF_MARKERS.get(check, ())
@@ -9779,6 +10466,7 @@ GRANULAR = {
     "skill-scan": check_skill_scan,
     "arch": check_arch,
     "migrations": check_migrations,
+    "gate-semantics": check_gate_semantics,
 }
 
 COMPOSITES = {
@@ -9786,7 +10474,7 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],
@@ -16808,6 +17496,7 @@ def _build_parser():
                     "PyPI (default gate is offline; ZH_ONLINE=1 "
                     "does the same)")
     ap.add_argument("--reason", help="baseline add: why this debt is grandfathered (required)")
+    ap.add_argument("--expires", help="baseline add/bootstrap-health: expiry date YYYY-MM-DD for the grandfathered debt (zh gate-semantics)")
     ap.add_argument("--base", help="base ref to diff against - review-pack: branch, tag or commit SHA (default HEAD; use the target branch for PR review); health: base for changed-pin grading (default merge-base origin/Dev, else HEAD)")
     ap.add_argument("--out", help="review-pack: pack output path (default .slopthreshold/review-pack.md)")
     ap.add_argument("--max-bytes", type=int, help="review-pack: diff byte cap (default 60000)")

@@ -28,6 +28,8 @@
   href: architecture.md
 - name: Migration safety
   href: migrations.md
+- name: Gate semantics (hold-the-line)
+  href: gate-semantics.md
 - name: Direction-aware CI
   href: ci-direction.md
 - name: Troubleshooting
