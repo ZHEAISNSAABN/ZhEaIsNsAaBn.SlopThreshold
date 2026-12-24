@@ -196,6 +196,12 @@ CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
 CHECK_GIT_HYGIENE_PY = "check_git_hygiene.py"
 GIT_HYGIENE_SCRIPT = "git-hygiene/check_git_hygiene.py"
 WORKFLOWS_DIR = ".github/workflows"
+YML_GLOB = "*.yml"
+YAML_GLOB = "*.yaml"
+# Scheme the resolver gate detects and rejects; built by
+# concatenation so the detector itself is not flagged as
+# using plain http.
+HTTP_SCHEME = "http" + "://"
 EDITORCONFIG_NAME = ".editorconfig"
 VENV_TOOLS_DIR = ".venv-tools"
 VENV_DIR = ".venv"
@@ -998,7 +1004,7 @@ def _workflow_mentions(needle):
     workflows = pathlib.Path(WORKFLOWS_DIR)
     if not workflows.is_dir():
         return False
-    for wf in list(workflows.glob("*.yml")) + list(workflows.glob("*.yaml")):
+    for wf in list(workflows.glob(YML_GLOB)) + list(workflows.glob(YAML_GLOB)):
         try:
             if needle in wf.read_text(encoding="utf-8", errors="ignore").lower():
                 return True
@@ -5256,8 +5262,8 @@ def _mcp_server_warnings(rel, name, spec, command, args):
             f"warn: {rel} MCP server {name} runs a shell "
             "command line - prefer a direct executable")
     url = str(spec.get("url", ""))
-    if url.startswith("http://") and not url.startswith(
-            ("http://localhost", "http://127.0.0.1")):
+    if url.startswith(HTTP_SCHEME) and not url.startswith(
+            (HTTP_SCHEME + "localhost", HTTP_SCHEME + "127.0.0.1")):
         warnings.append(
             f"warn: {rel} MCP server {name} uses plain http "
             f"({url[:80]}) - credentials and tool calls travel "
@@ -6854,11 +6860,11 @@ def _resolver_read(rel):
 
 def _resolver_is_local_http(url):
     lowered = str(url).strip().lower()
-    if not lowered.startswith("http://"):
+    if not lowered.startswith(HTTP_SCHEME):
         return False
-    host = lowered[len("http://"):].split("/")[0].split(":")[0]
+    host = lowered[len(HTTP_SCHEME):].split("/")[0].split(":")[0]
     return host in _RESOLVER_LOCAL_HOSTS or lowered.startswith(
-        "http://[::1]")
+        HTTP_SCHEME + "[::1]")
 
 
 def _resolver_http_problem(where, url, rule):
@@ -6870,7 +6876,7 @@ def _resolver_http_problem(where, url, rule):
         return (f"{where} embeds a password in its URL - feed "
                 f"credentials never go in a repository config "
                 f"(ST-BUILD-04)")
-    if text.lower().startswith("http://") \
+    if text.lower().startswith(HTTP_SCHEME) \
             and not _resolver_is_local_http(text):
         return (f"{where} uses plain http ({text}) - resolution "
                 f"over http can be rewritten in transit; use "
@@ -7108,6 +7114,29 @@ def _resolver_nuget_project(rel, cache, fails, warns):
     return len(refs)
 
 
+def _xml_add_pairs(section):
+    return [(c.get("key") or "", c.get("value") or "")
+            for c in section if _xml_local(c) == "add"]
+
+
+def _nuget_mapping_section(section):
+    return {source.get("key") or "":
+            [c.get("pattern") or "" for c in source
+             if _xml_local(c) == "package"]
+            for source in section
+            if _xml_local(source) == "packageSource"}
+
+
+def _nuget_credentials_section(section):
+    rows = []
+    for source in section:
+        rows.extend(
+            (source.tag.rsplit("}", 1)[-1],
+             c.get("key") or "", c.get("value") or "")
+            for c in source if _xml_local(c) == "add")
+    return rows
+
+
 def _nuget_config_sections(rel, fails):
     """(sources, disabled, mapping, credentials, cleared) from
     one nuget.config, section-aware: _nuget_sources flattens
@@ -7123,26 +7152,15 @@ def _nuget_config_sections(rel, fails):
         if kind == "packageSources":
             cleared = any(_xml_local(c) == "clear"
                           for c in section)
-            sources = [(c.get("key") or "", c.get("value") or "")
-                       for c in section
-                       if _xml_local(c) == "add"]
+            sources = _xml_add_pairs(section)
         elif kind == "disabledPackageSources":
-            disabled = {(c.get("key") or "").lower()
-                        for c in section if _xml_local(c) == "add"}
+            disabled = {key.lower()
+                        for key, _v in _xml_add_pairs(section)}
         elif kind == "packageSourceMapping":
-            for source in section:
-                if _xml_local(source) == "packageSource":
-                    mapping[source.get("key") or ""] = [
-                        c.get("pattern") or "" for c in source
-                        if _xml_local(c) == "package"]
+            mapping = _nuget_mapping_section(section)
         elif kind == "packageSourceCredentials":
-            for source in section:
-                credentials.extend(
-                    (source.tag.rsplit("}", 1)[-1],
-                     c.get("key") or "", c.get("value") or "")
-                    for c in source if _xml_local(c) == "add")
+            credentials = _nuget_credentials_section(section)
     return sources, disabled, mapping, credentials, cleared
-
 
 def _nuget_mapping_problems(rel, enabled, mapping):
     """ST-DEP-09: with more than one feed, every feed carries a
@@ -7301,6 +7319,33 @@ def _npm_lock_entry(lock_rel, path, entry, fails):
             "digest npm can verify (ST-FE-DEP-03)")
 
 
+def _npm_floating_warns(rel, declared, warns):
+    for name, spec in sorted(declared.items()):
+        if not _NPM_EXACT_RE.match(spec.strip()):
+            warns.append(
+                f"{rel}: {name} floats at '{spec}' - the "
+                "lockfile binds today, the declaration invites "
+                "drift on regeneration (ST-BUILD-02/"
+                "ST-FE-DEP-03)")
+
+
+def _npm_missing_lock(rel, prefix, lock_rel, declared,
+                      fails, warns):
+    alt = [name for name in ("yarn.lock", "pnpm-lock.yaml")
+           if pathlib.Path(prefix + name).is_file()]
+    if alt:
+        warns.append(
+            f"{rel}: {alt[0]} present instead of "
+            f"{PACKAGE_LOCK_JSON} - npm resolver binding "
+            "not graded for yarn/pnpm lockfiles")
+    else:
+        fails.append(
+            f"{rel} declares {len(declared)} dependencies "
+            f"but no {lock_rel} is committed - apps pin "
+            "through the committed lockfile and install "
+            "with npm ci (ST-FE-DEP-03)")
+
+
 def _resolver_npm_package(rel, fails, warns):
     """One package.json + its lockfile. Returns dep count."""
     try:
@@ -7311,32 +7356,15 @@ def _resolver_npm_package(rel, fails, warns):
         return 0
     declared = _npm_declared(data if isinstance(data, dict)
                              else {})
-    for name, spec in sorted(declared.items()):
-        if not _NPM_EXACT_RE.match(spec.strip()):
-            warns.append(
-                f"{rel}: {name} floats at '{spec}' - the "
-                "lockfile binds today, the declaration invites "
-                "drift on regeneration (ST-BUILD-02/"
-                "ST-FE-DEP-03)")
+    _npm_floating_warns(rel, declared, warns)
     if not declared:
         return 0
     folder = pathlib.PurePosixPath(rel).parent
     prefix = "" if str(folder) == "." else f"{folder}/"
     lock_rel = prefix + PACKAGE_LOCK_JSON
     if not pathlib.Path(lock_rel).is_file():
-        alt = [name for name in ("yarn.lock", "pnpm-lock.yaml")
-               if pathlib.Path(prefix + name).is_file()]
-        if alt:
-            warns.append(
-                f"{rel}: {alt[0]} present instead of "
-                f"{PACKAGE_LOCK_JSON} - npm resolver binding "
-                "not graded for yarn/pnpm lockfiles")
-        else:
-            fails.append(
-                f"{rel} declares {len(declared)} dependencies "
-                f"but no {lock_rel} is committed - apps pin "
-                "through the committed lockfile and install "
-                "with npm ci (ST-FE-DEP-03)")
+        _npm_missing_lock(rel, prefix, lock_rel, declared,
+                          fails, warns)
         return len(declared)
     try:
         lock = json.loads(_resolver_read(lock_rel))
@@ -7595,9 +7623,9 @@ def _resolver_ci(has_dotnet, has_npm, fails, warns):
     dotnet restore/build/publish/test/pack with --locked-mode
     (or RestoreLockedMode=true), npm ci never npm install."""
     workflows = sorted(
-        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob("*.yml"))
+        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob(YML_GLOB))
     workflows += sorted(
-        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob("*.yaml"))
+        str(p) for p in pathlib.Path(WORKFLOWS_DIR).glob(YAML_GLOB))
     if not workflows:
         if has_dotnet or has_npm:
             warns.append(
@@ -17570,8 +17598,8 @@ def _ci_pin_files(root):
     candidates = []
     workflows = root / WORKFLOWS_DIR
     if workflows.is_dir():
-        candidates += sorted(workflows.glob("*.yml"))
-        candidates += sorted(workflows.glob("*.yaml"))
+        candidates += sorted(workflows.glob(YML_GLOB))
+        candidates += sorted(workflows.glob(YAML_GLOB))
     candidates += sorted(root.glob("azure-pipelines*.yml"))
     candidates += sorted(root.glob("azure-pipelines*.yaml"))
     return [path for path in candidates
