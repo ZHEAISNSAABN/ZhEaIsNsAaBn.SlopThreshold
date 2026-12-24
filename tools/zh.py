@@ -388,6 +388,17 @@ def _zh_config_state():
     return {}, "", None
 
 
+def _enum_shape_error(config):
+    """Enum-valued zh.json keys must hold a known value, or ""."""
+    for key, allowed in (("pr_attribution", ("warn", "block", "allow")),
+                         ("hook_scope", ("diff", "whole-file"))):
+        value = config.get(key)
+        if value is not None and value not in allowed:
+            choices = " or ".join(f'"{item}"' for item in allowed)
+            return f"zh.json {key} must be {choices}"
+    return ""
+
+
 def _zh_config_shape_error(config):
     """Wrong-shape zh.json is a parse error, not a config.
 
@@ -409,13 +420,9 @@ def _zh_config_shape_error(config):
         value = config.get(key)
         if value is not None and not isinstance(value, bool):
             return f"zh.json {key} must be true or false"
-    pr_attribution = config.get("pr_attribution")
-    if pr_attribution is not None and pr_attribution not in (
-            "warn", "block", "allow"):
-        return 'zh.json pr_attribution must be "warn", "block" or "allow"'
-    hook_scope = config.get("hook_scope")
-    if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
-        return 'zh.json hook_scope must be "diff" or "whole-file"'
+    enum_error = _enum_shape_error(config)
+    if enum_error:
+        return enum_error
     format_error = _format_shape_error(config.get("format"))
     if format_error:
         return format_error

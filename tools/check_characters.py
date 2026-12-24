@@ -691,6 +691,28 @@ def _changed_only(changed, f):
     return changed.get(rel.as_posix(), set())
 
 
+def _scan_entry(f, args, changed):
+    """(path, analysis) for one file, or None when not scanned."""
+    ext = f.suffix.lower()
+    only = _changed_only(changed, f) if args.changed_lines_file else None
+    artifact = _has_crlf(f) and _crlf_checkout_artifact(f)
+    if ext not in TEXT_EXTS and f.name != ".editorconfig":
+        # Outside the char-scan set, git still treats the file as
+        # text when it has no NUL bytes - ST-FMT-16 applies to it.
+        if not looks_like_text(f):
+            return None
+        return (str(f), final_newline_analysis(
+            f, only_lines=only, crlf_artifact=artifact))
+    kind = "code" if ext in CODE_EXTS else "content"
+    conventions = () if args.no_message_conventions \
+        else CONVENTION_MESSAGE_GLOBS
+    return (str(f), analyze_file(
+        f, kind, args.language, _is_allowed(f, args.allow),
+        only_lines=only,
+        message_file=_is_allowed(f, (*args.message_file, *conventions)),
+        crlf_artifact=artifact))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="ST-FMT-13/14/15 character check")
     ap.add_argument("paths", nargs="*", default=["."])
@@ -721,29 +743,10 @@ def main(argv=None):
     per_file = []
     checked = 0
     for f in iter_files(args.paths):
-        ext = f.suffix.lower()
-        only = _changed_only(changed, f) if args.changed_lines_file else None
-        if ext not in TEXT_EXTS and f.name != ".editorconfig":
-            # Outside the char-scan set, git still treats the file as
-            # text when it has no NUL bytes - ST-FMT-16 applies to it.
-            if looks_like_text(f):
-                checked += 1
-                per_file.append((str(f), final_newline_analysis(
-                    f, only_lines=only,
-                    crlf_artifact=_has_crlf(f)
-                    and _crlf_checkout_artifact(f))))
-            continue
-        checked += 1
-        kind = "code" if ext in CODE_EXTS else "content"
-        conventions = () if args.no_message_conventions \
-            else CONVENTION_MESSAGE_GLOBS
-        per_file.append((str(f), analyze_file(
-            f, kind, args.language, _is_allowed(f, args.allow),
-            only_lines=only,
-            message_file=_is_allowed(
-                f, (*args.message_file, *conventions)),
-            crlf_artifact=_has_crlf(f)
-            and _crlf_checkout_artifact(f))))
+        entry = _scan_entry(f, args, changed)
+        if entry is not None:
+            checked += 1
+            per_file.append(entry)
     lines, failed = summarize(per_file, checked, args.strict)
     for line in lines:
         print(line)
