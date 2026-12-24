@@ -19,7 +19,11 @@ Output is grouped counts with examples, never one line per character.
 Exit 1 when an ERROR bucket is non-empty (or, with --strict, on WARN).
 
 Usage: check_characters.py [--allow GLOB ...] [--language CODE ...]
-       [--strict] [PATH ...]
+       [--message-file GLOB ...] [--strict] [PATH ...]
+--message-file declares localization/message files: language letters
+there are INFO (ST-FMT-15), while invisible and typographic
+characters still error - narrower than --allow, which also exempts
+typographic checks.
 With no PATH, scans the current directory tree. In a git repository the
 scan follows git ls-files (tracked plus untracked-not-ignored), so
 generated and gitignored files are never scanned; outside git a skip
@@ -133,7 +137,8 @@ def _mixed_script_tokens(line):
     return hits
 
 
-def analyze_file(path, kind, languages=(), allowed=False, only_lines=None):
+def analyze_file(path, kind, languages=(), allowed=False, only_lines=None,
+                 message_file=False):
     """Bucket counts and examples for one file.
 
     Returns {"errors": [...], "buckets": Counter, "language": Counter,
@@ -156,7 +161,8 @@ def analyze_file(path, kind, languages=(), allowed=False, only_lines=None):
     for code in languages:
         declared |= LANGUAGE_SCRIPTS.get(code.lower(), set())
     ctx = {"result": result, "path": path, "kind": kind,
-           "declared": declared, "allowed": allowed}
+           "declared": declared, "allowed": allowed,
+           "message_file": message_file}
     lines = text.split("\n")
     has_conflict_side = any(_conflict_side(line) for line in lines)
     for lineno, line in enumerate(lines, 1):
@@ -359,7 +365,8 @@ def _scan_language(ctx, lineno, col, ch):
     result = ctx["result"]
     script = script_of(ch)
     result["language"][script] += 1
-    declared_content = ctx["kind"] == "content" and script in ctx["declared"]
+    declared_content = ctx.get("message_file") or (
+        ctx["kind"] == "content" and script in ctx["declared"])
     key = "language_declared" if declared_content else "language"
     if key == "language":
         result["language_warn"][script] += 1
@@ -588,6 +595,23 @@ def _read_cli_json_file(raw_path):
     return path.read_text(encoding="utf-8")
 
 
+def _changed_only(changed, f):
+    """Changed lines for f, or empty set when f is untouched.
+
+    Keys arrive repo-relative from zh while a directory scan yields
+    absolute paths (git ls-files under a resolved root); matching
+    only the literal string made every file look untouched - or,
+    with no map at all, graded the whole repo in diff mode."""
+    for key in (str(f), f.as_posix()):
+        if key in changed:
+            return changed[key]
+    try:
+        rel = f.resolve().relative_to(pathlib.Path.cwd().resolve())
+    except (OSError, ValueError):
+        return set()
+    return changed.get(rel.as_posix(), set())
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="ST-FMT-13/14/15 character check")
     ap.add_argument("paths", nargs="*", default=["."])
@@ -595,6 +619,10 @@ def main(argv=None):
                     help="glob of files exempt from typographic/language checks (ST-FMT-15)")
     ap.add_argument("--language", action="append", default=[],
                     help="declared content language code, e.g. ar (repeatable)")
+    ap.add_argument("--message-file", action="append", default=[],
+                    help="glob of localization/message files: language "
+                         "letters are INFO there (ST-FMT-15), invisible "
+                         "and typographic still error")
     ap.add_argument("--strict", action="store_true",
                     help="fail on WARN buckets too, not only ERROR buckets")
     ap.add_argument("--changed-lines-file",
@@ -605,12 +633,13 @@ def main(argv=None):
     if args.changed_lines_file:
         import json as _json
         raw = _json.loads(_read_cli_json_file(args.changed_lines_file))
-        changed = {path: set(lines) for path, lines in raw.items()}
+        changed = {path.replace("\\", "/"): set(lines)
+                   for path, lines in raw.items()}
     per_file = []
     checked = 0
     for f in iter_files(args.paths):
         ext = f.suffix.lower()
-        only = changed.get(str(f), set()) if args.changed_lines_file else None
+        only = _changed_only(changed, f) if args.changed_lines_file else None
         if ext not in TEXT_EXTS and f.name != ".editorconfig":
             # Outside the char-scan set, git still treats the file as
             # text when it has no NUL bytes - ST-FMT-16 applies to it.
@@ -621,9 +650,10 @@ def main(argv=None):
             continue
         checked += 1
         kind = "code" if ext in CODE_EXTS else "content"
-        per_file.append((str(f), analyze_file(f, kind, args.language,
-                                              _is_allowed(f, args.allow),
-                                              only_lines=only)))
+        per_file.append((str(f), analyze_file(
+            f, kind, args.language, _is_allowed(f, args.allow),
+            only_lines=only,
+            message_file=_is_allowed(f, args.message_file))))
     lines, failed = summarize(per_file, checked, args.strict)
     for line in lines:
         print(line)

@@ -3,7 +3,16 @@
 
 Granular commands (one concern each; CI runs these in parallel jobs):
   zh tags        validate style-guide OVERRIDE/BYPASS tags
-  zh chars       human-characters check (ST-FMT-13/14/15/16/17/18)
+  zh chars       human-characters check (ST-FMT-13/14/15/16/17/18);
+                 zh chars <file>... grades only those files,
+                 --diff only changed files/lines vs HEAD
+  zh pr-description
+                 PR-description AI-attribution footer check
+                 (ST-GIT-10): zh pr-description [body-file|-],
+                 else the GitHub event payload; warns by default,
+                 zh.json "pr_attribution": "block" fails it where
+                 visible attribution is a cost (shared/employer
+                 repos), "allow" passes it explicitly
   zh git         repository hygiene check (ST-GIT-04..09)
   zh ci          CI config check (ST-SEC-15: no inline keys/hosts/tokens)
   zh hook        AI-agent edit hook: route checks by edited file, exit 2 with findings
@@ -378,7 +387,8 @@ def _zh_config_shape_error(config):
     character, silently misapplying exemptions."""
     if not isinstance(config, dict):
         return f"zh.json must be a JSON object, got {type(config).__name__}"
-    for key in ("chars_allow", "languages", "drift_args"):
+    for key in ("chars_allow", "languages", "drift_args",
+                "message_files"):
         value = config.get(key)
         if value is not None and not (
                 isinstance(value, list)
@@ -389,6 +399,10 @@ def _zh_config_shape_error(config):
         value = config.get(key)
         if value is not None and not isinstance(value, bool):
             return f"zh.json {key} must be true or false"
+    pr_attribution = config.get("pr_attribution")
+    if pr_attribution is not None and pr_attribution not in (
+            "warn", "block", "allow"):
+        return 'zh.json pr_attribution must be "warn", "block" or "allow"'
     hook_scope = config.get("hook_scope")
     if hook_scope is not None and hook_scope not in ("diff", "whole-file"):
         return 'zh.json hook_scope must be "diff" or "whole-file"'
@@ -1336,14 +1350,52 @@ def _diff_scope_active(args):
     return bool(args.staged or getattr(args, "diff", False))
 
 
+def _explicit_char_files(args):
+    """Files named on the command line: zh chars <file>...
+
+    The shared parser parks positionals in kind/msg_file/hook_files;
+    composites pass none. Ignoring them scanned the whole repo when
+    the caller asked for two files (consumer feedback 2026-12-24)."""
+    if getattr(args, "command", None) != "chars":
+        return []
+    named = [getattr(args, "kind", None),
+             getattr(args, "msg_file", None),
+             *(getattr(args, "hook_files", None) or [])]
+    return [name for name in named if name]
+
+
 def check_chars(args):
-    """ST-FMT-13/14/15: human characters only (staged files in pre-commit)."""
+    """ST-FMT-13/14/15: human characters only (staged files in
+    pre-commit, named files when given, changed files in --diff)."""
     script = find_tool(CHECK_CHARACTERS_PY, HUMAN_CHARACTERS_SCRIPT)
     if not script:
         return result("chars", "skip", "chars tool not installed yet")
-    targets = staged_files() if args.staged else ["."]
-    if args.staged and not targets:
-        return result("chars", "skip", "nothing staged")
+    explicit = _explicit_char_files(args)
+    if explicit:
+        missing = [name for name in explicit
+                   if not pathlib.Path(name).is_file()]
+        if missing:
+            return result("chars", "fail",
+                          "named file(s) not found: "
+                          + ", ".join(missing[:5]))
+        targets = explicit
+    elif args.staged:
+        targets = staged_files()
+        if not targets:
+            return result("chars", "skip", "nothing staged")
+    elif _diff_scope_active(args):
+        # Diff scope grades the change, never the repo: target the
+        # changed files themselves. Scanning "." with an empty or
+        # path-mismatched changed-lines map failed repo-wide on
+        # pre-existing BOMs/smart quotes in untouched files.
+        changed = _changed_lines(False)
+        targets = sorted(name for name, lines in changed.items()
+                         if lines and pathlib.Path(name).is_file())
+        if not targets:
+            return result("chars", "skip",
+                          "no changed files vs HEAD (diff scope)")
+    else:
+        targets = ["."]
     cmd, tmp, index_dir = _chars_cmd(args, script, targets)
     try:
         code, out = run(cmd)
@@ -1359,7 +1411,8 @@ def _chars_cmd(args, script, targets):
     """(cmd, temp_json, index_dir) for the chars checker, diff-scoped
     to changed lines when hook scoping is active."""
     cmd = [sys.executable, str(script), *targets,
-           *_chars_allow_args(), *_chars_language_args()]
+           *_chars_allow_args(), *_chars_language_args(),
+           *_chars_message_args()]
     tmp = None
     index_dir = None
     if args.staged:
@@ -1376,7 +1429,8 @@ def _chars_cmd(args, script, targets):
         # No readable staged file: point at the empty export dir so
         # the checker never falls back to scanning the working tree.
         cmd = [sys.executable, str(script), *(paths or [index_dir]),
-               *_chars_allow_args(), *_chars_language_args()]
+               *_chars_allow_args(), *_chars_language_args(),
+               *_chars_message_args()]
         scoped = {str(pathlib.Path(index_dir) / p): ls
                   for p, ls in kept.items() if ls}
         if scoped:
@@ -1386,9 +1440,12 @@ def _chars_cmd(args, script, targets):
         return cmd, tmp, index_dir
     if _diff_scope_active(args):
         changed = _changed_lines(args.staged)
-        if changed:
-            tmp = _write_temp_json({p: sorted(ls) for p, ls in changed.items()})
-            cmd += ["--changed-lines-file", tmp]
+        # Always pass the map in diff scope: no map means whole-file
+        # grading, which is exactly the repo-wide failure diff mode
+        # exists to prevent.
+        tmp = _write_temp_json({p: sorted(ls)
+                                for p, ls in changed.items()})
+        cmd += ["--changed-lines-file", tmp]
     return cmd, tmp, index_dir
 
 
@@ -4909,6 +4966,85 @@ def cmd_pdf():
     code, out = run(cmd)
     print(out.strip())
     return code
+
+
+
+# --- PR-description attribution (zh pr-description, ST-GIT-10) -----
+# Commit trailers are zh msg territory; PR descriptions are where
+# tools append "Generated with ..." footers that prompt instructions
+# fail to stop. The guide recognizes the footer by default; repos
+# where visible attribution is a cost (shared/employer) set
+# zh.json "pr_attribution": "block" and the line fails the gate.
+_PR_ATTRIBUTION_RES = (
+    re.compile(r"generated (with|by)\b", re.IGNORECASE),
+    re.compile(r"^(co-authored-by|assisted-by|generated-by|"
+               r"made-with)\s*:", re.IGNORECASE),
+    re.compile(r"created (with|by) (claude|copilot|chatgpt|codex|"
+               r"cursor|gemini|aider)\b", re.IGNORECASE),
+)
+
+
+def _pr_attribution_lines(body):
+    """(lineno, text) of AI-attribution lines in a PR body."""
+    hits = []
+    for lineno, line in enumerate(body.splitlines(), 1):
+        stripped = line.strip().lstrip("\U0001F916").strip()
+        if _is_pr_footer(stripped) or any(
+                pattern.search(stripped)
+                for pattern in _PR_ATTRIBUTION_RES):
+            hits.append((lineno, stripped[:80]))
+    return hits
+
+
+def _pr_body(args):
+    """(body, source) from a named file, stdin, or the GitHub
+    event payload; (None, reason) when no body is reachable."""
+    named = getattr(args, "kind", None) or getattr(args, "msg_file", None)
+    if named == "-":
+        return sys.stdin.read(), "stdin"
+    if named:
+        path = pathlib.Path(named)
+        if not path.is_file():
+            return None, f"body file not found: {named}"
+        return path.read_text(encoding="utf-8", errors="ignore"), named
+    event = os.environ.get("GITHUB_EVENT_PATH")
+    if event and pathlib.Path(event).is_file():
+        try:
+            payload = json.loads(pathlib.Path(event).read_text(
+                encoding="utf-8", errors="ignore"))
+        except ValueError:
+            return None, "GitHub event payload does not parse"
+        body = (payload.get("pull_request") or {}).get("body")
+        if isinstance(body, str):
+            return body, "GitHub event payload"
+        return None, "GitHub event payload carries no PR body"
+    return None, ("no PR body source - pass a body file "
+                  "(zh pr-description <file> or - for stdin) or run "
+                  "in CI where GITHUB_EVENT_PATH is set")
+
+
+def check_pr_description(args):
+    """ST-GIT-10: AI-attribution lines in the PR description."""
+    body, source = _pr_body(args)
+    if body is None:
+        return result("pr-description", "skip", source)
+    hits = _pr_attribution_lines(body)
+    if not hits:
+        return result("pr-description", "pass",
+                      f"no AI-attribution line in PR description "
+                      f"({source})")
+    named = "; ".join(f"line {n}: {text}" for n, text in hits[:3])
+    policy = ZH_CONFIG.get("pr_attribution", "warn")
+    if policy == "allow":
+        return result("pr-description", "pass",
+                      f"AI-attribution line present, allowed by "
+                      f"zh.json pr_attribution ({named})")
+    detail = (f"AI-attribution line(s) in PR description "
+              f"(ST-GIT-10): {named} - remove the footer, or set "
+              f'zh.json "pr_attribution": "allow" where visible '
+              f"attribution is welcome")
+    return result("pr-description",
+                  "fail" if policy == "block" else "warn", detail)
 
 
 def check_git(args):
@@ -13954,6 +14090,7 @@ GRANULAR = {
     "coverage": check_coverage,
     "profile": lambda a: check_profile(a),
     "msg": check_msg,
+    "pr-description": check_pr_description,
     "codeql": lambda a: check_codeql(),
     "sast": check_sast,
     "skill-scan": check_skill_scan,
@@ -13971,7 +14108,7 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver", "test-oracle", "config-lint", "iac"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver", "test-oracle", "config-lint", "iac", "pr-description"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],
@@ -18216,7 +18353,8 @@ def _adopt_baseline_step(target, force):
     if script:
         _code, out = run([sys.executable, str(script), ".",
                           *_chars_allow_args(),
-                          *_chars_language_args()], cwd=target)
+                          *_chars_language_args(),
+                          *_chars_message_args()], cwd=target)
         counts["chars"] = _chars_error_count(out)
     if _has_dotnet_project(target) and not shutil.which("dotnet"):
         print("baseline: WARNING dotnet is not installed, so no "
@@ -18357,6 +18495,15 @@ def _chars_language_args():
     return [a for code in ZH_CONFIG.get("languages", []) for a in ("--language", str(code))]
 
 
+def _chars_message_args():
+    """zh.json message_files globs: localization/message files where
+    raw language letters are the content (ST-FMT-15 INFO), while
+    invisible/typographic characters still error. Narrower than
+    chars_allow, which also exempts typographic checks."""
+    return [a for g in ZH_CONFIG.get("message_files", [])
+            for a in ("--message-file", g)]
+
+
 def _hook_changed_lines(files):
     """Changed-line map for edited files, or None for whole-file scope
     (zh.json hook_scope whole-file, or no git diff available)."""
@@ -18379,7 +18526,8 @@ def _hook_chars_finding(files):
     if not script:
         return None
     cmd = [sys.executable, str(script), "--strict", *files,
-           *_chars_allow_args(), *_chars_language_args()]
+           *_chars_allow_args(), *_chars_language_args(),
+           *_chars_message_args()]
     # Judge the edit, not the file history: pre-existing violations on
     # unchanged lines (551 CRLF errors in a touched legacy file) must
     # not block an unrelated edit.

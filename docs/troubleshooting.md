@@ -80,6 +80,12 @@ expected:
 ```
 
 Letters inline in code still warn: move user-facing text to
-localization resources, or record an `OVERRIDE ST-FMT-15` scoped to
-the files that genuinely need them. Generated and gitignored files
-are never scanned.
+localization resources, declare the message files in `zh.json`
+`"message_files"` globs (raw language letters there count as
+expected content, while invisible and typographic characters still
+fail - narrower than `chars_allow`), or record an
+`OVERRIDE ST-FMT-15` scoped to the files that genuinely need them.
+Generated and gitignored files are never scanned. `zh chars
+<file>...` grades only the named files, and `zh check --diff`
+grades only changed files and lines - pre-existing findings in
+untouched files never block a diff.
