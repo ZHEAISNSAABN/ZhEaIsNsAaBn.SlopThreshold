@@ -11272,30 +11272,43 @@ def _iac_dockerfile(rel, text, findings):
 
 
 
+def _iac_env_pairs(rest):
+    pairs = []
+    for token in rest.split():
+        name, sep, value = token.partition("=")
+        if sep and (name[0].isalpha() or name[0] == "_") \
+                and all(c.isalnum() or c == "_" for c in name):
+            pairs.append((name, value))
+    if pairs:
+        return pairs
+    parts = rest.split(None, 1)
+    if len(parts) == 2:
+        name = parts[0]
+        if (name[0].isalpha() or name[0] == "_") and all(
+                c.isalnum() or c == "_" for c in name):
+            return [(name, parts[1].split()[0])]
+    return []
+
+
+def _iac_dockerfile_env(rel, lineno, keyword, rest, findings):
+    for name, value in _iac_env_pairs(rest):
+        if _iac_secret_literal(name, value):
+            findings.append(_iac_finding(
+                "fail", rel, lineno, "dockerfile-secret-env",
+                f"{keyword} {name} carries a literal secret "
+                f"into the image layers "
+                f"(ST-SEC-01/ST-BUILD-06) - inject it at "
+                f"runtime or use a build secret mount"))
+
+
 def _iac_dockerfile_line(rel, lineno, stripped, findings):
-    env = re.match(r"(?i)(ENV|ARG)\s+(.+)$", stripped)
-    if env:
-        pairs = []
-        for token in env.group(2).split():
-            name, sep, value = token.partition("=")
-            if sep and re.fullmatch(r"[A-Za-z_]\w*", name):
-                pairs.append((name, value))
-        if not pairs:
-            parts = env.group(2).split(None, 1)
-            if len(parts) == 2 and re.fullmatch(
-                    r"[A-Za-z_]\w*", parts[0]):
-                pairs = [(parts[0], parts[1].split()[0])]
-        for pair in pairs:
-            if _iac_secret_literal(pair[0], pair[1]):
-                findings.append(_iac_finding(
-                    "fail", rel, lineno,
-                    "dockerfile-secret-env",
-                    f"{env.group(1).upper()} {pair[0]} carries "
-                    f"a literal secret into the image layers "
-                    f"(ST-SEC-01/ST-BUILD-06) - inject it at "
-                    f"runtime or use a build secret mount"))
+    parts = stripped.split(None, 1)
+    keyword = parts[0].upper() if parts else ""
+    if keyword in ("ENV", "ARG") and len(parts) == 2:
+        _iac_dockerfile_env(rel, lineno, keyword, parts[1],
+                            findings)
         return
-    if re.match(r"(?i)RUN\b", stripped):
+    if keyword == "RUN":
         if _SHELL_DOWNLOAD_EXEC_RE.search(stripped):
             findings.append(_iac_finding(
                 "fail", rel, lineno,
