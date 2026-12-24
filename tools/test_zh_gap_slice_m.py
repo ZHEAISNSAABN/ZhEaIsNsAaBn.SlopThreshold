@@ -535,18 +535,14 @@ class MixedSurfaceTests(_TmpRepo):
                       res["detail"])
 
     def test_relevance_predicate(self):
-        self.assertEqual(zh._config_lint_relevant("a/b.yml"),
-                         True)
-        self.assertEqual(zh._config_lint_relevant("run.sh"),
-                         True)
-        self.assertEqual(
-            zh._config_lint_relevant(".editorconfig"), True)
-        self.assertEqual(zh._config_lint_relevant("zh.json"),
-                         True)
-        self.assertEqual(zh._config_lint_relevant("README.md"),
-                         False)
-        self.assertEqual(zh._config_lint_relevant("app.py"),
-                         False)
+        self.assertTrue(zh._config_lint_relevant("a/b.yml"))
+        self.assertTrue(zh._config_lint_relevant("run.sh"))
+        self.assertTrue(
+            zh._config_lint_relevant(".editorconfig"))
+        self.assertTrue(zh._config_lint_relevant("zh.json"))
+        self.assertFalse(
+            zh._config_lint_relevant("README.md"))
+        self.assertFalse(zh._config_lint_relevant("app.py"))
 
 
 if __name__ == "__main__":
