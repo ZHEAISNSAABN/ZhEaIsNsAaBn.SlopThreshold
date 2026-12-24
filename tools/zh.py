@@ -4188,8 +4188,8 @@ _MIG_SQL_DESTRUCTIVE_RES = (
     (re.compile(r"\bsp_rename\b", re.IGNORECASE),
      "sp_rename in raw SQL (the previous release still uses "
      "the old name during rollout)"),
-    (re.compile(r"\bALTER\s+TABLE\b[^;]*\bDROP\b",
-                re.IGNORECASE | re.DOTALL),
+    (re.compile(r"\bALTER\s+TABLE\s+[\w.\[\]]+\s+DROP\b",
+                re.IGNORECASE),
      "ALTER TABLE ... DROP in raw SQL"),
 )
 _MIG_ENSURE_RE = re.compile(r"\b(EnsureCreated|EnsureDeleted)\s*\(")
@@ -4219,6 +4219,20 @@ def _mig_config():
     return enabled, []
 
 
+def _mig_classify(rel, name):
+    parts = [p.lower() for p in pathlib.PurePosixPath(rel).parts]
+    suffix = pathlib.PurePosixPath(name).suffix.lower()
+    generated = name.lower().endswith(
+        (".designer.cs", "modelsnapshot.cs"))
+    if generated:
+        return ""
+    if "migrations" in parts[:-1]:
+        return "migration" if suffix in (".cs", ".sql") else ""
+    if suffix == ".cs" and not any("test" in p for p in parts):
+        return "prod"
+    return ""
+
+
 def _mig_files():
     """(migration_files, prod_cs_files), repo-relative posix.
     Migration files are .cs/.sql under a Migrations folder,
@@ -4234,17 +4248,10 @@ def _mig_files():
         for name in filenames:
             rel = (pathlib.Path(dirpath) / name).as_posix()
             rel = rel[2:] if rel.startswith("./") else rel
-            parts = [p.lower() for p in
-                     pathlib.PurePosixPath(rel).parts]
-            suffix = pathlib.PurePosixPath(name).suffix.lower()
-            generated = name.lower().endswith(".designer.cs") \
-                or name.lower().endswith("modelsnapshot.cs")
-            if "migrations" in parts[:-1] and not generated \
-                    and suffix in (".cs", ".sql"):
+            kind = _mig_classify(rel, name)
+            if kind == "migration":
                 migrations.append(rel)
-            elif suffix == ".cs" and not generated \
-                    and "migrations" not in parts[:-1] \
-                    and not any("test" in p for p in parts):
+            elif kind == "prod":
                 prod.append(rel)
     return sorted(migrations), sorted(prod)
 
@@ -4406,7 +4413,7 @@ def _mig_alter_narrowing(block):
     return ""
 
 
-def _mig_sql_block_findings(rel, line, block, fails, warns):
+def _mig_sql_block_findings(rel, line, block, fails):
     """Grade one raw-SQL body (a Sql() call or a .sql file)."""
     for pattern, why in _MIG_SQL_DESTRUCTIVE_RES:
         for match in pattern.finditer(block):
@@ -4445,7 +4452,7 @@ def _mig_op_findings(rel, text, match, fails, warns):
                 "it expand-contract)")
     elif op == "Sql":
         before = len(fails)
-        _mig_sql_block_findings(rel, line, block, fails, warns)
+        _mig_sql_block_findings(rel, line, block, fails)
         if len(fails) == before:
             warns.append(
                 f"{rel}:{line} raw Sql() is unreviewed by the "
@@ -4494,7 +4501,7 @@ def _mig_cs_findings(rel):
 def _mig_sql_findings(rel):
     original = _mig_read(rel)
     fails, warns = [], []
-    _mig_sql_block_findings(rel, 1, original, fails, warns)
+    _mig_sql_block_findings(rel, 1, original, fails)
     if re.search(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\b", original,
                  re.IGNORECASE) \
             and not re.search(r"\bONLINE\s*=\s*ON\b|"
@@ -9658,6 +9665,25 @@ def _changed_file_set(args):
     return set(_changed_lines(False))
 
 
+_DIFF_SUFFIXES = {
+    "types": (".py", ".cs", ".ts", ".tsx", ".props", ".csproj"),
+    "sast": (".py", ".cs", ".ts", ".js", ".yml", ".yaml"),
+    "migrations": (".cs", ".sql"),
+    "arch": (".py", ".cs", ".ts", ".tsx", ".js", ".jsx"),
+    "complexity": (".cs", ".py", ".ts", ".js"),
+    "deadcode": (".cs", ".py", ".ts", ".js"),
+    "flaky": (".cs", ".py", ".ts", ".js"),
+    "docs-drift": (".md", ".py"),
+}
+_DIFF_MARKERS = {
+    "tags": (STYLE_GUIDE_MD, ZH_JSON_NAME),
+    "drift": (EDITORCONFIG_NAME, "sonar"),
+    "types": ("tsconfig", PACKAGE_JSON),
+    "migrations": (ZH_JSON_NAME,),
+    "arch": (CSPROJ_SUFFIX, ZH_JSON_NAME),
+}
+
+
 def _diff_relevant(check, changed):
     """True when a changed file can change this check's verdict."""
     names = [name.replace("\\", "/") for name in changed]
@@ -9665,41 +9691,20 @@ def _diff_relevant(check, changed):
         return any(_ci_relevant(name) for name in names)
     if check == "agent-config":
         return any(_agent_relevant(name) for name in names)
-    if check == "tags":
-        return any(name.endswith(STYLE_GUIDE_MD)
-                   or name.endswith(ZH_JSON_NAME) for name in names)
     if check in ("health", "licenses", "packaging", "deps"):
         markers = (DIRECTORY_PACKAGES_PROPS, DIRECTORY_BUILD_PROPS,
                    PACKAGE_JSON, PYPROJECT_TOML, "requirements")
         return any(name.endswith(CSPROJ_SUFFIX)
                    or any(marker in name for marker in markers)
                    for name in names)
-    if check == "drift":
-        return any(name.endswith(EDITORCONFIG_NAME)
-                   or "sonar" in name.lower() for name in names)
-    if check == "types":
-        return any(name.endswith((".py", ".cs", ".ts", ".tsx",
-                                  ".props", ".csproj"))
-                   or "tsconfig" in name or name.endswith(PACKAGE_JSON)
-                   for name in names)
-    if check == "sast":
-        return any(name.endswith((".py", ".cs", ".ts", ".js", ".yml",
-                                  ".yaml")) for name in names)
-    if check == "migrations":
-        return any(name.endswith((".cs", ".sql"))
-                   or name.endswith(ZH_JSON_NAME) for name in names)
-    if check == "arch":
-        return any(name.endswith((".py", ".cs", ".ts", ".tsx",
-                                  ".js", ".jsx", CSPROJ_SUFFIX))
-                   or name.endswith(ZH_JSON_NAME) for name in names)
-    if check in ("complexity", "deadcode", "flaky"):
-        return any(name.endswith((".cs", ".py", ".ts", ".js"))
-                   for name in names)
-    if check == "docs-drift":
-        return any(name.endswith((".md", ".py"))
+    suffixes = _DIFF_SUFFIXES.get(check, ())
+    markers = _DIFF_MARKERS.get(check, ())
+    if suffixes or markers:
+        return any(name.endswith(suffixes)
+                   or any(marker in name.lower()
+                          for marker in markers)
                    for name in names)
     return bool(names)
-
 
 def _diff_downgrade(results, args):
     """Diff truth: in --diff/--staged mode a whole-repo check that
