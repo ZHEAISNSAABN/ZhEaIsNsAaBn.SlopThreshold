@@ -62,7 +62,10 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  order/shared-state heuristics in tests warn;
                  recorded pass/fail flips in
                  .slopthreshold/flaky.json are named, quarantine
-                 needs reason + expiry, expired quarantine fails
+                 needs owner + issue link + reason + expiry,
+                 expired quarantine fails, flips past the
+                 threshold suggest auto-quarantine, CI retry
+                 counts warn as masking
   zh packaging   packaging + EOL (ST-DEP-14, opt-in, in
                  check/release): pyproject/package.json metadata,
                  requires-python/engines.node/TargetFramework not
@@ -119,6 +122,13 @@ Granular commands (one concern each; CI runs these in parallel jobs):
                  binding via zh deps lockfile findings;
                  floating versions warn; static, offline, no
                  restore or install runs (docs/resolver.md)
+  zh test-oracle test-oracle smells (opt-in, in pr):
+                 assertion-free, empty, tautological
+                 (assert True), snapshot-only, mock-only,
+                 no-assert async and commented-out assertions
+                 in Python/C#/TS tests warn whole-repo and
+                 fail when the diff introduces them
+                 (ST-TEST-01/ST-TEST-06, docs/test-oracle.md)
   zh stats       local-only gate outcome counts (opt-in recording
                  to .slopthreshold/stats.jsonl; nothing leaves
                  this machine)
@@ -9056,15 +9066,21 @@ def _doctor_complexity_row():
 # each is a smell, not proof - while the recorded CI history in
 # .slopthreshold/flaky.json is evidence: a test whose recorded runs
 # flip between pass and fail is flagged by name, a quarantine entry
-# (test + reason + expiry date) parks it visibly, and an expired
-# quarantine, or one without a reason/expiry, fails so the park
-# cannot become permanent. Adopt group "flaky" is pending-decision
+# (test + owner + issue link + reason + expiry date, ST-TEST-14)
+# parks it visibly, and an expired quarantine, or one missing any
+# of those fields, fails so the park cannot become permanent.
+# Flips at or past flips_threshold (default 3) carry an
+# auto-quarantine suggestion - zh suggests, a human quarantines -
+# and retry counts in CI config warn: a retry that turns red
+# green is masking, not fixing (ST-GATE-12: never retried into
+# silence). Adopt group "flaky" is pending-decision
 # default off for existing adopters: composites skip until agreed
 # or config exists; a direct `zh flaky` always runs. Config in
 # zh.json "flaky" or .slopthreshold/flaky.json (both merge):
 # "allow" (path or path:kind kept deliberately), "history"
-# ({test id: [pass/fail, ...]} recorded by CI) and "quarantine"
-# ([{"test", "reason", "expires"}]).
+# ({test id: [pass/fail, ...]} recorded by CI), "quarantine"
+# ([{"test", "owner", "issue", "reason", "expires"}]) and
+# "flips_threshold" (int >= 1, default 3).
 
 _FLAKY_RULE = "ST-GATE-12"
 FLAKY_REL = ".slopthreshold/flaky.json"
@@ -9103,6 +9119,22 @@ _FLAKY_CS_MUTABLE = re.compile(
     r"\bstatic\s+(?!readonly\b|const\b)[\w<>\[\],?.]+\s+\w+\s*=")
 _FLAKY_JS_MUTABLE = re.compile(r"^(?:let|var)\s+\w+\s*=\s*[\[{]")
 _FLAKY_PASS = {"pass", "passed", "true", "ok"}
+_FLAKY_DEFAULT_FLIPS_THRESHOLD = 3
+_FLAKY_ISSUE_RE = re.compile(
+    r"^(?:https?://\S+|#\d+|[\w.-]+/[\w.-]+#\d+)$")
+_FLAKY_CI_ROOT_FILES = (
+    "azure-pipelines.yml", "azure-pipelines.yaml",
+    ".gitlab-ci.yml", ".gitlab-ci.yaml",
+    "bitbucket-pipelines.yml", "Jenkinsfile")
+_FLAKY_RETRY_PATTERNS = (
+    re.compile(r"--reruns(?:=|\s+)(\d+)"),
+    re.compile(r"\b(?:max[-_]attempts|retry[-_]attempts|"
+               r"retry[-_]count|retryCount\w*|max[-_]retries|"
+               r"retries|reruns)\s*[:=]\s*['\"]?(\d+)"),
+    re.compile(r"\bretryTimes\s*\(\s*(\d+)"),
+    re.compile(r"\bretry\s*\(\s*(\d+)\s*\)"),
+)
+_FLAKY_RETRY_ACTION = re.compile(r"uses:\s*\S*retry\S*")
 _FLAKY_FAIL = {"fail", "failed", "false", "error"}
 
 
@@ -9140,6 +9172,7 @@ def _flaky_apply_source(where, data, cfg, problems):
         else:
             problems.append(
                 f"{where} flaky.history must be an object")
+    _flaky_apply_threshold(where, data, cfg, problems)
     raw_quarantine = data.get("quarantine")
     if raw_quarantine is not None:
         if isinstance(raw_quarantine, list):
@@ -9149,10 +9182,24 @@ def _flaky_apply_source(where, data, cfg, problems):
                 f"{where} flaky.quarantine must be a list")
 
 
+def _flaky_apply_threshold(where, data, cfg, problems):
+    raw = data.get("flips_threshold")
+    if raw is None:
+        return
+    if isinstance(raw, int) and not isinstance(raw, bool) \
+            and raw >= 1:
+        cfg["flips_threshold"] = raw
+    else:
+        problems.append(
+            f"{where} flaky.flips_threshold must be an "
+            "integer >= 1")
+
+
 def _flaky_config():
     """({allow, history, quarantine}, problems) from zh.json
     "flaky" merged with .slopthreshold/flaky.json."""
-    cfg = {"allow": set(), "history": {}, "quarantine": []}
+    cfg = {"allow": set(), "history": {}, "quarantine": [],
+           "flips_threshold": _FLAKY_DEFAULT_FLIPS_THRESHOLD}
     problems = []
     for where, data in _flaky_config_sources(problems):
         _flaky_apply_source(where, data, cfg, problems)
@@ -9249,8 +9296,9 @@ def _flaky_flips(runs):
 
 
 def _flaky_quarantine_state(cfg, today):
-    """({test: expiry}, failures) - a quarantine without a reason
-    or expiry, or past its expiry, fails; valid entries park."""
+    """({test: expiry}, failures) - a quarantine parks only with
+    owner + issue link + reason + expiry (ST-TEST-14); missing
+    any field, or past its expiry, fails."""
     parked, failures = {}, []
     for entry in cfg["quarantine"]:
         if not isinstance(entry, dict) \
@@ -9261,11 +9309,11 @@ def _flaky_quarantine_state(cfg, today):
             continue
         test = str(entry["test"]).strip()
         reason = str(entry.get("reason") or "").strip()
+        owner = str(entry.get("owner") or "").strip()
+        issue = str(entry.get("issue") or "").strip()
         expires = str(entry.get("expires") or "").strip()
-        if len(reason.split()) < 2:
-            failures.append(
-                f"quarantined {test} needs a reason (two words "
-                f"minimum) ({_FLAKY_RULE})")
+        valid = _flaky_quarantine_fields(
+            test, reason, owner, issue, failures)
         try:
             expiry = datetime.date.fromisoformat(expires)
         except ValueError:
@@ -9278,13 +9326,37 @@ def _flaky_quarantine_state(cfg, today):
                 f"quarantine for {test} expired {expires} - fix "
                 f"it, unquarantine it, or renew with a reason "
                 f"({_FLAKY_RULE})")
-        else:
+        elif valid:
             parked[test] = expires
     return parked, failures
 
 
+def _flaky_quarantine_fields(test, reason, owner, issue,
+                             failures):
+    valid = True
+    if len(reason.split()) < 2:
+        valid = False
+        failures.append(
+            f"quarantined {test} needs a reason (two words "
+            f"minimum) ({_FLAKY_RULE})")
+    if not owner:
+        valid = False
+        failures.append(
+            f"quarantined {test} needs an owner "
+            f"(ST-TEST-14) ({_FLAKY_RULE})")
+    if not _FLAKY_ISSUE_RE.match(issue):
+        valid = False
+        failures.append(
+            f"quarantined {test} needs an issue link "
+            f"(https://... or #123) (ST-TEST-14) "
+            f"({_FLAKY_RULE})")
+    return valid
+
+
 def _flaky_history_findings(cfg, parked):
     findings = []
+    threshold = cfg.get("flips_threshold",
+                        _FLAKY_DEFAULT_FLIPS_THRESHOLD)
     for test in sorted(cfg["history"]):
         flips = _flaky_flips(cfg["history"][test])
         if not flips:
@@ -9293,23 +9365,86 @@ def _flaky_history_findings(cfg, parked):
             findings.append(
                 f"{test} flipped {flips}x in recorded runs "
                 f"(quarantined until {parked[test]})")
+        elif flips >= threshold:
+            findings.append(
+                f"{test} flipped {flips}x in recorded runs "
+                f"(>= flips_threshold {threshold}) - "
+                "auto-quarantine suggestion: fix it or "
+                "quarantine with owner + issue link + reason "
+                "+ expiry; zh does not quarantine for you")
         else:
             findings.append(
                 f"{test} flipped {flips}x in recorded runs - "
-                "fix it or quarantine with reason + expiry")
+                "fix it or quarantine with owner + issue "
+                "link + reason + expiry")
+    return findings
+
+
+def _flaky_ci_files():
+    found = []
+    workflows = pathlib.Path(WORKFLOWS_DIR)
+    if workflows.is_dir():
+        found += sorted(
+            path.as_posix() for path in workflows.iterdir()
+            if path.is_file() and path.suffix.lower()
+            in (".yml", YAML_SUFFIX))
+    found += [name for name in _FLAKY_CI_ROOT_FILES
+              if pathlib.Path(name).is_file()]
+    return found
+
+
+def _flaky_retry_count(line):
+    """Retry count a CI line configures, or None. A retry action
+    with no count beside it counts as one masking retry."""
+    for pattern in _FLAKY_RETRY_PATTERNS:
+        match = pattern.search(line)
+        if match:
+            return int(match.group(1))
+    if _FLAKY_RETRY_ACTION.search(line):
+        return 1
+    return None
+
+
+def _flaky_ci_retry_findings(allow):
+    """CI retry counts warn as flaky masking (ST-GATE-12): a
+    retry that turns red green hides the flip the history in
+    flaky.json is meant to record."""
+    findings = []
+    for rel in _flaky_ci_files():
+        if _flaky_allowed(rel, "ci-retry", allow):
+            continue
+        try:
+            lines = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for index, line in enumerate(lines):
+            if line.lstrip().startswith(("#", "//")):
+                continue
+            count = _flaky_retry_count(line)
+            if count:
+                findings.append(
+                    f"{rel}:{index + 1} ci-retry x{count} "
+                    "(retries mask flaky tests - fix or "
+                    "quarantine with owner + issue link, "
+                    "never retry into silence)")
     return findings
 
 
 def _flaky_relevant(name):
-    return name == FLAKY_REL or (
-        pathlib.PurePosixPath(name).suffix.lower()
-        in _FLAKY_SUFFIXES and _is_test_source(name))
+    return name == FLAKY_REL or name in _FLAKY_CI_ROOT_FILES \
+        or name.startswith(WORKFLOWS_DIR + "/") or (
+            pathlib.PurePosixPath(name).suffix.lower()
+            in _FLAKY_SUFFIXES and _is_test_source(name))
 
 
 def check_flaky(args):
-    """Flaky-test flagging: static heuristics warn, recorded flips
-    are named, expired quarantine fails (ST-GATE-12). Opt-in
-    group, pending default off."""
+    """Flaky-test flagging: static heuristics and CI retry
+    counts warn, recorded flips are named (past flips_threshold
+    with an auto-quarantine suggestion), quarantine needs owner
+    + issue link + reason + expiry and expired fails
+    (ST-GATE-12/ST-TEST-14). Opt-in group, pending default
+    off."""
     if not _flaky_opted_in(args):
         return result("flaky", "skip",
                       "flaky group not agreed (pending decision, "
@@ -9321,7 +9456,9 @@ def check_flaky(args):
                       "(whole-repo zh check still grades flaky)")
     cfg, problems = _flaky_config()
     files = _flaky_test_files()
-    if not files and not cfg["history"] and not cfg["quarantine"]:
+    retry = _flaky_ci_retry_findings(cfg["allow"])
+    if not files and not cfg["history"] \
+            and not cfg["quarantine"] and not retry:
         return result("flaky", "skip",
                       "no test sources or recorded history to "
                       "grade")
@@ -9331,8 +9468,9 @@ def check_flaky(args):
     history = _flaky_history_findings(cfg, parked)
     parts = list(problems) + failures
     parts += history[:10]
+    parts += retry[:10]
     parts += static[:10]
-    extra = len(history) + len(static) - 20
+    extra = len(history) + len(retry) + len(static) - 30
     if extra > 0:
         parts.append(f"... and {extra} more finding(s)")
     parts.append(
@@ -9341,7 +9479,7 @@ def check_flaky(args):
         f"({_FLAKY_RULE})")
     if problems or failures:
         return result("flaky", "fail", "; ".join(parts))
-    if history or static:
+    if history or static or retry:
         return result("flaky", "warn", "; ".join(parts))
     parts.insert(0, "no flaky-test signals")
     return result("flaky", "pass", "; ".join(parts))
@@ -9363,6 +9501,584 @@ def _doctor_flaky_row():
                   f"test(s), {len(parked)} quarantined "
                   f"({_FLAKY_RULE})")
 
+
+
+# --- Test-oracle smells (zh test-oracle) -----------------------------
+#
+# zh flaky grades nondeterminism and the quarantine lifecycle
+# (ST-GATE-12/ST-TEST-14). This gate grades the oracle itself: does
+# the test assert anything that could fail when the code is wrong
+# (ST-TEST-01 comprehensive tests, ST-TEST-06 coverage is a floor,
+# not the goal - a covered line with no oracle proves execution,
+# not behaviour)? It is a separate gate, not a flaky extension,
+# because the opt-in and the severity differ: snapshot-only and
+# mock-only suites are legitimate in some repos and assertion-free
+# smoke tests exist in every legacy suite, so whole-repo findings
+# warn and only a smell the diff introduces fails, while flaky
+# quarantine debt fails outright. Opt-in, default off: direct
+# zh test-oracle always runs; in pr it skips until a test_oracle
+# block is declared in zh.json (docs/test-oracle.md). Static and
+# offline: Python from the AST, C#/TS regex-light with brace-matched
+# bodies, no test runner runs.
+
+_TEST_ORACLE_KEYS = {"enabled", "allow"}
+_TEST_ORACLE_POSITION = (
+    "position: a test must carry an oracle that can fail - "
+    "assertion-free, empty, tautological (assert True), "
+    "snapshot-only, mock-only, no-assert async and "
+    "commented-out assertions warn whole-repo and fail when "
+    "the diff introduces them (ST-TEST-01, ST-TEST-06); "
+    "static and offline, no test runner runs "
+    "(docs/test-oracle.md)")
+_TEST_ORACLE_RULES = "ST-TEST-01/ST-TEST-06"
+_TEST_ORACLE_SUFFIXES = (".py", ".cs", ".ts", ".tsx", ".js", ".jsx")
+_TEST_ORACLE_HINTS = {
+    "empty-test": "empty test asserts nothing - write the "
+                  "oracle or delete the test",
+    "assertion-free": "test runs code but asserts nothing - "
+                      "assert the behaviour, not the execution",
+    "no-assert-async": "async test asserts nothing - await "
+                       "the result and assert it (an unasserted "
+                       "promise can pass on rejection)",
+    "tautology": "assertion is always true - assert the value "
+                 "the code produced",
+    "snapshot-only": "only oracle is a snapshot - add a "
+                     "behaviour assertion beside it (snapshots "
+                     "bless whatever the code does today)",
+    "mock-only": "only oracle verifies a mock interaction - "
+                 "assert the outcome the interaction produced",
+    "commented-assertion": "assertion is commented out - "
+                           "restore it or delete it with the "
+                           "test",
+}
+_ORACLE_COMMENTED_PY = re.compile(
+    r"^\s*#\s*(?:assert\b|self\.assert\w*\s*\(|pytest\.raises\b)")
+_ORACLE_COMMENTED_CS = re.compile(
+    r"^\s*//\s*(?:Assert\b|AssertThat\b|Verify\s*\()")
+_ORACLE_COMMENTED_TS = re.compile(
+    r"^\s*//\s*(?:expect\s*\(|assert\b)")
+_ORACLE_CS_ATTR = re.compile(
+    r"\[(?:Fact|Theory|Test|TestCase|TestMethod|"
+    r"DataTestMethod|TestCaseSource)\b")
+_ORACLE_CS_OCCURRENCE = re.compile(
+    r"\bAssert\s*\.|\bAssertThat\s*\(|(?<![\w.])Verify\s*\("
+    r"|\.Verify\s*\(|\.Received\w*\s*\(|\.DidNotReceive\w*\s*\("
+    r"|\.Should\s*\(|\bShould\w+\s*\(|\bSnapshotAssert\b"
+    r"|\.VerifyAll\s*\(|\bVerifyNoOtherCalls\s*\(")
+_ORACLE_CS_TAUTOLOGY = re.compile(
+    r"\bAssert\s*\.\s*(?:True|IsTrue)\s*\(\s*true\s*\)"
+    r"|\bAssert\s*\.\s*Pass\s*\(\s*\)"
+    r"|\bAssert\s*\.\s*(?:Equal|AreEqual|Same)\s*\(\s*"
+    r"([\w.]+)\s*,\s*\1\s*[,)]")
+_ORACLE_TS_TEST = re.compile(
+    r"\b(it|test)(\.(?:only|skip|todo|each|concurrent))?\s*\(\s*"
+    r"(?:'([^'\n]*)'|\"([^\"\n]*)\"|`([^`\n]*)`)")
+_ORACLE_TS_OCCURRENCE = re.compile(
+    r"\bexpect\s*\(|\bassert\s*(?:\.\w+)?\s*\(|\.should\b"
+    r"|\bsinon\.assert\.\w+\s*\(")
+_ORACLE_TS_TAUTOLOGY = re.compile(
+    r"\bexpect\s*\(\s*([\w.]+|true|1)\s*\)\s*"
+    r"(?:\.\w+\s*)*\.(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)"
+    r"|\bassert\s*\(\s*true\s*\)"
+    r"|\bassert\s*\.\s*(?:equal|strictEqual)\s*\(\s*"
+    r"([\w.]+)\s*,\s*\2\s*\)")
+_ORACLE_SNAPSHOT_MATCHER = re.compile(
+    r"\bto(?:MatchSnapshot|MatchInlineSnapshot"
+    r"|ThrowErrorMatchingSnapshot"
+    r"|ThrowErrorMatchingInlineSnapshot)\s*\(")
+_ORACLE_MOCK_MATCHER = re.compile(
+    r"\btoHaveBeenCalled\w*\s*\(|\btoBeCalled\w*\s*\("
+    r"|\bsinon\.assert\.called\w*\s*\(")
+
+
+def _test_oracle_config(config=None):
+    """(cfg, problems) from zh.json test_oracle. Absent block is
+    the opt-out; a declared-but-malformed block is a named
+    problem, never silently ignored."""
+    cfg = {"declared": False, "enabled": False, "allow": set()}
+    source = ZH_CONFIG if config is None else config
+    block = source.get("test_oracle") \
+        if isinstance(source, dict) else None
+    if block is None:
+        return cfg, []
+    cfg["declared"] = True
+    cfg["enabled"] = True
+    if not isinstance(block, dict):
+        return cfg, ['zh.json test_oracle must be an object like '
+                     '{"enabled": true}']
+    problems = []
+    unknown = sorted(set(block) - _TEST_ORACLE_KEYS)
+    if unknown:
+        problems.append(
+            f"zh.json test_oracle has unknown key(s) "
+            f"{', '.join(unknown)} (allowed: allow, enabled)")
+    enabled = block.get("enabled", True)
+    if not isinstance(enabled, bool):
+        problems.append("zh.json test_oracle.enabled must be "
+                        "true or false")
+    else:
+        cfg["enabled"] = enabled
+    raw_allow = block.get("allow")
+    if raw_allow is not None:
+        if isinstance(raw_allow, list):
+            cfg["allow"].update(str(a) for a in raw_allow)
+        else:
+            problems.append(
+                "zh.json test_oracle.allow must be a list")
+    return cfg, problems
+
+
+def _test_oracle_is_test_file(rel):
+    name = pathlib.PurePosixPath(rel).name.lower()
+    if pathlib.PurePosixPath(rel).suffix.lower() \
+            not in _TEST_ORACLE_SUFFIXES:
+        return False
+    return _is_test_source(rel) or name.endswith(
+        (".test.tsx", ".spec.tsx", ".test.jsx", ".spec.jsx",
+         "_test.py"))
+
+
+def _test_oracle_files():
+    found = []
+    for dirpath, dirnames, filenames in os.walk("."):
+        dirnames[:] = [d for d in dirnames
+                       if d.lower() not in _DEADCODE_SKIP_DIRS_LOWER]
+        for name in filenames:
+            rel = (pathlib.Path(dirpath) / name).as_posix()
+            rel = rel[2:] if rel.startswith("./") else rel
+            if _test_oracle_is_test_file(rel) \
+                    and rel not in _VENDORED_TOOL_FILES \
+                    and not rel.startswith(
+                        _SUPPRESSION_SKIP_PREFIXES):
+                found.append(rel)
+    return sorted(found)
+
+
+def _oracle_finding(rel, test, kind):
+    return {"rel": rel, "start": test["start"],
+            "end": test["end"], "name": test["name"],
+            "kind": kind}
+
+
+def _oracle_test_findings(rel, test, allow):
+    """One primary kind per test (precedence in the docs) plus a
+    commented-assertion finding beside a live oracle."""
+    categories = set(test["categories"])
+    kinds = []
+    if test["commented"] and not categories:
+        kinds.append("commented-assertion")
+    elif test["empty"]:
+        kinds.append("empty-test")
+    elif not categories:
+        kinds.append("no-assert-async" if test["is_async"]
+                     else "assertion-free")
+    elif categories == {"tautology"}:
+        kinds.append("tautology")
+    elif categories <= {"snapshot", "mock"}:
+        kinds.append("snapshot-only" if "snapshot" in categories
+                     else "mock-only")
+    elif "tautology" in categories:
+        kinds.append("tautology")
+    if test["commented"] and categories:
+        kinds.append("commented-assertion")
+    return [_oracle_finding(rel, test, kind) for kind in kinds
+            if not _flaky_allowed(rel, kind, allow)]
+
+
+def _oracle_commented(lines, start, end, pattern):
+    return any(pattern.search(lines[index])
+               for index in range(start - 1, min(end, len(lines))))
+
+
+def _oracle_py_collect(node, tests, in_function=False):
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef,
+                              ast.AsyncFunctionDef)):
+            if not in_function \
+                    and child.name.startswith("test"):
+                tests.append(child)
+            _oracle_py_collect(child, tests, in_function=True)
+        else:
+            _oracle_py_collect(child, tests, in_function)
+
+
+def _oracle_py_dotted(func):
+    parts = []
+    while isinstance(func, ast.Attribute):
+        parts.append(func.attr)
+        func = func.value
+    if isinstance(func, ast.Name):
+        parts.append(func.id)
+    return ".".join(reversed(parts))
+
+
+def _oracle_py_assert_category(node):
+    test = node.test
+    if isinstance(test, ast.Constant):
+        return "tautology" if test.value else "real"
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 \
+            and isinstance(test.ops[0], (ast.Eq, ast.Is)):
+        if ast.dump(test.left) == ast.dump(test.comparators[0]):
+            return "tautology"
+        names = {n.id for n in ast.walk(test)
+                 if isinstance(n, ast.Name)}
+        if "snapshot" in names:
+            return "snapshot"
+    return "real"
+
+
+def _oracle_py_call_category(call):
+    dotted = _oracle_py_dotted(call.func)
+    leaf = dotted.rsplit(".", 1)[-1]
+    if "snapshot" in dotted.lower() \
+            and leaf.startswith(("assert", "match")):
+        return "snapshot"
+    if leaf.startswith(("assert_called", "assert_awaited",
+                        "assert_not_called",
+                        "assert_not_awaited")) \
+            or (leaf == "verify" and "mock" in dotted.lower()):
+        return "mock"
+    if leaf in ("assertTrue", "assertIsTrue") and call.args \
+            and isinstance(call.args[0], ast.Constant) \
+            and call.args[0].value is True:
+        return "tautology"
+    if leaf in ("assertEqual", "assertEquals") \
+            and len(call.args) >= 2 \
+            and ast.dump(call.args[0]) \
+            == ast.dump(call.args[1]):
+        return "tautology"
+    if leaf.startswith("assert") or leaf in (
+            "expect", "fail", "raises", "warns") \
+            or leaf.startswith(("verify_", "check_")):
+        return "real"
+    return None
+
+
+def _oracle_py_categories(node):
+    categories = []
+    stack = list(node.body)
+    while stack:
+        current = stack.pop()
+        if isinstance(current, _PY_SCOPE_NODES):
+            continue
+        if isinstance(current, ast.Assert):
+            categories.append(
+                _oracle_py_assert_category(current))
+        elif isinstance(current, ast.Call):
+            category = _oracle_py_call_category(current)
+            if category:
+                categories.append(category)
+        stack.extend(ast.iter_child_nodes(current))
+    return categories
+
+
+def _oracle_py_empty(node):
+    body = [stmt for stmt in node.body
+            if not (isinstance(stmt, ast.Expr)
+                    and isinstance(stmt.value, ast.Constant)
+                    and isinstance(stmt.value.value, str))]
+    return all(isinstance(stmt, ast.Pass)
+               or (isinstance(stmt, ast.Expr)
+                   and isinstance(stmt.value, ast.Constant)
+                   and stmt.value.value is Ellipsis)
+               for stmt in body)
+
+
+def _oracle_py_tests(text, lines):
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    nodes = []
+    _oracle_py_collect(tree, nodes)
+    tests = []
+    for node in nodes:
+        end = getattr(node, "end_lineno", node.lineno)
+        # A commented assertion after the last statement is
+        # outside end_lineno; extend over indented/blank lines.
+        while end < len(lines) and (
+                not lines[end].strip()
+                or lines[end][:1] in (" ", "\t")):
+            end += 1
+        tests.append({
+            "name": node.name, "start": node.lineno, "end": end,
+            "is_async": isinstance(node, ast.AsyncFunctionDef),
+            "empty": _oracle_py_empty(node),
+            "categories": _oracle_py_categories(node),
+            "commented": _oracle_commented(
+                lines, node.lineno, end, _ORACLE_COMMENTED_PY)})
+    return tests
+
+
+def _oracle_window_categories(body, occurrence, classify):
+    """One category per oracle occurrence; the window runs to
+    the next occurrence or statement end, so a matcher chain
+    (expect(x).toMatchSnapshot()) classifies as one oracle."""
+    starts = [m.start() for m in occurrence.finditer(body)]
+    categories = []
+    for index, start in enumerate(starts):
+        stop = starts[index + 1] if index + 1 < len(starts) \
+            else len(body)
+        semi = body.find(";", start)
+        if semi != -1:
+            stop = min(stop, semi + 1)
+        categories.append(classify(body[start:stop]))
+    return categories
+
+
+def _oracle_cs_classify(window):
+    if _ORACLE_CS_TAUTOLOGY.search(window):
+        return "tautology"
+    if re.search(r"(?<![\w.])Verify\s*\(|\bSnapshotAssert\b"
+                 r"|\bMatchesSnapshot\s*\(", window):
+        return "snapshot"
+    if re.search(r"\.Verify\w*\s*\(|\.Received\w*\s*\("
+                 r"|\.DidNotReceive\w*\s*\("
+                 r"|\bVerifyNoOtherCalls\s*\(", window):
+        return "mock"
+    return "real"
+
+
+def _oracle_cs_empty(body):
+    cleaned = _CS_COMMENT_RE.sub("", body)
+    cleaned = re.sub(r"//[^\n]*|/\*.*?\*/", "", cleaned,
+                     flags=re.S)
+    cleaned = cleaned.replace("{", " ").replace("}", " ")
+    cleaned = re.sub(
+        r"\b(?:return|await|Task\.CompletedTask|"
+        r"ValueTask\.CompletedTask)\b\s*;?", " ", cleaned)
+    return not cleaned.strip(" ;\n\t")
+
+
+def _oracle_cs_method(lines, attr_index):
+    """(decl_index, name, is_async) for the method an attribute
+    decorates, or None when no method follows nearby."""
+    for index in range(attr_index,
+                       min(attr_index + 7, len(lines))):
+        match = _CS_METHOD_RE.match(lines[index])
+        if match and match.group(1) not in _CS_NOT_METHODS:
+            decl = lines[index]
+            return index, match.group(1), bool(
+                re.search(r"\basync\b|\bTask\b|\bValueTask\b",
+                          decl))
+    return None
+
+
+def _oracle_cs_tests(lines):
+    tests = []
+    seen = set()
+    for index, line in enumerate(lines):
+        if not _ORACLE_CS_ATTR.search(line):
+            continue
+        found = _oracle_cs_method(lines, index)
+        if not found or found[0] in seen:
+            continue
+        decl, name, is_async = found
+        seen.add(decl)
+        span = _cs_body_span(lines, decl)
+        if span is None:
+            if "=>" not in lines[decl]:
+                continue
+            end = decl
+            while end < len(lines) - 1 \
+                    and ";" not in lines[end]:
+                end += 1
+            span = (decl, end)
+        body = "\n".join(lines[span[0]:span[1] + 1])
+        graded = _CS_COMMENT_RE.sub("", body)
+        tests.append({
+            "name": name, "start": decl + 1, "end": span[1] + 1,
+            "is_async": is_async,
+            "empty": _oracle_cs_empty(body),
+            "categories": _oracle_window_categories(
+                graded, _ORACLE_CS_OCCURRENCE,
+                _oracle_cs_classify),
+            "commented": _oracle_commented(
+                lines, decl + 1, span[1] + 1,
+                _ORACLE_COMMENTED_CS)})
+    return tests
+
+
+def _oracle_ts_classify(window):
+    if _ORACLE_TS_TAUTOLOGY.search(window):
+        return "tautology"
+    if _ORACLE_SNAPSHOT_MATCHER.search(window):
+        return "snapshot"
+    if _ORACLE_MOCK_MATCHER.search(window):
+        return "mock"
+    return "real"
+
+
+def _oracle_ts_brace_span(text, open_index):
+    """Index of the brace closing the one at open_index,
+    skipping strings and comments; None when unbalanced."""
+    depth, index = 0, open_index
+    while index < len(text):
+        skipped = _oracle_ts_skip_noncode(text, index)
+        if skipped is not None:
+            index = skipped
+            continue
+        char = text[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _oracle_ts_skip_noncode(text, index):
+    """Index past a string/comment at index, or None."""
+    if text[index] in "'\"`":
+        return _oracle_ts_skip_string(text, index)
+    if text.startswith("//", index):
+        newline = text.find("\n", index)
+        return len(text) if newline == -1 else newline
+    if text.startswith("/*", index):
+        close = text.find("*/", index + 2)
+        return len(text) if close == -1 else close + 2
+    return None
+
+
+def _oracle_ts_skip_string(text, index):
+    quote = text[index]
+    index += 1
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == quote:
+            return index + 1
+        if quote != "`" and text[index] == "\n":
+            return index
+        index += 1
+    return index
+
+
+def _oracle_ts_tests(text, lines):
+    tests = []
+    for match in _ORACLE_TS_TEST.finditer(text):
+        if match.group(2) in (".skip", ".todo"):
+            continue
+        callback = re.search(r"=>|\bfunction\b",
+                             text[match.end():match.end() + 400])
+        if not callback:
+            continue
+        brace = text.find(
+            "{", match.end() + callback.end())
+        if brace == -1 or brace - match.end() > 600:
+            continue
+        close = _oracle_ts_brace_span(text, brace)
+        if close is None:
+            continue
+        header = text[match.start():brace]
+        body = text[brace:close + 1]
+        graded = re.sub(r"//[^\n]*", "", body)
+        start = text.count("\n", 0, match.start()) + 1
+        end = text.count("\n", 0, close) + 1
+        name = next((g for g in match.groups()[2:]
+                     if g is not None), "")
+        tests.append({
+            "name": name[:60], "start": start,
+            "end": end,
+            "is_async": bool(re.search(r"\basync\b", header)),
+            "empty": not graded.strip("{} \n\t;"),
+            "categories": _oracle_window_categories(
+                graded, _ORACLE_TS_OCCURRENCE,
+                _oracle_ts_classify),
+            "commented": _oracle_commented(
+                lines, start, end, _ORACLE_COMMENTED_TS)})
+    return tests
+
+
+def _test_oracle_findings(files, allow):
+    findings, graded = [], 0
+    for rel in files:
+        try:
+            text = pathlib.Path(rel).read_text(
+                encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        lines = text.splitlines()
+        suffix = pathlib.PurePosixPath(rel).suffix.lower()
+        if suffix == ".py":
+            tests = _oracle_py_tests(text, lines)
+        elif suffix == ".cs":
+            tests = _oracle_cs_tests(lines)
+        else:
+            tests = _oracle_ts_tests(text, lines)
+        graded += len(tests)
+        for test in tests:
+            findings += _oracle_test_findings(rel, test, allow)
+    findings.sort(key=lambda f: (f["rel"], f["start"], f["kind"]))
+    return findings, graded
+
+
+def _test_oracle_relevant(name):
+    return name == ZH_JSON_NAME or _test_oracle_is_test_file(name)
+
+
+def _test_oracle_label(finding):
+    return (f"{finding['rel']}:{finding['start']} "
+            f"{finding['name']} {finding['kind']} "
+            f"({_TEST_ORACLE_HINTS[finding['kind']]})")
+
+
+def check_test_oracle(args):
+    """Test-oracle smells (docs/test-oracle.md): assertion-free,
+    empty, tautological, snapshot-only, mock-only, no-assert
+    async and commented-out assertions in Python/C#/TS tests
+    warn whole-repo; a smell the diff introduces fails
+    (ST-TEST-01/ST-TEST-06). Opt-in, default off in composites;
+    direct zh test-oracle always runs."""
+    cfg, problems = _test_oracle_config()
+    if problems:
+        return result("test-oracle", "fail", "; ".join(problems))
+    if getattr(args, "command", None) != "test-oracle" \
+            and not (cfg["declared"] and cfg["enabled"]):
+        return result(
+            "test-oracle", "skip",
+            "test-oracle not agreed (opt-in, default off); "
+            "declare zh.json test_oracle to grade it in pr; "
+            + _TEST_ORACLE_POSITION)
+    if not _staged_relevant(args, _test_oracle_relevant):
+        return result(
+            "test-oracle", "skip",
+            "no test source or zh.json staged (whole-repo run "
+            "still grades test-oracle)")
+    files = _test_oracle_files()
+    if not files:
+        return result(
+            "test-oracle", "skip",
+            "no Python/C#/TS test sources to grade; "
+            + _TEST_ORACLE_POSITION)
+    findings, graded = _test_oracle_findings(files, cfg["allow"])
+    changed, base, degraded = _governance_changed(args)
+    fresh = [f for f in findings
+             if _complexity_is_changed(f, changed)]
+    old = [f for f in findings if f not in fresh]
+    parts = [f"new/changed {_test_oracle_label(f)}"
+             for f in fresh[:10]]
+    parts += [_test_oracle_label(f) for f in old[:10]]
+    extra = len(findings) - 20
+    if extra > 0:
+        parts.append(f"... and {extra} more finding(s)")
+    scope = (f"{graded} test(s) in {len(files)} test file(s) "
+             f"graded statically vs {base} "
+             f"({_TEST_ORACLE_RULES})")
+    if degraded:
+        scope += ("; no base ref beyond HEAD, only uncommitted "
+                  "or untracked tests can fail")
+    parts.append(scope)
+    if fresh:
+        return result("test-oracle", "fail", "; ".join(parts))
+    if old:
+        return result("test-oracle", "warn", "; ".join(parts))
+    parts.insert(0, "every graded test carries an oracle that "
+                    "can fail")
+    return result("test-oracle", "pass", "; ".join(parts))
 
 
 # Docs drift (ST-GATE-08): README/docs claims that are mechanically
@@ -11367,7 +12083,7 @@ _DIFF_WHOLE_REPO_CHECKS = {
     "tags", "ci", "git", "drift", "agent-config", "docs-drift",
     "licenses", "deadcode", "complexity", "flaky", "packaging",
     "deps", "types", "health", "sast", "arch", "migrations",
-    "gate-semantics", "resolver",
+    "gate-semantics", "resolver", "test-oracle",
 }
 
 
@@ -11379,7 +12095,7 @@ def _changed_file_set(args):
 
 _DIFF_SUFFIXES = {
     "types": (".py", ".cs", ".ts", ".tsx", ".props", ".csproj"),
-    "sast": (".py", ".cs", ".ts", ".js", ".yml", ".yaml"),
+    "sast": (".py", ".cs", ".ts", ".js", ".yml", YAML_SUFFIX),
     "migrations": (".cs", ".sql"),
     "arch": (".py", ".cs", ".ts", ".tsx", ".js", ".jsx"),
     "complexity": (".cs", ".py", ".ts", ".js"),
@@ -11414,6 +12130,8 @@ def _diff_relevant(check, changed):
                    for name in names)
     if check == "resolver":
         return any(_resolver_relevant(name) for name in names)
+    if check == "test-oracle":
+        return any(_test_oracle_relevant(name) for name in names)
     suffixes = _DIFF_SUFFIXES.get(check, ())
     markers = _DIFF_MARKERS.get(check, ())
     if suffixes or markers:
@@ -11494,6 +12212,7 @@ GRANULAR = {
     "migrations": check_migrations,
     "gate-semantics": check_gate_semantics,
     "resolver": check_resolver,
+    "test-oracle": check_test_oracle,
 }
 
 COMPOSITES = {
@@ -11501,7 +12220,7 @@ COMPOSITES = {
     "pr": ["tags", "chars", "git", "ci", "health", "format", "lint",
            "secrets", "drift", "build", "test", "types", "deps",
            "agent-config", "suppressions", "licenses", "deadcode",
-           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver"],
+           "complexity", "flaky", "docs-drift", "api-diff", "profile", "sast", "coverage", "arch", "migrations", "gate-semantics", "resolver", "test-oracle"],
     "release": ["tags", "chars", "git", "ci", "health", "format",
                 "lint", "secrets", "drift", "build", "test",
                 "metrics", "types", "deps", "agent-config", "suppressions", "licenses", "api-diff", "packaging", "mutation", "profile", "sast", "skill-scan"],
@@ -13636,7 +14355,8 @@ def _plan_complexity(entries, target=None):
 _FLAKY_STARTER = """{
   "allow": [],
   "history": {},
-  "quarantine": []
+  "quarantine": [],
+  "flips_threshold": 3
 }
 """
 
