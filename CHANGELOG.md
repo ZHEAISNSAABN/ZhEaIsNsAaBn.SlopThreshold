@@ -3,6 +3,23 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
+## Unreleased
+
+- `zh arch` namespace-drift extension (opt-in, same declared
+  rules): C# global usings (`global using` in code and MSBuild
+  `<Using Include>`) now apply to every file in their project
+  instead of only the file declaring them; fully-qualified
+  references to namespaces declared in the repo
+  (`App.Infra.Data.Db`, `global::...`) count as edges even
+  without a `using`; framework roots (`Microsoft.*`, `System.*`)
+  are never internal namespaces, so a repo declaring
+  `Microsoft.EntityFrameworkCore` cannot make framework
+  references look internal, while an explicit framework `using`
+  is still graded as written. Proven against three old
+  monolith-shaped applications before building: namespace graphs
+  readable, near-acyclic, real Application-to-Infrastructure
+  drift visible in counts (docs/architecture.md).
+
 ## 2.8.0 (in preparation)
 
 Carries the 2.7.0 whole-fixes set (never published on its own;
