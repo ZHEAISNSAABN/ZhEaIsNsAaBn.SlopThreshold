@@ -100,7 +100,9 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh arch        architecture dependency rules (opt-in, in pr):
                  declared zh.json architecture.rules
                  ({from, deny} / {from, allow_only}) graded on
-                 Python imports, C# using/ProjectReference and
+                 Python imports, C# using (global usings apply
+                 project-wide), fully-qualified C# references to
+                 declared namespaces, ProjectReference and
                  TS/JS imports; no rules skips with the position
                  (docs/architecture.md)
   zh migrations  EF Core/SQL Server migration safety (opt-in,
@@ -3935,7 +3937,15 @@ def cmd_skillspector(args):
 # list of {from, deny: [...]} / {from, allow_only: [...]} entries.
 # zh reads the imports a file actually declares (Python AST, C#
 # using + ProjectReference, TS/JS import/export/require) and fails
-# a dependency the rule forbids, at file:line. Selectors match by
+# a dependency the rule forbids, at file:line. C# namespace drift
+# inside one project is graded too: a global using (in code or as
+# an MSBuild <Using Include>) applies to every file in its
+# project, and a fully-qualified reference to a namespace declared
+# in the repo is an edge even without a using. Framework roots
+# (Microsoft.*, System.*) are never internal namespaces, so a repo
+# declaring e.g. Microsoft.EntityFrameworkCore cannot make
+# framework references look internal; an explicit using of one is
+# still graded as written. Selectors match by
 # path segment / namespace prefix, never substring. No rules means
 # skip with the position stated, never a silent pass. zh ships no
 # architecture engine: ArchUnitNET (.NET), import-linter (Python)
@@ -3956,13 +3966,18 @@ _ARCH_POSITION = (
     "dependency-cruiser (JS/TS) are the deeper layer, zh ships "
     "no architecture engine (docs/architecture.md)")
 _ARCH_USING_RE = re.compile(
-    r"^\s*(?:global\s+)?using\s+(?:static\s+)?"
+    r"^\s*(global\s+)?using\s+(?:static\s+)?"
     r"(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;",
     re.MULTILINE)
 _ARCH_NAMESPACE_RE = re.compile(
     r"^\s*namespace\s+([A-Za-z_][\w.]*)", re.MULTILINE)
 _ARCH_PROJECT_REF_RE = re.compile(
     r"<ProjectReference\b[^>]*\bInclude\s*=\s*\"([^\"]+)\"")
+_ARCH_MSBUILD_USING_RE = re.compile(
+    r"<Using\b[^>]*\bInclude\s*=\s*\"([A-Za-z_][\w.]*)\"")
+_ARCH_QUALIFIED_RE = re.compile(
+    r"(?:global::)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)")
+_ARCH_FRAMEWORK_ROOTS = {"microsoft", "system"}
 _ARCH_JS_RES = (
     re.compile(r"\b(?:import|export)\b[^'\";]*?\bfrom\s*"
                r"['\"]([^'\"]+)['\"]"),
@@ -4094,7 +4109,7 @@ def _arch_py_deps(rel, text):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             deps.extend((alias.name, _arch_segments(alias.name),
-                         node.lineno) for alias in node.names)
+                         node.lineno, "") for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             base = package[:max(len(package) - node.level + 1, 0)] \
                 if node.level else []
@@ -4103,17 +4118,86 @@ def _arch_py_deps(rel, text):
             for alias in node.names:
                 target = ".".join([*module, alias.name])
                 deps.append((target, _arch_segments(target),
-                             node.lineno))
+                             node.lineno, ""))
     return deps, ""
 
 
+def _arch_is_framework(segments):
+    return bool(segments) and segments[0] in _ARCH_FRAMEWORK_ROOTS
+
+
 def _arch_cs_deps(text):
-    deps = [(m.group(1), _arch_segments(m.group(1)),
-             text.count("\n", 0, m.start()) + 1)
-            for m in _ARCH_USING_RE.finditer(text)]
-    identities = [_arch_segments(m.group(1))
-                  for m in _ARCH_NAMESPACE_RE.finditer(text)]
-    return deps, identities
+    """(deps, namespaces, global_deps). A global using is not a
+    dependency of its own file alone: it applies to every file in
+    the project, so it is graded once, project-wide, by the
+    caller. Declared framework namespaces (Microsoft.*, System.*)
+    are not internal identities."""
+    deps, global_deps = [], []
+    for match in _ARCH_USING_RE.finditer(text):
+        dep = (match.group(2), _arch_segments(match.group(2)),
+               text.count("\n", 0, match.start()) + 1,
+               " via global using (applies to every file in "
+               "the project)" if match.group(1) else "")
+        (global_deps if match.group(1) else deps).append(dep)
+    namespaces = [segments for segments in (
+        _arch_segments(m.group(1))
+        for m in _ARCH_NAMESPACE_RE.finditer(text))
+        if not _arch_is_framework(segments)]
+    return deps, namespaces, global_deps
+
+
+def _arch_blank_strings(text):
+    """Blank string/char literals, preserving offsets and
+    newlines, so a qualified name inside a literal is not an
+    edge. Interpolated-string holes are blanked with the literal:
+    an undercount, never an invented edge."""
+    out = list(text)
+    i, end = 0, len(text)
+    while i < end:
+        if text.startswith('"""', i):
+            close = text.find('"""', i + 3)
+            stop = end if close < 0 else close + 3
+            _mig_blank(out, i, stop)
+            i = stop
+        elif text[i] in "\"'":
+            stop = _mig_skip_literal(text, i, text[i])
+            _mig_blank(out, i, stop)
+            i = stop
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _arch_qualified_deps(text, own_namespaces, internal):
+    """Edges from fully-qualified references: a dotted name whose
+    longest declared-internal-namespace prefix is the target.
+    Undeclared dotted names (member chains, external types) are
+    not edges, and neither are names in comments, strings, using
+    or namespace lines, or the file's own namespace."""
+    if not internal:
+        return []
+    stripped = _arch_blank_strings(_mig_strip_comments(text))
+    lines = ["" if _ARCH_USING_RE.match(line)
+             or _ARCH_NAMESPACE_RE.match(line) else line
+             for line in stripped.split("\n")]
+    deps, seen = [], set()
+    for lineno, line in enumerate(lines, 1):
+        for match in _ARCH_QUALIFIED_RE.finditer(line):
+            parts = match.group(1).split(".")
+            segments = tuple(part.lower() for part in parts)
+            target = max(
+                (ns for ns in internal
+                 if segments[:len(ns)] == ns),
+                key=len, default=None)
+            if target is None or target in own_namespaces:
+                continue
+            name = ".".join(parts[:len(target)])
+            if (lineno, name) in seen:
+                continue
+            seen.add((lineno, name))
+            deps.append((name, target, lineno,
+                         " via fully-qualified reference"))
+    return deps
 
 
 def _arch_js_target(folder, spec):
@@ -4144,41 +4228,96 @@ def _arch_js_deps(rel, text):
                 continue
             seen.add((line, spec))
             target = _arch_js_target(folder, spec)
-            deps.append((spec, _arch_segments(target), line))
+            deps.append((spec, _arch_segments(target), line, ""))
     return deps
 
 
 def _arch_file_deps(rel):
-    """(identities, deps, problem) for one source file. Identity
-    is the file's path segments plus, for C#, its declared
-    namespace(s); a rule applies when its from matches either."""
+    """One entry per source file: identities (path segments plus,
+    for C#, declared non-framework namespaces; a rule applies
+    when its from matches either), deps, problem, global_deps
+    (C# global usings, graded project-wide by the caller),
+    namespaces and text (C# only, for qualified references)."""
+    entry = {"rel": rel, "identities": [], "deps": [],
+             "problem": "", "global_deps": [], "namespaces": [],
+             "text": ""}
     try:
         text = pathlib.Path(rel).read_text(
             encoding="utf-8-sig", errors="ignore")
     except OSError:
-        return [], [], ""
+        return entry
     suffix = pathlib.PurePosixPath(rel).suffix.lower()
-    identities = [_arch_segments(
+    entry["identities"] = [_arch_segments(
         rel[:len(rel) - len(suffix)] if suffix else rel)]
     if suffix == ".py":
-        deps, problem = _arch_py_deps(rel, text)
-        return identities, deps, problem
-    if suffix == ".cs":
-        deps, namespaces = _arch_cs_deps(text)
-        return identities + namespaces, deps, ""
-    if suffix == CSPROJ_SUFFIX:
-        deps = [(m.group(1), _arch_segments(m.group(1)),
-                 text.count("\n", 0, m.start()) + 1)
-                for m in _ARCH_PROJECT_REF_RE.finditer(text)]
-        return identities, deps, ""
-    return identities, _arch_js_deps(rel, text), ""
+        entry["deps"], entry["problem"] = _arch_py_deps(rel, text)
+    elif suffix == ".cs":
+        deps, namespaces, global_deps = _arch_cs_deps(text)
+        entry.update(deps=deps, namespaces=namespaces,
+                     global_deps=global_deps, text=text)
+        entry["identities"] += namespaces
+    elif suffix == CSPROJ_SUFFIX:
+        entry["deps"] = [
+            (m.group(1), _arch_segments(m.group(1)),
+             text.count("\n", 0, m.start()) + 1, "")
+            for m in _ARCH_PROJECT_REF_RE.finditer(text)]
+        entry["global_deps"] = [
+            (m.group(1), _arch_segments(m.group(1)),
+             text.count("\n", 0, m.start()) + 1,
+             " via global using (applies to every file in "
+             "the project)")
+            for m in _ARCH_MSBUILD_USING_RE.finditer(text)]
+    else:
+        entry["deps"] = _arch_js_deps(rel, text)
+    return entry
+
+
+def _arch_project_of(rel, project_dirs):
+    """The project a file belongs to: the longest ancestor
+    directory holding a .csproj, or "" (one repo-wide group)
+    when no project file covers it."""
+    folder = pathlib.PurePosixPath(rel).parent.as_posix()
+    folder = "" if folder == "." else folder
+    covering = [d for d in project_dirs
+                if not d or folder == d
+                or folder.startswith(d + "/")]
+    return max(covering, key=len, default="")
+
+
+def _arch_global_violations(entries, rules):
+    """Grade each global using once against every file in its
+    project: it is a dependency of all of them, including files
+    with no using of their own, and of no file outside."""
+    project_dirs = [
+        parent if parent != "." else ""
+        for parent in (pathlib.PurePosixPath(e["rel"])
+                       .parent.as_posix() for e in entries
+                       if e["rel"].lower().endswith(CSPROJ_SUFFIX))]
+    by_project = {}
+    for entry in entries:
+        if entry["rel"].lower().endswith(".cs"):
+            project = _arch_project_of(entry["rel"], project_dirs)
+            by_project.setdefault(project, []).append(entry)
+    lines = []
+    for entry in entries:
+        if not entry["global_deps"]:
+            continue
+        project = _arch_project_of(entry["rel"], project_dirs)
+        identities = [identity
+                      for member in by_project.get(project, [])
+                      for identity in member["identities"]]
+        identities += entry["identities"]
+        for dep in entry["global_deps"]:
+            lines.extend(_arch_violations(
+                entry["rel"], identities, [dep], rules))
+    return lines
 
 
 def _arch_dep_violations(rel, rule, dep):
-    target, segments, line = dep
+    target, segments, line, note = dep
     lines = [
-        f"{rel}:{line} imports '{target}' denied by architecture "
-        f"rule from '{rule['from']}' (deny '{raw}')"
+        f"{rel}:{line} imports '{target}'{note} denied by "
+        f"architecture rule from '{rule['from']}' (deny '{raw}')"
         for raw, selector in rule["deny"]
         if _arch_matches(selector, segments)]
     allowed = _arch_matches(rule["from_segments"], segments) \
@@ -4186,8 +4325,9 @@ def _arch_dep_violations(rel, rule, dep):
                for _, selector in rule["allow_only"])
     if rule["allow_only"] and not allowed:
         lines.append(
-            f"{rel}:{line} imports '{target}' outside allow_only "
-            f"of architecture rule from '{rule['from']}'")
+            f"{rel}:{line} imports '{target}'{note} outside "
+            f"allow_only of architecture rule from "
+            f"'{rule['from']}'")
     return lines
 
 
@@ -4222,13 +4362,20 @@ def check_arch(args):
             "arch", "skip",
             f"{len(rules)} architecture rule(s) declared but no "
             "Python/C#/TS/JS sources found to grade")
+    entries = [_arch_file_deps(rel) for rel in files]
+    internal = {ns for entry in entries
+                for ns in entry["namespaces"]}
     violations = []
-    for rel in files:
-        identities, deps, problem = _arch_file_deps(rel)
-        if problem:
-            violations.append(problem)
-        violations.extend(
-            _arch_violations(rel, identities, deps, rules))
+    for entry in entries:
+        if entry["problem"]:
+            violations.append(entry["problem"])
+        deps = entry["deps"] + _arch_qualified_deps(
+            entry["text"], set(entry["namespaces"]), internal) \
+            if entry["text"] else entry["deps"]
+        violations.extend(_arch_violations(
+            entry["rel"], entry["identities"], deps, rules))
+    violations.extend(_arch_global_violations(entries, rules))
+    violations = list(dict.fromkeys(violations))
     if violations:
         shown = "; ".join(violations[:20])
         extra = (f"; and {len(violations) - 20} more"
