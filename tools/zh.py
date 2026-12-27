@@ -3558,6 +3558,25 @@ def _package_admission(args):
     return problems + nuget_problems, notes + nuget_notes
 
 
+def _deps_no_python_result(args):
+    """Deps verdict when no Python project: NuGet/npm admission only."""
+    if not _staged_relevant(args, _deps_relevant):
+        return result("deps", "skip",
+                      "no Python/manifest file staged (whole-repo "
+                      "zh check still grades deps)")
+    problems, notes = _package_admission(args)
+    if not problems and not notes:
+        return result("deps", "skip",
+                      "no Python project detected (no pyproject.toml, "
+                      "requirements*.txt, setup.py or src/.py layout); "
+                      "no new NuGet/npm packages to admit")
+    parts = [*problems, "package admission (NuGet/npm)", *notes]
+    if not problems:
+        parts.insert(0, "package admission holds")
+    return result("deps", "fail" if problems else "pass",
+                  "; ".join(parts))
+
+
 def check_deps(args):
     """Python dependency truth: imports vs declarations, lockfile
     freshness, and the new-package anti-slopsquat gate."""
@@ -3571,21 +3590,7 @@ def check_deps(args):
             "deps)")
     root = _python_root()
     if root is None:
-        if not _staged_relevant(args, _deps_relevant):
-            return result("deps", "skip",
-                          "no Python/manifest file staged (whole-repo "
-                          "zh check still grades deps)")
-        problems, notes = _package_admission(args)
-        if not problems and not notes:
-            return result("deps", "skip",
-                          "no Python project detected (no pyproject.toml, "
-                          "requirements*.txt, setup.py or src/.py layout); "
-                          "no new NuGet/npm packages to admit")
-        parts = [*problems, "package admission (NuGet/npm)", *notes]
-        if not problems:
-            parts.insert(0, "package admission holds")
-        return result("deps", "fail" if problems else "pass",
-                      "; ".join(parts))
+        return _deps_no_python_result(args)
     if not _staged_relevant(args, _deps_relevant):
         return result("deps", "skip",
                       "no Python/manifest file staged (whole-repo "

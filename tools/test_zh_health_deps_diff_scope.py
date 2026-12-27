@@ -59,7 +59,7 @@ class HealthDepsDiffScopeTests(unittest.TestCase):
         # HEAD:sub\file fails, so every pin looked changed/new.
         outcome = zh._pins_vs_base_file(
             "sub\\Directory.Packages.props", "HEAD", {}, {})
-        self.assertFalse(isinstance(outcome, str))
+        self.assertNotIsInstance(outcome, str)
         new_pins, old_pins = outcome
         self.assertEqual(new_pins, old_pins)
         self.assertEqual(len(old_pins), 2)
