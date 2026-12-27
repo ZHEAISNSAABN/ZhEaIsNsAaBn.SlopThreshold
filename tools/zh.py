@@ -537,6 +537,25 @@ def _staged_relevant(args, predicate):
                for name in staged_files())
 
 
+def _diff_manifest_relevant(args, predicate):
+    """False only in plain --diff mode (vs HEAD, no explicit base)
+    when no changed file can move the verdict. Explicit --base
+    ranges and whole-repo runs always grade."""
+    if not getattr(args, "diff", False) or getattr(args, "base", None):
+        return True
+    if getattr(args, "staged", False):
+        return True
+    return any(predicate(_git_path(name))
+               for name in _changed_lines(False))
+
+
+def _health_manifest_relevant(name):
+    markers = (DIRECTORY_PACKAGES_PROPS, DIRECTORY_BUILD_PROPS,
+               PACKAGE_JSON)
+    return name.endswith(CSPROJ_SUFFIX) or any(
+        marker in name for marker in markers)
+
+
 def check_tags(args):
     if not _staged_relevant(
             args, lambda n: n.endswith(STYLE_GUIDE_MD)
@@ -573,6 +592,16 @@ _DISCOVERY_SKIP_DIRS = {
 _DISCOVERY_MAX_DEPTH = 3
 
 
+def _git_path(name):
+    """Repo-relative path with forward slashes for git and Path.
+
+    Windows discovery yields backslash separators; git show
+    HEAD:sub\\file fails, the base read as empty, and every pin
+    looked changed/new - health graded all pins and deps admitted
+    all packages on a diff that touched no manifest."""
+    return str(name).replace("\\", "/").removeprefix("./")
+
+
 def _discover_files(filename):
     """Repo root first, then nested copies (monorepo app roots), depth-capped."""
     found = []
@@ -583,7 +612,7 @@ def _discover_files(filename):
             dirnames[:] = []
             continue
         if filename in filenames:
-            found.append(str(pathlib.Path(dirpath) / filename))
+            found.append(_git_path(pathlib.Path(dirpath) / filename))
     return sorted(found, key=lambda p: (len(pathlib.Path(p).parts), p))
 
 
@@ -737,6 +766,7 @@ def _changed_pins(staged):
 
 def _staged_text(name, ref):
     """File text at a git ref; None when the path does not exist there."""
+    name = _git_path(name)
     code, text = run(["git", "show", f"{ref}:{name}"])
     if code == 0:
         return text
@@ -787,6 +817,12 @@ def _check_health(args):
         return result("health", "skip", "health checker not found")
     if args.staged:
         return _health_staged(script, staged_files())
+    if not getattr(args, "full", False) and not _diff_manifest_relevant(
+            args, _health_manifest_relevant):
+        return result(
+            "health", "skip",
+            "no manifest file changed vs HEAD (diff mode grades "
+            "changed pins only; zh health --full grades all)")
     if not getattr(args, "full", False):
         outcome = _health_bootstrapped(script)
         if outcome is not None:
@@ -943,6 +979,7 @@ def _pin_drift(changed):
 def _npm_changed_vs_base(base):
     changed = []
     for name in _discover_files(PACKAGE_JSON):
+        name = _git_path(name)
         code, _out = run(["git", "diff", "--quiet", base, "--", name])
         tracked, _o = run(["git", "ls-files", "--error-unmatch", name])
         if code != 0 or tracked != 0:  # changed or untracked (new file)
@@ -982,6 +1019,7 @@ def _props_vs_base(base):
     """(working-tree, base) MSBuild properties from build props."""
     new_props, old_props = {}, {}
     for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
+        props_name = _git_path(props_name)
         with contextlib.suppress(OSError):
             new_props.update(_msbuild_properties(
                 pathlib.Path(props_name).read_text(encoding="utf-8")))
@@ -993,6 +1031,7 @@ def _props_vs_base(base):
 
 def _pins_vs_base_file(name, base, new_props, old_props):
     """(new, old) resolved pins for one file, or an error string."""
+    name = _git_path(name)
     try:
         new_pins = _pins_in_text(
             name, pathlib.Path(name).read_text(encoding="utf-8"))
@@ -1014,7 +1053,7 @@ def _changed_pins_vs_base(base_arg):
     files are errors, never silently "unchanged"."""
     base, degraded = _health_base_ref(base_arg)
     pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
-    pin_files += [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
+    pin_files += [p.as_posix() for p in pathlib.Path().rglob(CSPROJ_GLOB)
                   if not any(part in _DISCOVERY_SKIP_DIRS
                              for part in p.parts)]
     if not pin_files:
@@ -3472,7 +3511,8 @@ def _npm_admission(base):
                     f"{name} scripts.{key} pipes a download into "
                     "a shell at install time; vendor the step or "
                     "pin and verify the artifact instead")
-        code, old_text = run(["git", "show", f"{base}:{name}"])
+        code, old_text = run(
+            ["git", "show", f"{base}:{_git_path(name)}"])
         old_deps, _old_scripts = _npm_deps(old_text) \
             if code == 0 else ({}, {})
         for dep in sorted(set(deps) - set(old_deps)):
@@ -3486,7 +3526,7 @@ def _npm_admission(base):
 def _nuget_admission(base):
     problems, notes = [], []
     pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
-    pin_files += [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
+    pin_files += [p.as_posix() for p in pathlib.Path().rglob(CSPROJ_GLOB)
                   if not any(part in _DISCOVERY_SKIP_DIRS
                              for part in p.parts)]
     if not pin_files:
@@ -3519,6 +3559,14 @@ def _package_admission(args):
 def check_deps(args):
     """Python dependency truth: imports vs declarations, lockfile
     freshness, and the new-package anti-slopsquat gate."""
+    if not _diff_manifest_relevant(
+            args, lambda n: _deps_relevant(n)
+            or n.endswith(DIRECTORY_BUILD_PROPS)):
+        return result(
+            "deps", "skip",
+            "no manifest file changed vs HEAD (diff mode admits "
+            "new packages only; whole-repo zh check still grades "
+            "deps)")
     root = _python_root()
     if root is None:
         if not _staged_relevant(args, _deps_relevant):
@@ -6115,7 +6163,7 @@ def _all_nuget_pins():
     backups never create false drift."""
     pins = {}
     names = _discover_files(DIRECTORY_PACKAGES_PROPS)
-    names += [str(path) for path in pathlib.Path().rglob(CSPROJ_GLOB)
+    names += [path.as_posix() for path in pathlib.Path().rglob(CSPROJ_GLOB)
               if not any(part in _DISCOVERY_SKIP_DIRS
                          for part in path.parts)]
     props = {}
