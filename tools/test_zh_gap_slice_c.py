@@ -198,7 +198,9 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(zh._health_deadline(), 30)
 
     def test_deps_admission_only_without_python(self):
-        with mock.patch.object(zh, "_python_root",
+        with mock.patch.object(zh, "_diff_manifest_relevant",
+                               return_value=True), \
+                mock.patch.object(zh, "_python_root",
                                return_value=None), \
                 mock.patch.object(
                     zh, "_package_admission",
