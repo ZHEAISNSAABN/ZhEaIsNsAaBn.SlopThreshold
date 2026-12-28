@@ -146,8 +146,9 @@ troubleshooting.
 `zh hook` enforces the deterministic rules at the moment an AI agent
 edits code (Claude Code, Codex, Cursor configs in
 `packs/ai-hooks-pack`, copied by `zh adopt`). Findings are
-rule-tagged and block the agent until fixed. Stop hooks are
-diff-scoped (`zh check --diff`): only what the change touched is
+rule-tagged and block the agent until fixed. Stop hooks
+(`zh hook --stop`) send the agent back once per turn and are
+diff-scoped: only what the change touched is
 graded, so pre-existing findings in untouched code do not block
 the agent; the opt-in `legacy-warn` group downgrades health/format
 findings on legacy code to warnings in diff/staged mode.

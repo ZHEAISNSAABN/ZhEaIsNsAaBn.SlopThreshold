@@ -17,8 +17,13 @@ fails on:
   or components ending in a dot or space
 
 Outside a git repository the check notes that and exits 0.
-Usage: check_git_hygiene.py [REPO_ROOT]  (default: current directory)
+With --changed-stdin (a JSON list of paths on stdin) only findings on
+those paths are errors; the rest are pre-existing debt and warn.
+Usage: check_git_hygiene.py [REPO_ROOT] [--changed-stdin]
+(default root: current directory)
 """
+import argparse
+import json
 import pathlib
 import shutil
 import subprocess
@@ -31,6 +36,7 @@ WINDOWS_RESERVED = ({"CON", "PRN", "AUX", "NUL"}
                     | {f"COM{i}" for i in range(1, 10)}
                     | {f"LPT{i}" for i in range(1, 10)})
 MAX_EXAMPLES = 5
+FILES = "file(s)"
 
 
 def _git(root, *args, stdin=None):
@@ -43,7 +49,7 @@ def _git(root, *args, stdin=None):
         # a CLI-supplied path in argv is an argument-injection sink
         # (Sonar pythonsecurity:S8705), and every arg here is a fixed
         # literal chosen by this module, never caller data.
-        proc = subprocess.run([git, *args], cwd=str(root), input=stdin,
+        proc = subprocess.run([git, "-c", "core.quotePath=false", *args], cwd=str(root), input=stdin,
                               capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
@@ -139,67 +145,73 @@ def _examples(items):
     return ", ".join(shown) + suffix
 
 
-def check(root):
-    """(lines, failed) for the repository at root."""
+def _findings(root, entries):
+    """[(rule text, unit, fix, [(label, paths)])] for every rule."""
+    paths = [p for _, p in entries]
+    return [
+        ("tracked files in generated directories (ST-GIT-04)", FILES,
+         "git rm --cached them and ignore the directory",
+         [(p, (p,)) for p in generated_dir_hits(paths)]),
+        ("tracked despite .gitignore rules (ST-GIT-05)", FILES,
+         "git rm --cached them, or narrow the ignore rule",
+         [(p, (p,)) for p in ignored_tracked(root, paths)]),
+        ("tracked files over 10 MB (ST-GIT-06)", FILES,
+         "move large blobs to Git LFS or a release asset",
+         [(f"{p} ({size / 1048576:.1f} MB)", (p,))
+          for p, size in oversized_files(root, paths)]),
+        ("hooks/scripts without executable bit (ST-GIT-07)", FILES,
+         "git update-index --chmod=+x <file>",
+         [(p, (p,)) for p in non_executable_scripts(entries)]),
+        ("case-colliding tracked paths (ST-GIT-08)", "pair(s)",
+         "rename one side; Windows/macOS checkouts collide",
+         [(f"{a} vs {b}", (a, b)) for a, b in case_collisions(paths)]),
+        ("Windows-reserved path names (ST-GIT-09)", FILES,
+         "rename; Windows cannot check these paths out",
+         [(p, (p,)) for p in windows_reserved_hits(paths)]),
+    ]
+
+
+def check(root, changed=None):
+    """(lines, failed) for the repository at root. With changed (a set
+    of paths) only findings on those paths fail; others warn."""
     entries = tracked_entries(root)
     if entries is None:
         return [f"git hygiene: {root} is not a git repository, skipped"], False
-    paths = [p for _, p in entries]
     lines, errors, warnings = [], 0, 0
-
-    hits = generated_dir_hits(paths)
-    if hits:
-        errors += len(hits)
-        lines.append(f"ERROR tracked files in generated directories (ST-GIT-04): "
-                     f"{len(hits)} file(s): {_examples(hits)}")
-        lines.append("  fix: git rm --cached them and ignore the directory")
-    hits = ignored_tracked(root, paths)
-    if hits:
-        errors += len(hits)
-        lines.append(f"ERROR tracked despite .gitignore rules (ST-GIT-05): "
-                     f"{len(hits)} file(s): {_examples(hits)}")
-        lines.append("  fix: git rm --cached them, or narrow the ignore rule")
+    for rule, unit, fix, hits in _findings(root, entries):
+        fresh = [label for label, paths in hits
+                 if changed is None or changed.intersection(paths)]
+        old = [label for label, paths in hits
+               if changed is not None and not changed.intersection(paths)]
+        errors += len(fresh)
+        warnings += len(old)
+        if fresh:
+            lines.append(f"ERROR {rule}: {len(fresh)} {unit}: {_examples(fresh)}")
+        if old:
+            lines.append(f"WARN pre-existing, {rule}: {len(old)} {unit}: "
+                         f"{_examples(old)}")
+        if hits:
+            lines.append(f"  fix: {fix}")
     uncovered = uncovered_generated_dirs(root)
     if uncovered:
         warnings += len(uncovered)
         lines.append(f"WARN generated directories without ignore coverage (ST-GIT-05): "
                      f"{', '.join(uncovered)}")
         lines.append("  fix: add them to .gitignore before they get committed")
-    hits = oversized_files(root, paths)
-    if hits:
-        errors += len(hits)
-        shown = [f"{p} ({size / 1048576:.1f} MB)" for p, size in hits]
-        lines.append(f"ERROR tracked files over 10 MB (ST-GIT-06): "
-                     f"{len(hits)} file(s): {_examples(shown)}")
-        lines.append("  fix: move large blobs to Git LFS or a release asset")
-    hits = non_executable_scripts(entries)
-    if hits:
-        errors += len(hits)
-        lines.append(f"ERROR hooks/scripts without executable bit (ST-GIT-07): "
-                     f"{len(hits)} file(s): {_examples(hits)}")
-        lines.append("  fix: git update-index --chmod=+x <file>")
-    hits = case_collisions(paths)
-    if hits:
-        errors += len(hits)
-        shown = [f"{a} vs {b}" for a, b in hits]
-        lines.append(f"ERROR case-colliding tracked paths (ST-GIT-08): "
-                     f"{len(hits)} pair(s): {_examples(shown)}")
-        lines.append("  fix: rename one side; Windows/macOS checkouts collide")
-    hits = windows_reserved_hits(paths)
-    if hits:
-        errors += len(hits)
-        lines.append(f"ERROR Windows-reserved path names (ST-GIT-09): "
-                     f"{len(hits)} file(s): {_examples(hits)}")
-        lines.append("  fix: rename; Windows cannot check these paths out")
-    lines.append(f"checked {len(paths)} tracked file(s), {errors} error(s), "
+    lines.append(f"checked {len(entries)} tracked file(s), {errors} error(s), "
                  f"{warnings} warning(s)")
     return lines, errors > 0
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    root = pathlib.Path(argv[0]) if argv else pathlib.Path()
-    lines, failed = check(root)
+    ap = argparse.ArgumentParser(description="Repository hygiene (ST-GIT-04..09).")
+    ap.add_argument("root", nargs="?", default=".")
+    ap.add_argument("--changed-stdin", action="store_true",
+                    help="read a JSON list of paths from stdin; findings "
+                         "elsewhere only warn")
+    args = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    changed = set(json.load(sys.stdin)) if args.changed_stdin else None
+    lines, failed = check(pathlib.Path(args.root), changed)
     for line in lines:
         print(line)
     return 1 if failed else 0

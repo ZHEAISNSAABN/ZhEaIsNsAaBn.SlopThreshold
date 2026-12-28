@@ -159,6 +159,7 @@ STATUS_SEVERITY = {"Available": 0, "Planned": 1, "Held": 2}
 DEFAULT_GENERALIZED_CANDIDATES = [
     "docs/GENERALIZED_STYLE_GUIDE.md",
     "GENERALIZED_STYLE_GUIDE.md",
+    "tools/GENERALIZED_STYLE_GUIDE.md",
     "tools/STYLE_GUIDE.generalized.md",
     "docs/style-guide.md",
     "~/workspace/slopthreshold-review-install/generalized-style-guide/STYLE_GUIDE.md",

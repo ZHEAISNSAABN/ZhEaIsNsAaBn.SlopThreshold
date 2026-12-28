@@ -174,6 +174,7 @@ class BuildPackageTests(unittest.TestCase):
             for tool in ["zh.py", "validate_guide_tags.py", "check_package_health.py",
                          "check_sonar_drift.py", "mine_sonar_metrics.py",
                          "check_characters.py", "check_ci_config.py",
+                         "check_git_hygiene.py",
                          "codeql_report.py", "http_util.py", "safe_paths.py"]:
                 (root / "tools" / tool).write_text("# tool\n", encoding="utf-8")
             (root / "tools" / "gitignore_catalog.json").write_text(
