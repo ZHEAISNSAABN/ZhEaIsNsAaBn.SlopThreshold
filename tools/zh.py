@@ -2206,7 +2206,7 @@ def _lint_detail(entries, cap):
              for line in getattr(entry, "findings", ())]
     if cap is not None and len(lines) > cap:
         hidden = len(lines) - cap
-        lines = lines[:cap] + [
+        lines = [*lines[:cap],
             f"... and {hidden} more lint finding(s) "
             "(zh lint shows the full list)"]
     return lines
@@ -9714,8 +9714,8 @@ def _cs_complexity_findings(rel, text, limits, allow):
         if (term_line, term_col) in claimed:
             continue
         signature = "\n".join(
-            lines[index:term_line]
-            + [lines[term_line][:term_col]])
+            [*lines[index:term_line],
+             lines[term_line][:term_col]])
         name = _cs_declaration_name(signature)
         if name is None:
             continue
@@ -9729,8 +9729,8 @@ def _cs_complexity_findings(rel, text, limits, allow):
         if end_line is None:
             continue
         body = "\n".join(
-            [lines[term_line][term_col:]]
-            + lines[term_line + 1:end_line + 1])
+            [lines[term_line][term_col:],
+             *lines[term_line + 1:end_line + 1]])
         cyclomatic, depth = _cs_method_metrics(
             body, initial_level=1 if kind == "arrow" else 0)
         findings += _complexity_over(
@@ -10655,6 +10655,23 @@ def _oracle_cs_empty(body):
         r"\b(?:return|await|Task\.CompletedTask|"
         r"ValueTask\.CompletedTask)\b\s*;?", " ", cleaned)
     return not cleaned.strip(" ;\n\t")
+
+
+def _cs_body_span(lines, start):
+    """(open_line, close_line) 0-based for the brace body at or
+    after start, or None for expression-bodied/abstract members."""
+    depth, opened = 0, None
+    for index in range(start, len(lines)):
+        text = _cs_clean_line(lines[index])
+        if opened is None and "{" not in text:
+            if ";" in text or "=>" in text:
+                return None
+            continue
+        opened = index if opened is None else opened
+        depth += text.count("{") - text.count("}")
+        if depth <= 0:
+            return opened, index
+    return None
 
 
 def _oracle_cs_method(lines, attr_index):
@@ -17092,10 +17109,9 @@ def _ci_entry(workflow, dst, smell, pip_mode=False, target=None):
     # Neither semi-smelly nor --pip vendors tools/, so both need
     # the workflow that pip-installs the pinned zh.
     base = target or pathlib.Path.cwd()
-    if smell == "semi-smelly" or pip_mode:
-        content = _semi_ci_content(workflow)
-    else:
-        content = workflow.read_bytes()
+    content = (_semi_ci_content(workflow)
+               if smell == "semi-smelly" or pip_mode
+               else workflow.read_bytes())
     # The frontend job runs npm at the repo root; without a root
     # package.json it can only fail, so it is generated only then.
     if dst.endswith("/quality.yml") \
@@ -21181,10 +21197,10 @@ def _rmtree(path):
     """rmtree that survives read-only files (pip leaves them in
     .venv-tools on Windows): chmod writable and retry once."""
     def retry(func, target, _exc):
-        for candidate in (target, os.path.dirname(target)):
+        for candidate in (target, str(pathlib.Path(target).parent)):
             with contextlib.suppress(OSError):
-                mode = os.stat(candidate).st_mode
-                os.chmod(candidate, mode | 0o700)
+                mode = pathlib.Path(candidate).stat().st_mode
+                pathlib.Path(candidate).chmod(mode | 0o700)
         func(target)
     try:
         shutil.rmtree(path, onexc=retry)
