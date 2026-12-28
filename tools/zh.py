@@ -19,7 +19,12 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh drift       Sonar profile vs editorconfig severity drift
   zh metrics     Sonar repeat-mining report
   zh format      formatting verify (dotnet format / prettier)
-  zh lint        eslint / stylelint / hadolint / actionlint
+  zh lint        eslint / stylelint / ruff / hadolint / actionlint;
+                 findings ride the result detail (capped in
+                 composites), a configured linter that cannot run
+                 locally warns loudly instead of skipping, and
+                 pre-existing ruff debt is grandfathered by the
+                 baseline (counts.ruff / zh baseline add ruff ...)
   zh secrets     gitleaks scan
   zh build       build what the repo contains
   zh test        run the repo's tests
@@ -255,6 +260,19 @@ PACKAGE_LOCK_JSON = "package-lock.json"
 PNPM_LOCK_YAML = "pnpm-lock.yaml"
 SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
+# The zheaisnsaabn meta-package rides the same version train as
+# slopthreshold (pypi-prefix pins slopthreshold==<same version>), so
+# a requirements-tools.txt carrying both pins must move both -
+# moving one leaves pip an unsatisfiable pair.
+COMPANION_PIN_PACKAGE = "zheaisnsaabn"
+# One pin line: name, optional extras, optional spec. The version
+# token stops at whitespace, a line-continuation backslash, a
+# marker/comment separator - "slopthreshold==2.9.0 \" (hash-pinned
+# shape) parses as 2.9.0, never "2.9.0 \".
+_PIN_LINE_RE = re.compile(
+    r"^(slopthreshold|zheaisnsaabn)(?:\[[^\]]*\])?\s*"
+    r"(?:(==|>=|<=|~=|!=|>|<)\s*([^\s\\;,#]+))?"
+    r"(?=$|[\s\\;,#])", re.IGNORECASE)
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
 PYPROJECT_TOML = "pyproject.toml"
@@ -284,6 +302,7 @@ SLOPTHRESHOLD_DIR = ".slopthreshold"
 CONFTEST_NAME = "conftest.py"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 MYPY_INI = "mypy.ini"
+DOT_MYPY_INI = ".mypy.ini"
 TSCONFIG_NAMES = ("tsconfig.json", "tsconfig.app.json",
                   "tsconfig.base.json")
 PYRIGHTCONFIG_JSON = "pyrightconfig.json"
@@ -318,6 +337,28 @@ def _windows_shim_cmd(resolved, rest):
     return [comspec, "/c", resolved, *rest]
 
 
+def _dotnet_home_exe():
+    """~/.dotnet/dotnet(.exe) when present and executable, else None.
+
+    The dotnet-install script's default per-user location is not on
+    PATH until the shell profile adds it, so a machine can have a
+    working SDK that every PATH probe calls "not installed"."""
+    names = ("dotnet.exe", "dotnet") if os.name == "nt" else ("dotnet",)
+    for name in names:
+        candidate = pathlib.Path.home() / ".dotnet" / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _dotnet_exe():
+    """How to invoke dotnet: "dotnet" on PATH, the ~/.dotnet path
+    off PATH, or None when no SDK is discoverable either way."""
+    if shutil.which("dotnet"):
+        return "dotnet"
+    return _dotnet_home_exe()
+
+
 def _resolve_cmd(cmd):
     """Resolve a bare tool name to its PATH entry; wrap Windows shims."""
     if not cmd:
@@ -329,6 +370,8 @@ def _resolve_cmd(cmd):
         return cmd
     resolved = shutil.which(name)
     if not resolved:
+        if name == "dotnet" and _dotnet_home_exe():
+            return [_dotnet_home_exe(), *cmd[1:]]
         return cmd
     if os.name == "nt" and resolved.lower().endswith((".cmd", ".bat")):
         return _windows_shim_cmd(resolved, cmd[1:])
@@ -1118,6 +1161,7 @@ _INSTALL_HINTS = {
     "shellcheck": "install: https://www.shellcheck.net",
     "hadolint": "install: https://github.com/hadolint/hadolint#install",
     "semgrep": "install: pip install semgrep",
+    "ruff": "install: pip install ruff",
 }
 
 
@@ -1685,6 +1729,8 @@ def _required_dotnet_major(root="."):
 
 
 def _installed_dotnet_majors():
+    if not _dotnet_exe():
+        return []
     code, out = run(["dotnet", "--list-sdks"])
     if code != 0:
         return []
@@ -1846,8 +1892,9 @@ def _format_failure_excused(args, out, house):
 def _format_dotnet(args):
     if not _has_dotnet_project():
         return None
-    if not shutil.which("dotnet"):
-        print("format: dotnet is not installed, so the .NET format "
+    if not _dotnet_exe():
+        print("format: dotnet not found on PATH or in ~/.dotnet, "
+              "so the .NET format "
               "gate did not run; CI will grade it - install the "
               "SDK to see the verdict locally")
         return ("dotnet-format-not-installed", 0)
@@ -1930,9 +1977,32 @@ def _check_format(args):
     warned = [n for n, _c in entries if n.endswith("-not-installed")]
     if warned:
         return result("format", "warn",
-                      "dotnet not installed; format gate did not run "
-                      "locally, CI grades it")
+                      "dotnet not found on PATH or in ~/.dotnet; "
+                      "format gate did not run locally, CI grades it")
     return result("format", "pass", "clean")
+
+
+class _LintEntry(tuple):
+    """(name, code) plus finding lines. A tuple subclass so existing
+    (name, code) unpacking/equality keeps working, while check_lint
+    can surface the findings in the result detail - the only carrier
+    composites, --json and SARIF ever see. Printing findings as a
+    side effect (the old ruff path) lost them in every one of those
+    and polluted --json stdout."""
+
+    def __new__(cls, name, code, findings=()):
+        entry = super().__new__(cls, (name, code))
+        entry.findings = tuple(findings)
+        return entry
+
+
+_LINT_COMPOSITE_CAP = 20
+_RUFF_FINDING_RE = re.compile(
+    r"^(.+?):(\d+):(\d+): ([A-Z]+\d+)\b", re.MULTILINE)
+
+
+def _lint_findings(out):
+    return [line.strip() for line in out.splitlines() if line.strip()]
 
 
 def _node_linter_ready(config_glob, root="."):
@@ -1941,6 +2011,20 @@ def _node_linter_ready(config_glob, root="."):
     if not list(pathlib.Path(root).glob(config_glob)):
         return False
     return (pathlib.Path(root) / "node_modules").is_dir()
+
+
+def _node_linter_blocker(config_glob, root="."):
+    """Why a configured node linter cannot run here, or "" when it
+    can / is not configured. A configured linter that silently does
+    not run is a false green locally, so the caller warns loudly."""
+    if not list(pathlib.Path(root).glob(config_glob)):
+        return ""
+    if not shutil.which("npx"):
+        return "npx not found (install Node.js)"
+    if not (pathlib.Path(root) / "node_modules").is_dir():
+        where = "" if root == "." else f" in {root}"
+        return f"node_modules missing (run npm ci{where} first)"
+    return ""
 
 
 def _lint_files(args, staged, extensions, default, root="."):
@@ -1957,30 +2041,42 @@ def _lint_files(args, staged, extensions, default, root="."):
     return files
 
 
-def _lint_eslint(args, staged):
+def _lint_node_tool(args, staged, tool, config_glob, extensions,
+                    default, argv):
     entries = []
     for root in _node_app_roots():
-        if not _node_linter_ready("eslint.config.*", root):
-            continue
-        files = _lint_files(args, staged, (".ts", HTML_SUFFIX), ["."], root)
+        files = _lint_files(args, staged, extensions, default, root)
         if not files:
             continue
-        code, _ = run(["npx", "eslint", "--max-warnings=0", *files], cwd=root)
-        entries.append((_root_label("eslint", root), code))
+        blocker = _node_linter_blocker(config_glob, root)
+        if blocker:
+            label = _root_label(tool, root)
+            entries.append(_LintEntry(
+                f"{label}-not-installed", 0,
+                [f"{label} is configured but did not run "
+                 f"locally: {blocker}"]))
+            continue
+        if not _node_linter_ready(config_glob, root):
+            continue
+        code, out = run([*argv, *files], cwd=root)
+        entries.append(_LintEntry(
+            _root_label(tool, root), code,
+            _lint_findings(out) if code else ()))
     return entries
+
+
+def _lint_eslint(args, staged):
+    return _lint_node_tool(
+        args, staged, "eslint", "eslint.config.*",
+        (".ts", HTML_SUFFIX), ["."],
+        ["npx", "eslint", "--max-warnings=0"])
 
 
 def _lint_stylelint(args, staged):
-    entries = []
-    for root in _node_app_roots():
-        if not _node_linter_ready(".stylelintrc*", root):
-            continue
-        files = _lint_files(args, staged, (".scss", ".css"), ["src/**/*.scss"], root)
-        if not files:
-            continue
-        code, _ = run(["npx", "stylelint", *files], cwd=root)
-        entries.append((_root_label("stylelint", root), code))
-    return entries
+    return _lint_node_tool(
+        args, staged, "stylelint", ".stylelintrc*",
+        (".scss", ".css"), ["src/**/*.scss"],
+        ["npx", "stylelint"])
 
 
 def _lint_actionlint():
@@ -1988,8 +2084,9 @@ def _lint_actionlint():
         return None
     if not shutil.which("actionlint"):
         return ("actionlint-not-installed", 0)
-    code, _ = run(["actionlint"])
-    return ("actionlint", code)
+    code, out = run(["actionlint"])
+    return _LintEntry("actionlint", code,
+                      _lint_findings(out) if code else ())
 
 
 def _lint_hadolint():
@@ -1998,32 +2095,96 @@ def _lint_hadolint():
         return None
     if not shutil.which("hadolint"):
         return ("hadolint-not-installed", 0)
-    code, _ = run(["hadolint", "--config", HADOLINT_CONFIG, *dockerfiles])
-    return ("hadolint", code)
+    code, out = run(["hadolint", "--config", HADOLINT_CONFIG, *dockerfiles])
+    return _LintEntry("hadolint", code,
+                      _lint_findings(out) if code else ())
 
 
-def _ruff_targets():
-    """Existing Python roots; never a nonexistent default path."""
+def _ruff_targets(root="."):
+    """Existing Python roots under root; never a nonexistent path."""
+    base = pathlib.Path(root)
     roots = [d for d in ("tools", "src", "tests", "test")
-             if pathlib.Path(d).is_dir()
-             and any(pathlib.Path(d).rglob("*.py"))]
+             if (base / d).is_dir()
+             and any((base / d).rglob("*.py"))]
     if roots:
         return roots
-    if any(pathlib.Path().glob("*.py")):
+    if any(base.glob("*.py")):
         return ["."]
     return []
+
+
+def _ruff_available():
+    return bool(shutil.which("ruff") or _module_available("ruff"))
+
+
+def _ruff_groups(out):
+    """Counter of (file, rule) from concise ruff output."""
+    groups = Counter()
+    for match in _RUFF_FINDING_RE.finditer(out):
+        groups[(match.group(1).replace("\\", "/"),
+                match.group(4))] += 1
+    return groups
+
+
+def _ruff_baseline_total():
+    """Recorded ruff baseline size, or None when none recorded."""
+    count = _load_baseline().get("ruff")
+    if isinstance(count, int) and not isinstance(count, bool):
+        return count
+    entries = [e for e in _baseline_entries()
+               if e.get("check") == "ruff"
+               and isinstance(e.get("count"), int)
+               and not isinstance(e.get("count"), bool)]
+    return sum(e["count"] for e in entries) if entries else None
+
+
+def _ruff_baseline_covers(groups, total):
+    """True when pre-existing ruff debt is grandfathered: either the
+    whole-repo counts.ruff baseline, or per-file/per-rule entries
+    covering every group (debt cannot move between files/rules)."""
+    count = _load_baseline().get("ruff")
+    if isinstance(count, int) and not isinstance(count, bool):
+        return total <= count
+    if not any(e.get("check") == "ruff"
+               for e in _baseline_entries()):
+        return False
+    return all(_baseline_entry_covers("ruff", file, rule, n)
+               for (file, rule), n in groups.items())
 
 
 def _lint_ruff(args, staged):
     files = _lint_files(args, staged, (".py",), _ruff_targets())
     if not files:
         return None
-    if not (shutil.which("ruff") or _module_available("ruff")):
-        return None
-    code, out = run([sys.executable, "-m", "ruff", "check", *files])
-    if code != 0 and out:
-        print(out)
-    return ("ruff", code)
+    if not _ruff_available():
+        return ("ruff-not-installed", 0)
+    code, out = run([sys.executable, "-m", "ruff", "check",
+                     "--output-format=concise", *files])
+    if code == 0:
+        return ("ruff", 0)
+    findings = _lint_findings(out)
+    groups = _ruff_groups(out)
+    total = sum(groups.values())
+    # Baseline grandfathering is a whole-repo verdict: a staged
+    # subset under the whole-repo count could still be new debt.
+    if total and not args.staged and _ruff_baseline_covers(
+            groups, total):
+        return _LintEntry("ruff", 0, [
+            f"{total} ruff finding(s) at/under the baseline "
+            f"({BASELINE_REL}), not blocking; growth fails"])
+    if total and not args.staged:
+        recorded = _ruff_baseline_total()
+        if recorded is not None:
+            findings.insert(0, f"ruff baseline exceeded: {total} "
+                               f"finding(s) vs baseline {recorded} "
+                               f"({BASELINE_REL})")
+        else:
+            findings.append(
+                "pre-existing ruff debt can be grandfathered: "
+                "zh baseline add ruff <file> <rule> <count> "
+                "--reason \"why\" (per file/rule), or zh adopt "
+                "--force re-baselines; new findings must be fixed")
+    return _LintEntry("ruff", code, findings)
 
 
 def _module_available(name):
@@ -2038,6 +2199,38 @@ def _lint_skip_hint():
     return "no linters apply"
 
 
+def _lint_detail(entries, cap):
+    """Finding lines prefixed by tool, capped at cap lines total
+    (None = uncapped, the granular zh lint run)."""
+    lines = [f"{name}: {line}" for entry in entries
+             for name in [entry[0]]
+             for line in getattr(entry, "findings", ())]
+    if cap is not None and len(lines) > cap:
+        hidden = len(lines) - cap
+        lines = [*lines[:cap],
+            f"... and {hidden} more lint finding(s) "
+            "(zh lint shows the full list)"]
+    return lines
+
+
+def _lint_missing_result(missing):
+    details = []
+    for entry in missing:
+        notes = getattr(entry, "findings", ())
+        if notes:
+            details.extend(notes)
+        else:
+            tool = entry[0].removesuffix("-not-installed")
+            details.append(_not_checked_detail(
+                tool, tool, f"{tool} lint"))
+    return result(
+        "lint", "warn",
+        "WARNING: lint did not run locally for "
+        + ", ".join(e[0].removesuffix("-not-installed")
+                    for e in missing)
+        + " - " + "; ".join(details))
+
+
 def check_lint(args):
     staged = staged_files() if args.staged else []
     ran = []
@@ -2047,18 +2240,33 @@ def check_lint(args):
         if entry is not None:
             ran.append(entry)
     if not ran:
-        return result("lint", "skip", _lint_skip_hint())
-    failed = [n for n, c in ran if c != 0]
+        hint = _lint_skip_hint()
+        if hint != "no linters apply":
+            return result(
+                "lint", "warn",
+                "WARNING: lint did NOT run locally - "
+                f"{hint}; the lint gate is unchecked on this "
+                "machine (CI grades it)")
+        return result("lint", "skip", hint)
+    failed = [entry for entry in ran if entry[1] != 0]
     if failed:
-        return result("lint", "fail", ", ".join(failed))
-    missing = [n.removesuffix("-not-installed") for n, _c in ran
-               if n.endswith("-not-installed")]
+        cap = (_LINT_COMPOSITE_CAP
+               if getattr(args, "composite", False) else None)
+        detail = ", ".join(name for name, _c in failed) + " failed"
+        lines = _lint_detail(failed, cap)
+        if lines:
+            detail += ":\n" + "\n".join(lines)
+        return result("lint", "fail", detail)
+    missing = [entry for entry in ran
+               if entry[0].endswith("-not-installed")]
     if missing:
-        details = "; ".join(
-            _not_checked_detail(tool, tool, f"{tool} lint")
-            for tool in missing)
-        return result("lint", "warn", details)
-    return result("lint", "pass", "clean")
+        return _lint_missing_result(missing)
+    notes = _lint_detail(
+        [entry for entry in ran if getattr(entry, "findings", ())],
+        _LINT_COMPOSITE_CAP
+        if getattr(args, "composite", False) else None)
+    return result("lint", "pass",
+                  "; ".join(notes) if notes else "clean")
 
 
 def check_secrets(args):
@@ -2095,7 +2303,7 @@ def _npm_build_result(roots):
 
 
 def check_build():
-    if shutil.which("dotnet") and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
+    if _dotnet_exe() and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "build"])
         return result("build", "pass" if code == 0 else "fail", "dotnet build")
     roots = _node_app_roots()
@@ -2105,7 +2313,7 @@ def check_build():
 
 
 def check_test():
-    if shutil.which("dotnet") and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
+    if _dotnet_exe() and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "test"])
         return result("test", "pass" if code == 0 else "fail", "dotnet test")
     if _is_python_repo() and any(pathlib.Path().rglob("test_*.py")):
@@ -2167,7 +2375,7 @@ def _type_config(root):
     base = pathlib.Path(root)
     pyproject = _pyproject_text(root)
     mypy = None
-    for name in (MYPY_INI, ".mypy.ini"):
+    for name in (MYPY_INI, DOT_MYPY_INI):
         if (base / name).is_file():
             mypy = name
             break
@@ -2352,7 +2560,7 @@ def _py_typed_findings(root):
 
 def _types_relevant(name):
     return (name.endswith(".py") or name == TYPE_EXEMPTIONS_REL
-            or pathlib.Path(name).name in (MYPY_INI, ".mypy.ini",
+            or pathlib.Path(name).name in (MYPY_INI, DOT_MYPY_INI,
                                            PYRIGHTCONFIG_JSON,
                                            PYPROJECT_TOML))
 
@@ -2461,15 +2669,15 @@ def _dotnet_type_audit():
 
 
 def _tsconfig_data(path):
-    """Parsed tsconfig (JSONC: // comments and trailing commas)."""
+    """Parsed tsconfig (JSONC: line/block comments anywhere and
+    trailing commas; comment markers inside strings are data)."""
     text = pathlib.Path(path).read_text(encoding="utf-8-sig",
                                         errors="ignore")
-    text = re.sub(r"(?m)^\s*//.*$", "", text)
-    text = re.sub(r",\s*([}\]])", r"\1", text)
     try:
-        return json.loads(text)
+        data = json.loads(_jsonc_lenient(text))
     except ValueError:
         return None
+    return data if isinstance(data, dict) else None
 
 
 def _is_angular_project():
@@ -5774,21 +5982,21 @@ def _standing_agent_audit():
     return problems, warnings
 
 
-def check_agent_config(args):
-    """Agent-config security: hidden instructions fail; execution-
-    surface changes vs the base ref warn by name for owner review."""
+def _agent_config_scope():
+    """(files, stealth): the one file set both zh agent-config and
+    zh doctor grade - stealth-local ignored files excluded in both,
+    so doctor can never pass what the check fails (or vice versa)
+    by scanning a different set."""
     all_files = _agent_config_files()
     stealth = _stealth_local_files(all_files)
-    files = [f for f in all_files if f not in stealth]
-    if not files:
-        return result("agent-config", "skip",
-                      "no agent config present (no AGENTS.md, "
-                      "CLAUDE.md, .mcp.json, .claude/, .codex/, "
-                      ".cursor/ or skills/**/SKILL.md)")
-    if not _staged_relevant(args, _agent_relevant):
-        return result("agent-config", "skip",
-                      "no agent-config file staged (whole-repo "
-                      "zh check still grades agent-config)")
+    return [f for f in all_files if f not in stealth], stealth
+
+
+def _agent_standing_problems(files):
+    """(problems, warnings) from the standing state alone: hidden
+    instructions in the scanned files plus the standing audit.
+    Shared by check and doctor; the check adds diff-vs-base
+    warnings on top, doctor adds CODEOWNERS coverage."""
     problems = []
     for rel in files:
         try:
@@ -5800,9 +6008,33 @@ def check_agent_config(args):
         if not _agent_allowlisted(rel):
             problems += _invisible_findings(rel, text)
         problems += _instruction_comment_findings(rel, text)
-    base, degraded = _effective_base(args)
     audit_problems, audit_warnings = _standing_agent_audit()
-    problems += audit_problems
+    return problems + audit_problems, audit_warnings
+
+
+def _agent_status(problems, warnings):
+    """One verdict vocabulary for check and doctor: problems fail,
+    owner-review warnings warn (non-blocking), else pass."""
+    if problems:
+        return "fail"
+    return "warn" if warnings else "pass"
+
+
+def check_agent_config(args):
+    """Agent-config security: hidden instructions fail; execution-
+    surface changes vs the base ref warn by name for owner review."""
+    files, stealth = _agent_config_scope()
+    if not files:
+        return result("agent-config", "skip",
+                      "no agent config present (no AGENTS.md, "
+                      "CLAUDE.md, .mcp.json, .claude/, .codex/, "
+                      ".cursor/ or skills/**/SKILL.md)")
+    if not _staged_relevant(args, _agent_relevant):
+        return result("agent-config", "skip",
+                      "no agent-config file staged (whole-repo "
+                      "zh check still grades agent-config)")
+    problems, audit_warnings = _agent_standing_problems(files)
+    base, degraded = _effective_base(args)
     warnings = (audit_warnings + _mcp_diff_warnings(base)
                 + _hook_diff_warnings(base)
                 + _permission_diff_warnings(base))
@@ -5819,15 +6051,22 @@ def check_agent_config(args):
     parts += [scope, *warnings]
     if not problems:
         parts.insert(0, "no hidden instructions in agent config")
-    return result("agent-config", "fail" if problems else "pass",
+    return result("agent-config",
+                  _agent_status(problems, warnings),
                   "; ".join(parts))
 
 
 def _doctor_agent_config_row():
-    files = _agent_config_files()
+    files, stealth = _agent_config_scope()
     if not files:
         return result("agent-config", "skip",
-                      "no agent config present")
+                      "no agent config present (no AGENTS.md, "
+                      "CLAUDE.md, .mcp.json, .claude/, .codex/, "
+                      ".cursor/ or skills/**/SKILL.md)")
+    # Same standing verdict as zh agent-config: doctor previously
+    # passed unconditionally whenever files existed, even with
+    # hidden instructions the check fails on.
+    problems, warnings = _agent_standing_problems(files)
     agent_paths = ("/AGENTS.md", "/CLAUDE.md", "/.mcp.json",
                    "/.claude/", "/.codex/", "/.cursor/rules/")
     covered = set()
@@ -5843,17 +6082,34 @@ def _doctor_agent_config_row():
     if len(files) > 6:
         shown += f", +{len(files) - 6} more"
     if owners_file is None:
-        coverage = ("no CODEOWNERS - agent paths have no owner "
-                    "review (zh adopt full writes one)")
+        coverage = ("no CODEOWNERS - agent paths request no owner "
+                    "review (zh adopt --template full --smell "
+                    "smelly writes one when a GitHub origin "
+                    "remote names the owner)")
     elif len(covered) == len(agent_paths):
-        coverage = f"CODEOWNERS ({owners_file}) covers all agent paths"
+        coverage = (f"CODEOWNERS ({owners_file}) covers all agent "
+                    "paths (enforced only if branch protection "
+                    "requires code-owner approval)")
     else:
         missing = ", ".join(p for p in agent_paths
                             if p not in covered)
         coverage = (f"CODEOWNERS ({owners_file}) missing agent "
-                    f"paths: {missing} (re-adopt updates the block)")
-    return result("agent-config", "pass",
-                  f"{len(files)} file(s): {shown}; {coverage}")
+                    f"paths: {missing} (re-adopting full/smelly "
+                    "updates the managed block)")
+    parts = problems[:5]
+    if len(problems) > 5:
+        parts.append(f"... and {len(problems) - 5} more "
+                     "(zh agent-config shows the full list)")
+    parts.append(f"{len(files)} file(s): {shown}")
+    if stealth:
+        parts.append(f"{len(stealth)} stealth-local ignored "
+                     "file(s) excluded")
+    parts.append(coverage)
+    parts += warnings
+    coverage_gap = len(covered) != len(agent_paths)
+    status = _agent_status(
+        problems, warnings + (["coverage"] if coverage_gap else []))
+    return result("agent-config", status, "; ".join(parts))
 
 
 # --- Suppression governance (ST-GATE-07) --------------------------------
@@ -9089,9 +9345,10 @@ def _doctor_deadcode_row():
 # complexity, nesting depth and length per function, Python from
 # the AST (nested functions judged on their own, their branches do
 # not inflate the outer function), C# regex-light (method-like
-# declarations, brace-matched bodies, keyword-counted branches -
-# multi-line signatures and expression-bodied members are
-# approximate). Diff-scoped like deadcode: a new or changed
+# declarations joined across multi-line signatures and same-line
+# attributes, brace-matched or expression-bodied members,
+# keyword-counted branches plus switch-expression arms).
+# Diff-scoped like deadcode: a new or changed
 # function over a threshold fails; pre-existing findings warn,
 # and a baseline count at/above them grandfathers them while
 # growth past the baseline fails (ratchet, ST-GATE-05/07). Adopt
@@ -9117,18 +9374,34 @@ _PY_NEST_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While,
                   ast.With, ast.AsyncWith, ast.Try)
 _PY_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef,
                    ast.ClassDef, ast.Lambda)
+# Matched against a whole signature joined across lines (leading
+# attributes stripped first), up to its body opener: "{" for a
+# brace body, "=>" for an expression-bodied member. The return
+# type is permissive (generics split across lines, tuples) and
+# the caller rejects assignment/keyword look-alikes.
 _CS_METHOD_RE = re.compile(
     r"^\s*(?:(?:public|private|protected|internal|static|async|"
     r"virtual|override|sealed|abstract|extern|partial|new|unsafe|"
     r"readonly|ref)\s+)*"
-    r"[\w<>\[\],?.]+\s+(\w+)\s*\([^;{}]*\)\s*"
-    r"(?:where\b[^{]*)?(\{|=>)?\s*$")
+    r"(?P<type>.+?)\s+(?P<name>\w+)"
+    r"(?:\s*<[^<>]*(?:<[^<>]*>[^<>]*)*>)?"
+    r"\s*\(.*\)\s*"
+    r"(?:where\b.*)?"
+    r"(?::\s*(?:base|this)\s*\(.*\))?\s*$", re.DOTALL)
 _CS_NOT_METHODS = {"if", "for", "foreach", "while", "switch",
                    "catch", "using", "lock", "return", "sizeof",
                    "typeof", "nameof"}
+_CS_NOT_TYPES = _CS_NOT_METHODS | {"await", "else", "new", "throw",
+                                  "yield"}
 _CS_BRANCH_RE = re.compile(
     r"\b(?:if|for|foreach|while|case|catch)\b|&&|\|\|")
+# A switch expression is "expr switch { arms }"; a switch
+# statement is "switch (expr) { cases }", whose cases the branch
+# regex already counts. Arms are counted separately below.
+_CS_SWITCH_EXPR_RE = re.compile(r"\bswitch\s*\{")
+_CS_SIGNATURE_MAX_LINES = 25
 _CS_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_CS_CHAR_RE = re.compile(r"'(?:\\.|[^'\\])'")
 _CS_COMMENT_RE = re.compile(r"//.*$")
 
 
@@ -9266,57 +9539,234 @@ def _complexity_over(rel, name, start, end, cyclomatic, depth,
 
 
 def _cs_clean_line(line):
-    return _CS_STRING_RE.sub('""', _CS_COMMENT_RE.sub("", line))
+    # Char literals first: a bracket or brace inside one
+    # ([Foo('[')]) must not unbalance the signature scan.
+    text = _CS_CHAR_RE.sub("''", _CS_COMMENT_RE.sub("", line))
+    return _CS_STRING_RE.sub('""', text)
 
 
-def _cs_body_span(lines, start):
-    """(open_line, close_line) 0-based for the brace body at or
-    after start, or None for expression-bodied/abstract members."""
-    depth, opened = 0, None
-    for index in range(start, len(lines)):
-        text = _cs_clean_line(lines[index])
-        if opened is None and "{" not in text:
-            if ";" in text or "=>" in text:
-                return None
-            continue
-        opened = index if opened is None else opened
-        depth += text.count("{") - text.count("}")
-        if depth <= 0:
-            return opened, index
+def _cs_strip_attributes(signature):
+    """Signature minus leading [attribute] groups, so a same-line
+    attribute ([Obsolete] public int M() ...) or one on the lines
+    above does not hide the declaration. Bracket-balanced, so
+    attribute arguments holding arrays or calls stay inside."""
+    text = signature.lstrip()
+    while text.startswith("["):
+        depth = 0
+        for index, char in enumerate(text):
+            if char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if depth == 0:
+                    text = text[index + 1:].lstrip()
+                    break
+        else:
+            return signature
+    return text
+
+
+def _cs_depth_step(char, brace, paren, bracket):
+    """(brace, paren, bracket) depths after one character."""
+    if char == "{":
+        brace += 1
+    elif char == "}":
+        brace -= 1
+    elif char == "(":
+        paren += 1
+    elif char == ")":
+        paren = max(0, paren - 1)
+    elif char == "[":
+        bracket += 1
+    elif char == "]":
+        bracket = max(0, bracket - 1)
+    return brace, paren, bracket
+
+
+def _cs_terminator(text, col):
+    """Signature terminator kind at col, else None."""
+    if text[col] == "{":
+        return "brace"
+    if text[col] == ";":
+        return "semicolon"
+    if text[col:col + 2] == "=>":
+        return "arrow"
     return None
 
 
-def _cs_method_metrics(lines, opened, closed):
-    cyclomatic, depth, level = 1, 0, 0
-    for index in range(opened, closed + 1):
-        text = _cs_clean_line(lines[index])
-        cyclomatic += len(_CS_BRANCH_RE.findall(text))
-        for char in text:
-            if char == "{":
-                level += 1
-                depth = max(depth, level - 1)
-            elif char == "}":
-                level -= 1
+def _cs_signature_end(lines, start):
+    """(kind, line, col) of the first top-level terminator at or
+    after start, joining a multi-line signature: "brace" for a
+    brace body, "arrow" for an expression-bodied member,
+    "semicolon" for a body-less declaration. Terminators inside
+    parameter lists or attribute brackets do not count. None
+    when no terminator lands within the signature line cap."""
+    paren = bracket = 0
+    stop = min(len(lines), start + _CS_SIGNATURE_MAX_LINES)
+    for index in range(start, stop):
+        text = lines[index]
+        for col, char in enumerate(text):
+            if paren == 0 and bracket == 0:
+                kind = _cs_terminator(text, col)
+                if kind is not None:
+                    return kind, index, col
+            _, paren, bracket = _cs_depth_step(
+                char, 0, paren, bracket)
+    return None
+
+
+def _cs_span_end(lines, kind, line, col):
+    """0-based line where the body starting at (line, col) ends:
+    the matching close brace, or the terminating semicolon of an
+    expression-bodied member. None when it never closes."""
+    brace = paren = bracket = 0
+    for index in range(line, len(lines)):
+        text = lines[index]
+        start = col if index == line else 0
+        for char in text[start:]:
+            brace, paren, bracket = _cs_depth_step(
+                char, brace, paren, bracket)
+            if char == "}" and kind == "brace" and brace <= 0:
+                return index
+            if char == ";" and kind == "arrow" and brace == 0 \
+                    and paren == 0 and bracket == 0:
+                return index
+    return None
+
+
+def _cs_switch_arm_event(text, index, state):
+    """(arms counted, extra index skip) for a top-level comma or
+    arm arrow inside one switch-expression block. The catch-all
+    arm (_ or var x) is the default and does not count, matching
+    case/default; arrows inside an arm value are not arms."""
+    char = text[index]
+    if char == ",":
+        state["arm_start"] = index + 1
+        state["in_value"] = False
+        return 0, 0
+    if state["in_value"] or text[index:index + 2] != "=>":
+        return 0, 0
+    pattern = text[state["arm_start"]:index].strip()
+    state["in_value"] = True
+    if pattern == "_" or re.fullmatch(r"var\s+\w+", pattern):
+        return 0, 1
+    return 1, 1
+
+
+def _cs_one_switch_arms(text, start):
+    """Arm count of the switch-expression block opening at
+    start (the index of its opening brace)."""
+    depth = paren = bracket = 0
+    state = {"arm_start": None, "in_value": False}
+    arms = 0
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char in "{}()[]":
+            depth, paren, bracket = _cs_depth_step(
+                char, depth, paren, bracket)
+            if char == "{" and depth == 1:
+                state["arm_start"] = index + 1
+            elif char == "}" and depth == 0:
+                break
+        elif depth == 1 and paren == 0 and bracket == 0:
+            counted, skip = _cs_switch_arm_event(
+                text, index, state)
+            arms += counted
+            index += skip
+        index += 1
+    return arms
+
+
+def _cs_switch_arms(text):
+    """Branch count of switch-expression arms in text. Each arm
+    is one path, like a switch-statement case; the catch-all arm
+    (_ or var x) is the default and does not count, matching
+    case/default. Arrows inside an arm value (a lambda, a nested
+    switch expression counted on its own) are not arms."""
+    return sum(
+        _cs_one_switch_arms(text, match.end() - 1)
+        for match in _CS_SWITCH_EXPR_RE.finditer(text))
+
+
+def _cs_method_metrics(text, initial_level=0):
+    """(cyclomatic, nesting depth) for a body segment. An
+    expression-bodied member starts at level 1, as if its
+    missing method brace were present, so a switch expression
+    nests the same in both member shapes."""
+    cyclomatic = 1 + len(_CS_BRANCH_RE.findall(text)) \
+        + _cs_switch_arms(text)
+    depth, level = 0, initial_level
+    for char in text:
+        if char == "{":
+            level += 1
+            depth = max(depth, level - 1)
+        elif char == "}":
+            level -= 1
     return cyclomatic, depth
 
 
+def _cs_declaration_name(signature):
+    """Method name when the joined signature is a method-like
+    declaration, else None. Assignment and keyword look-alikes
+    (var x = Foo(), return Foo(), a field holding a switch
+    expression) are rejected here, not graded as methods."""
+    match = _CS_METHOD_RE.match(_cs_strip_attributes(signature))
+    if not match or match.group("name") in _CS_NOT_METHODS:
+        return None
+    return_type = match.group("type").strip()
+    if any(char in return_type for char in "={};"):
+        return None
+    last = re.split(r"[\s<>\[\],?.()]+", return_type)[-1]
+    if last in _CS_NOT_TYPES:
+        return None
+    return match.group("name")
+
+
+def _cs_method_candidate(lines, index, claimed):
+    """(name, kind, term_line, term_col) when the declaration
+    starting at index is an unclaimed method, else None."""
+    end = _cs_signature_end(lines, index)
+    if end is None or end[0] == "semicolon":
+        return None
+    kind, term_line, term_col = end
+    if (term_line, term_col) in claimed:
+        return None
+    signature = "\n".join(
+        [*lines[index:term_line], lines[term_line][:term_col]])
+    name = _cs_declaration_name(signature)
+    if name is None:
+        return None
+    return name, kind, term_line, term_col
+
+
 def _cs_complexity_findings(rel, text, limits, allow):
-    lines = text.splitlines()
+    lines = [_cs_clean_line(line) for line in text.splitlines()]
     findings = []
+    claimed = set()
     for index, line in enumerate(lines):
-        match = _CS_METHOD_RE.match(line)
-        if not match or match.group(1) in _CS_NOT_METHODS:
+        if not line.strip():
             continue
-        name = match.group(1)
+        candidate = _cs_method_candidate(lines, index, claimed)
+        if candidate is None:
+            continue
+        name, kind, term_line, term_col = candidate
+        # Continuation lines of this signature (and its attribute
+        # lines) resolve to the same terminator; claim it so the
+        # method is graded once, from its first line.
+        claimed.add((term_line, term_col))
         if _deadcode_allowed(rel, name, allow):
             continue
-        span = _cs_body_span(lines, index)
-        if span is None:
+        end_line = _cs_span_end(lines, kind, term_line, term_col)
+        if end_line is None:
             continue
+        body = "\n".join(
+            [lines[term_line][term_col:],
+             *lines[term_line + 1:end_line + 1]])
         cyclomatic, depth = _cs_method_metrics(
-            lines, span[0], span[1])
+            body, initial_level=1 if kind == "arrow" else 0)
         findings += _complexity_over(
-            rel, name, index + 1, span[1] + 1, cyclomatic, depth,
+            rel, name, index + 1, end_line + 1, cyclomatic, depth,
             limits)
     return findings
 
@@ -10237,6 +10687,23 @@ def _oracle_cs_empty(body):
         r"\b(?:return|await|Task\.CompletedTask|"
         r"ValueTask\.CompletedTask)\b\s*;?", " ", cleaned)
     return not cleaned.strip(" ;\n\t")
+
+
+def _cs_body_span(lines, start):
+    """(open_line, close_line) 0-based for the brace body at or
+    after start, or None for expression-bodied/abstract members."""
+    depth, opened = 0, None
+    for index in range(start, len(lines)):
+        text = _cs_clean_line(lines[index])
+        if opened is None and "{" not in text:
+            if ";" in text or "=>" in text:
+                return None
+            continue
+        opened = index if opened is None else opened
+        depth += text.count("{") - text.count("}")
+        if depth <= 0:
+            return opened, index
+    return None
 
 
 def _oracle_cs_method(lines, attr_index):
@@ -14998,8 +15465,14 @@ def _classify_stack_file(lower, here, found):
     elif lower == PACKAGE_JSON:
         found["node"].append(here)
     elif (lower == PYPROJECT_TOML or lower == "setup.py"
+            or lower in (MYPY_INI, DOT_MYPY_INI, PYRIGHTCONFIG_JSON)
             or (lower.startswith("requirements")
                 and lower != REQ_TOOLS_NAME)):
+        # A committed mypy.ini is itself proof of a Python type
+        # gate (semi-smelly commits it as contract): without this,
+        # a manifest-less repo re-adopting saw "python-types
+        # skipped: no Python project detected" beside its own
+        # committed gate file, and doctor's types row skipped too.
         found["python"].append(here)
 
 
@@ -15386,8 +15859,10 @@ def _codeowners_block(owner, covered=()):
     lines = [CODEOWNERS_BEGIN,
              "# Added by zh adopt (ST-CI-06): workflow files are code and",
              "# are reviewed like code; the gate wiring and agent config",
-             "# (instructions, MCP, hooks, permissions) get the same",
-             "# owner review. Existing lines were not modified."]
+             "# (instructions, MCP, hooks, permissions) request the same",
+             "# owner review. CODEOWNERS only requests it: enforcement",
+             "# needs branch protection requiring code-owner approval.",
+             "# Lines outside this block were not modified."]
     for path in CODEOWNERS_PATHS:
         if path not in covered:
             lines.append(f"{path} @{owner}")
@@ -15505,9 +15980,12 @@ def _plan_security_files(entries, target=None, notes=None, enabled=None):
             entries.append(_adopt_entry(None, CODEOWNERS_REL,
                                         content=content, group="codeowners"))
         elif notes is not None:
-            notes.append("codeowners: skipped - no GitHub origin remote to "
-                         "derive the owner from; add .github/CODEOWNERS "
-                         "covering /.github/workflows/ manually (ST-CI-06)")
+            notes.append(
+                "codeowners: skipped - no GitHub origin remote to "
+                "derive the owner from; add .github/CODEOWNERS "
+                "manually covering " + ", ".join(CODEOWNERS_PATHS)
+                + " (ST-CI-06; enforcement also needs branch "
+                "protection requiring code-owner approval)")
     if enabled is None or "dependabot" in enabled:
         entries.append(_adopt_entry(
             None, DEPENDABOT_REL,
@@ -16622,21 +17100,102 @@ def _semi_ci_content(workflow):
     return text.encode()
 
 
-def _ci_entry(workflow, dst, smell, pip_mode=False):
+def _is_azure_devops_remote(target):
+    """True when origin points at Azure DevOps, where a GitHub
+    Actions workflow would never run and must not be proposed."""
+    code, out = run(["git", "remote", "get-url", "origin"],
+                    cwd=target or pathlib.Path.cwd())
+    if code != 0:
+        return False
+    match = re.search(r"(?:@|//)([^/:]+)", out.strip().lower())
+    host = match.group(1) if match else ""
+    return host == "dev.azure.com" or host.endswith(".dev.azure.com") \
+        or host == "visualstudio.com" \
+        or host.endswith(".visualstudio.com")
+
+
+def _strip_frontend_job(text):
+    """Generated quality.yml without its frontend job (and without
+    frontend in any inline needs list, which would dangle)."""
+    lines = text.splitlines(keepends=True)
+    kept, skipping = [], False
+    for line in lines:
+        if line.rstrip("\r\n") == "  frontend:":
+            skipping = True
+            continue
+        if skipping and re.match(r" {2}[A-Za-z0-9_-]+:\s*$", line):
+            skipping = False
+        if not skipping:
+            kept.append(line)
+    text = "".join(kept)
+
+    def _needs(match):
+        jobs = [job.strip() for job in match.group(1).split(",")
+                if job.strip() and job.strip() != "frontend"]
+        return "needs: [" + ", ".join(jobs) + "]"
+
+    return re.sub(r"needs: \[([^\]]*)\]", _needs, text)
+
+
+def _ci_entry(workflow, dst, smell, pip_mode=False, target=None):
     # Neither semi-smelly nor --pip vendors tools/, so both need
     # the workflow that pip-installs the pinned zh.
+    base = target or pathlib.Path.cwd()
+    content = (_semi_ci_content(workflow)
+               if smell == "semi-smelly" or pip_mode
+               else workflow.read_bytes())
+    # The frontend job runs npm at the repo root; without a root
+    # package.json it can only fail, so it is generated only then.
+    if dst.endswith("/quality.yml") \
+            and not (base / PACKAGE_JSON).is_file():
+        stripped = _strip_frontend_job(
+            content.decode("utf-8", "replace")).encode()
+        if stripped != content:
+            return _adopt_entry(None, dst, content=stripped,
+                                group="ci-workflows")
     if smell == "semi-smelly" or pip_mode:
-        return _adopt_entry(None, dst,
-                            content=_semi_ci_content(workflow),
+        return _adopt_entry(None, dst, content=content,
                             group="ci-workflows")
     return _adopt_entry(workflow, dst, group="ci-workflows")
 
 
+def _plan_azure_ci_pins(base, entries, notes):
+    """Azure DevOps: propose no GitHub workflow; upgrade the zh pin
+    in the existing azure-pipelines file in place instead."""
+    if notes is not None:
+        notes.append("ci-workflows: Azure DevOps remote - no GitHub "
+                     "workflow proposed")
+    version = _zh_version()
+    planned = False
+    for pattern in ("azure-pipelines*.yml", "azure-pipelines*.yaml"):
+        for path in sorted(base.glob(pattern)):
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if not version or not _CI_PIN_RE.search(text):
+                continue
+            entries.append(_adopt_entry(
+                None, path.name,
+                content=_CI_PIN_RE.sub(
+                    f"slopthreshold=={version}", text).encode(),
+                group="ci-workflows"))
+            planned = True
+    if not planned and notes is not None:
+        notes.append("ci-workflows: no azure-pipelines slopthreshold "
+                     "pin to upgrade in place")
+
+
 def _plan_ci_workflows(source, entries, kind=None, smell=None,
-                       pip_mode=False):
+                       pip_mode=False, target=None, notes=None):
+    base = target or pathlib.Path.cwd()
+    if _is_azure_devops_remote(base):
+        _plan_azure_ci_pins(base, entries, notes)
+        return
     workflows = source / "three-layer-wiring" / ".github" / "workflows"
     if not workflows.is_dir():
         return
+    if notes is not None and kind != "python" \
+            and not (base / PACKAGE_JSON).is_file():
+        notes.append("ci-workflows: no root package.json - generated "
+                     "quality.yml carries no frontend job")
     if kind == "python":
         # Quality gate plus the weekly scheduled pip-audit: new
         # CVEs land between PRs, so dependency audit cannot be
@@ -16648,14 +17207,14 @@ def _plan_ci_workflows(source, entries, kind=None, smell=None,
             if workflow.is_file():
                 entries.append(_ci_entry(
                     workflow, f"{WORKFLOWS_DIR}/{dst}", smell,
-                    pip_mode))
+                    pip_mode, target=base))
         return
     for workflow in sorted(workflows.iterdir()):
         if workflow.is_file() and workflow.name not in (
                 "quality-python.yml", "deps-audit-python.yml"):
             entries.append(_ci_entry(
                 workflow, f"{WORKFLOWS_DIR}/{workflow.name}", smell,
-                pip_mode))
+                pip_mode, target=base))
 
 
 _MYPY_INI_CONTENT = f"""# SlopThreshold Python type gate (zh types).
@@ -17191,6 +17750,26 @@ def _doctor_wiring_row():
     legacy_note = ("; legacy .cursor/rules/slopthreshold.mdc superseded "
                    "by the AGENTS.md block - safe to delete") if legacy else ""
     script_state, script_detail = _hook_script_state(root)
+    detail = "; ".join(f"{name} {state}" for name, (state, _d)
+                       in states.items() if state != "current")
+    prefs, _error = _read_adopt_prefs(root)
+    smell = (prefs or {}).get("smell")
+    if smell in ("semi-smelly", "non-smelly"):
+        # Semi-smelly places no Claude/Codex wiring or scripts/zh.sh
+        # at all and non-smelly keeps them local-only, so absent or
+        # stale wiring is the agreed shape, never a doctor failure.
+        if not detail and script_state == "current":
+            return result("wiring", "pass",
+                          f"{smell} adoption; agent hooks + AGENTS.md "
+                          "block current; " + script_detail + legacy_note)
+        problems = "; ".join(p for p in (detail, script_detail
+                                         if script_state != "current"
+                                         else "") if p)
+        return result("wiring", "skip",
+                      f"{smell} adoption: Claude/Codex wiring and "
+                      f"{HOOK_SCRIPT_REL} are not required "
+                      f"({problems}); absent/stale wiring is not a "
+                      "failure" + legacy_note)
     if script_state in ("missing", "fail") and any(
             state == "current" for state, _d in states.values()):
         return result("wiring", "fail",
@@ -17202,8 +17781,6 @@ def _doctor_wiring_row():
                       + script_detail + legacy_note)
     adopted = any((root / marker).exists() for marker in
                   (GITHOOKS_NAME, ZH_JSON_NAME, REQ_TOOLS_NAME, TOOLS_ZH_PY_REL))
-    detail = "; ".join(f"{name} {state}" for name, (state, _d)
-                       in states.items() if state != "current")
     if not adopted and all(state == "missing" for state, _d in states.values()):
         return result("wiring", "skip", "not adopted - run zh adopt")
     return result("wiring", "fail",
@@ -17294,7 +17871,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
     if on("ci-workflows"):
         _plan_ci_workflows(source, entries, kind=kind,
                            smell=selection["smell"] if selection else None,
-                           pip_mode=pip_mode)
+                           pip_mode=pip_mode, target=target,
+                           notes=notes)
     _plan_gate_configs(entries, on, target=target, notes=notes)
     if profiles:
         _plan_profiles(entries, profiles)
@@ -17614,18 +18192,40 @@ def _prune_git_exclude(target, committed_dsts):
 
 
 def _merge_requirements(existing, incoming):
+    """Adopt merge for requirements-tools.txt: set the zh pin,
+    move a zheaisnsaabn companion pin with it, and never leave
+    orphan --hash continuations behind a replaced pin line."""
     pin = incoming.decode().strip()
-    lines = existing.decode("utf-8", "replace").splitlines()
-    out, replaced = [], False
-    for line in lines:
-        if line.strip().startswith("slopthreshold"):
-            out.append(pin)
-            replaced = True
-        else:
-            out.append(line)
+    text = existing.decode("utf-8", "replace")
+    version = _pin_versions_in_text(pin).get("slopthreshold")
+    notes = [f"pin set to {pin}"]
+    if _pin_is_hashed(text):
+        notes.append("hash pins dropped by adopt merge - run "
+                     "zh update --local to re-hash, or restore "
+                     "the --hash lines for the new version")
+    if version:
+        if COMPANION_PIN_PACKAGE in _pin_versions_in_text(text):
+            notes.append("zheaisnsaabn companion pin moved to "
+                         f"{version} with it")
+        rewritten = _rewrite_pin(text, version, None)
+        if rewritten is not None:
+            return rewritten.encode(), notes
+        return (text.rstrip("\n") + "\n" + pin + "\n").encode(), notes
+    lines = text.splitlines()
+    out, replaced, index = [], False, 0
+    while index < len(lines):
+        found = _pin_line_match(lines[index].strip())
+        if found and found[0] == "slopthreshold":
+            if not replaced:
+                out.append(pin)
+                replaced = True
+            index = _skip_continuations(lines, index + 1)
+            continue
+        out.append(lines[index])
+        index += 1
     if not replaced:
         out.append(pin)
-    return ("\n".join(out) + "\n").encode(), [f"pin set to {pin}"]
+    return ("\n".join(out) + "\n").encode(), notes
 
 
 def _insert_before_project_close(text, block):
@@ -17879,14 +18479,54 @@ def _merge_json_value(existing, incoming, path, notes):
     return existing
 
 
+_PIP_PIN_RE = re.compile(r"\b([A-Za-z0-9][A-Za-z0-9_.-]*)==([\w.!+-]+)")
+
+
+def _merge_workflow_pins(existing, incoming):
+    """Adopted repo: keep its quality.yml, upgrade == pins in place.
+
+    Re-adopt must not stage a duplicate/conflicting workflow over
+    the adopter's own; only package pins the pack carries (the zh
+    pin above all) move, everything else is preserved verbatim."""
+    text = existing.decode("utf-8", "replace")
+    pins = dict(_PIP_PIN_RE.findall(
+        incoming.decode("utf-8", "replace")))
+    if "slopthreshold" not in pins and _zh_version():
+        pins["slopthreshold"] = _zh_version()
+    notes, upgraded = [], []
+
+    def _replace(match):
+        name, version = match.group(1), match.group(2)
+        wanted = pins.get(name) or pins.get(name.lower())
+        if wanted and wanted != version:
+            upgraded.append(f"{name}=={version} -> {name}=={wanted}")
+            return f"{name}=={wanted}"
+        return match.group(0)
+
+    merged = _PIP_PIN_RE.sub(_replace, text)
+    if upgraded:
+        notes.append("existing workflow kept; pins upgraded in "
+                     "place: " + ", ".join(sorted(set(upgraded))))
+    else:
+        notes.append("existing workflow kept as-is; no pin to "
+                     "upgrade in place (workflow not duplicated)")
+    return merged.encode(), notes
+
+
 def _merge_json(existing, incoming):
+    # tsconfig and friends are JSONC: comments/trailing commas in
+    # the existing file must parse, not force a conflict.
     try:
-        current = json.loads(existing.decode("utf-8"))
-        pack = json.loads(incoming.decode("utf-8"))
+        current = json.loads(_jsonc_lenient(
+            existing.decode("utf-8", "replace")))
+        pack = json.loads(_jsonc_lenient(
+            incoming.decode("utf-8", "replace")))
     except ValueError:
         return None, []
     notes = []
     merged = _merge_json_value(current, pack, "$", notes)
+    if merged == current:
+        return existing, notes
     return (json.dumps(merged, indent=2) + "\n").encode(), notes
 
 
@@ -17927,6 +18567,12 @@ def _merge_editorconfig(existing, incoming):
     return text.encode(), notes
 
 
+def _is_workflow_pin_file(dst_rel, name):
+    return dst_rel == f"{WORKFLOWS_DIR}/quality.yml" or (
+        name.startswith("azure-pipelines")
+        and name.endswith((".yml", YAML_SUFFIX)))
+
+
 def _merger_for(dst_rel):
     name = pathlib.Path(dst_rel).name
     if name in (GITIGNORE_NAME, GITATTRIBUTES_NAME):
@@ -17942,6 +18588,8 @@ def _merger_for(dst_rel):
         return _merge_codeowners
     if dst_rel == DEPENDABOT_REL:
         return _merge_dependabot
+    if _is_workflow_pin_file(dst_rel, name):
+        return _merge_workflow_pins
     if name == REQ_TOOLS_NAME:
         return _merge_requirements
     if name == DIRECTORY_PACKAGES_PROPS:
@@ -18865,9 +19513,55 @@ def _adopt_language_step(target):
           "in zh.json (ST-FMT-15 profile)")
 
 
+def _baseline_format_count(target, counts):
+    if not _has_dotnet_project(target):
+        return
+    if not _dotnet_exe():
+        print("baseline: WARNING dotnet not found on PATH or in "
+              "~/.dotnet, so no "
+              "format baseline was recorded; the format gate first "
+              "runs in CI and may fail there - install the SDK and "
+              "re-run zh adopt --force to grandfather format debt")
+        return
+    mismatch = _dotnet_sdk_mismatch(target)
+    if mismatch:
+        print(f"baseline: WARNING SDK mismatch - {mismatch}; "
+              "no format baseline recorded")
+        return
+    _code, out = run(
+        ["dotnet", "format", "--verify-no-changes"],
+        cwd=target)
+    blocking, pre_existing = _classify_format_diagnostics(
+        out, {})
+    counts["format"] = max(
+        0, blocking + pre_existing - _house_format_count(out))
+
+
+def _baseline_ruff_count(target, counts):
+    ruff_targets = _ruff_targets(target)
+    if not ruff_targets:
+        return
+    if not _ruff_available():
+        print("baseline: WARNING ruff is not installed, so no ruff "
+              "baseline was recorded; pre-existing ruff debt first "
+              "fails in CI - install ruff (pip install ruff) and "
+              "re-run zh adopt --force to grandfather it")
+        return
+    code, out = run([sys.executable, "-m", "ruff", "check",
+                     "--output-format=concise", *ruff_targets],
+                    cwd=target)
+    if code in (0, 1):
+        counts["ruff"] = sum(_ruff_groups(out).values())
+    else:
+        print(f"baseline: WARNING ruff exited {code}, so no "
+              "ruff baseline was recorded; fix the ruff "
+              "configuration and re-run zh adopt --force")
+
+
 def _adopt_baseline_step(target, force):
-    """Record adopt-time chars/format violation counts so pre-existing
-    debt is grandfathered and only growth fails. --force re-baselines."""
+    """Record adopt-time chars/format/ruff violation counts so
+    pre-existing debt is grandfathered and only growth fails.
+    --force re-baselines."""
     path = target / BASELINE_REL
     if path.is_file() and not force:
         print(f"baseline: keeping existing {BASELINE_REL} "
@@ -18881,24 +19575,8 @@ def _adopt_baseline_step(target, force):
                           *_chars_language_args(),
                           *_chars_message_args()], cwd=target)
         counts["chars"] = _chars_error_count(out)
-    if _has_dotnet_project(target) and not shutil.which("dotnet"):
-        print("baseline: WARNING dotnet is not installed, so no "
-              "format baseline was recorded; the format gate first "
-              "runs in CI and may fail there - install the SDK and "
-              "re-run zh adopt --force to grandfather format debt")
-    elif _has_dotnet_project(target):
-        mismatch = _dotnet_sdk_mismatch(target)
-        if mismatch:
-            print(f"baseline: WARNING SDK mismatch - {mismatch}; "
-                  "no format baseline recorded")
-        else:
-            _code, out = run(
-                ["dotnet", "format", "--verify-no-changes"],
-                cwd=target)
-            blocking, pre_existing = _classify_format_diagnostics(
-                out, {})
-            counts["format"] = max(
-                0, blocking + pre_existing - _house_format_count(out))
+    _baseline_format_count(target, counts)
+    _baseline_ruff_count(target, counts)
     health_script = find_tool(CHECK_PACKAGE_HEALTH_PY,
                               HEALTH_GATE_CHECKER_SCRIPT)
     if health_script:
@@ -19189,7 +19867,7 @@ def _hook_cs_findings(files):
     cs_files = [f for f in files if f.endswith(".cs")]
     if not cs_files:
         return []
-    if not shutil.which("dotnet"):
+    if not _dotnet_exe():
         return []
     findings = []
     _append_finding(findings, _hook_format_finding(cs_files))
@@ -19331,13 +20009,20 @@ def doctor(args):
     rows = []
     for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "shellcheck", "python3", "skillspector"]:
         path = shutil.which(tool)
+        off_path = ""
+        if tool == "dotnet" and not path:
+            # ~/.dotnet is the dotnet-install default and is often
+            # off PATH; zh runs it from there, doctor must agree.
+            path = _dotnet_home_exe()
+            off_path = " (found in ~/.dotnet, not on PATH; zh uses it)"
         if not path:
             rows.append(result(tool, "skip", "not installed"))
             continue
         code, out = run([path, "--version"])
         version = out.splitlines()[0][:40] if out else ""
         if code == 0:
-            rows.append(result(tool, "pass", version or path))
+            rows.append(result(tool, "pass",
+                               (version or path) + off_path))
         else:
             rows.append(result(tool, "skip", f"found at {path} but --version failed"))
     rows.append(_doctor_guide_row())
@@ -19488,6 +20173,39 @@ def _semi_contract_files(root, decisions):
     return contract
 
 
+def _gitignore_negation_guidance(root, rels):
+    """Negation lines for gate files a .gitignore pattern hides.
+
+    "Commit them" is not enough when the file is ignored: plain
+    git add skips it silently. The fix is a negation after the
+    ignore pattern - and git cannot re-include a file while its
+    parent directory stays excluded, so nested gate files need
+    the directory negations first."""
+    if not rels:
+        return ""
+    code, out = run(["git", "check-ignore", "--", *rels], cwd=root)
+    if code != 0:
+        return ""
+    ignored = [line.strip() for line in out.splitlines()
+               if line.strip() in rels]
+    if not ignored:
+        return ""
+    negations = []
+    for rel in ignored:
+        parts = rel.split("/")[:-1]
+        for depth in range(1, len(parts) + 1):
+            line = "!" + "/".join(parts[:depth]) + "/"
+            if line not in negations:
+                negations.append(line)
+        if f"!{rel}" not in negations:
+            negations.append(f"!{rel}")
+    return ("; some are gitignored, so plain git add will skip "
+            "them - add negation line(s) after the ignore "
+            "pattern in .gitignore: " + " ".join(negations)
+            + " (git add -f also works once; tracked files "
+            "ignore .gitignore)")
+
+
 def _doctor_contract_row():
     """Semi-smelly drift: committed contract vs local machinery."""
     root = pathlib.Path.cwd()
@@ -19509,7 +20227,8 @@ def _doctor_contract_row():
                       "gate-required file(s) present but untracked: "
                       + ", ".join(untracked[:10]) + " - passes "
                       "locally, fails CI; commit them or turn the "
-                      "group off with --skip-group")
+                      "group off with --skip-group"
+                      + _gitignore_negation_guidance(root, untracked))
     parity = ""
     if ((root / DIRECTORY_BUILD_PROPS).is_file()
             and DIRECTORY_BUILD_PROPS not in tracked):
@@ -19806,9 +20525,10 @@ def _doctor_enforcement_row():
     strict = _strict_editorconfig_sections()
     if not strict:
         return result("enforcement", "skip", "no strict editorconfig sections")
-    dotnet = shutil.which("dotnet")
+    dotnet = _dotnet_exe()
     if not dotnet:
-        return result("enforcement", "skip", "dotnet not installed")
+        return result("enforcement", "skip",
+                      "dotnet not found on PATH or in ~/.dotnet")
     target = _probe_target(strict)
     if target is None:
         return result("enforcement", "skip",
@@ -19933,17 +20653,20 @@ def _find_repo_zh(start=None, windows=None):
 
 
 def _pinned_zh_version(root=None):
-    """slopthreshold==X pin from requirements-tools.txt at root, or ''."""
+    """slopthreshold==X pin from requirements-tools.txt at root, or ''.
+
+    A companion-only pin (zheaisnsaabn==X) answers too: the
+    meta-package pins slopthreshold==X, so X is the repo's zh.
+    Hash-pinned lines ("slopthreshold==X \\" plus --hash
+    continuations) parse as X."""
     root = pathlib.Path.cwd() if root is None else pathlib.Path(root)
     req = root / REQ_TOOLS_NAME
     if not req.is_file():
         return ""
-    pin = ""
-    for line in req.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line.startswith(PIN_PREFIX):
-            pin = line.split("==", 1)[1].strip()
-    return pin
+    versions = _pin_versions_in_text(
+        req.read_text(encoding="utf-8", errors="ignore"))
+    return versions.get("slopthreshold") or \
+        versions.get(COMPANION_PIN_PACKAGE) or ""
 
 
 def _global_zh_version(home=None):
@@ -19971,7 +20694,7 @@ if [ -z "$ZH_WRAPPER" ]; then
       # update itself. No pin file counts as predating.
       case "$1" in
         update|self-install|--version)
-          pin=$(sed -n 's/^slopthreshold==//p' \
+          pin=$(sed -n 's/^\\(slopthreshold\\|zheaisnsaabn\\)==\\([0-9][0-9A-Za-z.!+_-]*\\).*/\\2/p' \
             "$dir/requirements-tools.txt" 2>/dev/null | tail -n 1)
           major=$(printf %s "$pin" | cut -d. -f1 | tr -cd 0-9)
           minor=$(printf %s "$pin" | cut -d. -f2 | tr -cd 0-9)
@@ -20029,8 +20752,11 @@ if "%~1"=="--version" goto pinver
 goto repo
 :pinver
 set "PIN="
-if exist "%DIR%\requirements-tools.txt" for /f "tokens=2 delims==" %%V in ('findstr /b /c:"slopthreshold==" "%DIR%\requirements-tools.txt" 2^>nul') do set "PIN=%%V"
+if exist "%DIR%\requirements-tools.txt" for /f "tokens=2 delims==" %%V in ('findstr /b /c:"slopthreshold==" /c:"zheaisnsaabn==" "%DIR%\requirements-tools.txt" 2^>nul') do set "PIN=%%V"
 if not defined PIN goto bypass
+rem Hash-pinned lines end "X \" - strip the continuation + spaces.
+set "PIN=%PIN: =%"
+set "PIN=%PIN:\=%"
 for /f "tokens=1,2 delims=." %%A in ("%PIN%") do (set "MAJOR=%%A" & set "MINOR=%%B")
 if %MAJOR% LSS 2 goto bypass
 if %MAJOR% GTR 2 goto repo
@@ -20269,9 +20995,13 @@ def _purge_items(root):
                     "hooks-path", False)
     for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
                      (ADOPT_MANIFEST_REL, "adopt-manifest")):
-        if (root / rel).exists():
-            _purge_item(items, seen, gid, rel, "delete",
-                        rel in tracked_paths)
+        # lexists, not exists: a symlinked (or broken-symlink)
+        # .venv-tools is still local machinery purge must remove.
+        if (root / rel).exists() or (root / rel).is_symlink():
+            tracked = rel in tracked_paths or any(
+                path.startswith(rel + "/")
+                for path in tracked_paths)
+            _purge_item(items, seen, gid, rel, "delete", tracked)
     for rel in (".git/info/exclude", ".git/info/attributes"):
         if (root / rel).is_file():
             _purge_item(items, seen, "gitignore", rel, "git-info", False)
@@ -20466,8 +21196,7 @@ def _purge_pin(root, rel):
         raise ValueError(
             f"zh purge: refusing path outside repo root: {rel}")
     text = path.read_text(encoding="utf-8", errors="replace")
-    kept = [ln for ln in text.splitlines()
-            if not ln.strip().startswith(("slopthreshold", "--hash"))]
+    kept = _strip_pin_lines(text)
     if kept == text.splitlines():
         return "unchanged"
     return _write_or_delete(root, rel, kept)
@@ -20512,40 +21241,72 @@ def _purge_unset_hooks_path(root):
     return "unset"
 
 
+def _rmtree(path):
+    """rmtree that survives read-only files (pip leaves them in
+    .venv-tools on Windows): chmod writable and retry once."""
+    def retry(func, target, _exc):
+        for candidate in (target, str(pathlib.Path(target).parent)):
+            with contextlib.suppress(OSError):
+                mode = pathlib.Path(candidate).stat().st_mode
+                pathlib.Path(candidate).chmod(mode | 0o700)
+        func(target)
+    try:
+        shutil.rmtree(path, onexc=retry)
+    except TypeError:  # Python 3.11: onerror, not onexc
+        shutil.rmtree(path, onerror=retry)
+
+
+def _purge_text_item(root, rel, path, action):
+    """Block/import/attributes purge actions, or None if not one."""
+    if action not in ("block", "claude-import", "attributes"):
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if action == "block":
+        return _write_or_delete(root, rel, _purge_block_text(rel, text))
+    if action == "claude-import":
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() != AGENTS_IMPORT]
+    else:
+        baseline = set(GITATTRIBUTES_BASELINE.splitlines())
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() not in baseline]
+    return _write_or_delete(root, rel, kept)
+
+
 def _purge_apply_item(root, item):
     rel = item["path"]
     root_resolved = pathlib.Path(root).resolve()
-    path = (root_resolved / rel).resolve()
+    raw = root_resolved / rel
+    action = item["action"]
+    if action == "delete" and raw.is_symlink():
+        # Remove the link itself, never its target: a symlinked
+        # .venv-tools pointing outside the repo is local machinery,
+        # and unlinking the link cannot touch what it points at.
+        # The link's parent must still be inside the root.
+        if not raw.parent.resolve().is_relative_to(root_resolved):
+            raise ValueError(
+                f"zh purge: refusing path outside repo root: {rel}")
+        raw.unlink()
+        return "deleted"
+    path = raw.resolve()
     # Containment proven inline at the sink: purge deletes, so a
     # target outside the repo root (symlinks included) is refused.
     if not path.is_relative_to(root_resolved):
         raise ValueError(
             f"zh purge: refusing path outside repo root: {rel}")
-    action = item["action"]
     if action == "hooks-path":
         return _purge_unset_hooks_path(root)
     if not path.exists():
         return "already gone"
     if action == "delete":
         if path.is_dir():
-            shutil.rmtree(path)
+            _rmtree(path)
         else:
             path.unlink()
         return "deleted"
-    if action == "block":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        return _write_or_delete(root, rel, _purge_block_text(rel, text))
-    if action == "claude-import":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        kept = [ln for ln in text.splitlines()
-                if ln.strip() != AGENTS_IMPORT]
-        return _write_or_delete(root, rel, kept)
-    if action == "attributes":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        baseline = set(GITATTRIBUTES_BASELINE.splitlines())
-        kept = [ln for ln in text.splitlines()
-                if ln.strip() not in baseline]
-        return _write_or_delete(root, rel, kept)
+    text_result = _purge_text_item(root, rel, path, action)
+    if text_result is not None:
+        return text_result
     if action == "json-wiring":
         return _purge_json_wiring(root, rel)
     if action == "git-info":
@@ -20609,31 +21370,37 @@ def cmd_purge(args):
               "them first", file=sys.stderr)
         return 2
     held = [i for i in items if i["tracked"] and not tracked_flag]
-    staged_paths = _purge_apply_items(root, items, tracked_flag)
+    staged_paths, failures = _purge_apply_items(
+        root, items, tracked_flag)
     _purge_empty_parents(root, items)
     stat = _purge_stage(root, staged_paths)
     if stat:
         print("staged for your commit:\n" + stat)
     if commit_msg:
-        return _purge_commit(root, staged_paths, commit_msg, held)
-    _purge_verify(root, held)
-    return 0
+        code = _purge_commit(root, staged_paths, commit_msg, held)
+        return 2 if failures else code
+    _purge_verify(root, held, failures)
+    return 2 if failures else 0
 
 
 def _purge_apply_items(root, items, tracked_flag):
-    staged_paths = []
+    """(staged paths, failed paths): one undeletable item (a locked
+    .venv-tools, say) must not crash purge halfway or read as
+    success - the rest still applies and the failure is named."""
+    staged_paths, failures = [], []
     for item in items:
         if item["tracked"] and not tracked_flag:
             continue
         try:
             outcome = _purge_apply_item(root, item)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             print(f"  {item['path']}: {exc}", file=sys.stderr)
+            failures.append(item["path"])
             continue
         print(f"  {item['path']}: {outcome}")
         if item["tracked"] and outcome in ("deleted", "modified"):
             staged_paths.append(item["path"])
-    return staged_paths
+    return staged_paths, failures
 
 
 def _purge_commit(root, staged_paths, message, held):
@@ -20651,7 +21418,13 @@ def _purge_commit(root, staged_paths, message, held):
     return 0
 
 
-def _purge_verify(root, held):
+def _purge_verify(root, held, failures=()):
+    if failures:
+        print("verify: purge incomplete - could not remove: "
+              + ", ".join(failures)
+              + " (close anything using them, then re-run "
+              "zh purge --yes)")
+        return
     if held:
         print(f"verify: {len(held)} tracked artifact(s) remain "
               "(zh purge --tracked stages their removal)")
@@ -20718,8 +21491,8 @@ def cmd_self_uninstall(args):
 _VERSION_RE = re.compile(r"^\d[\dA-Za-z.!+_-]*$")
 
 
-def _fetch_pypi_hashes(version):
-    """sha256 hashes of slopthreshold==version dists from PyPI, or None.
+def _fetch_pypi_hashes(version, package="slopthreshold"):
+    """sha256 hashes of package==version dists from PyPI, or None.
 
     Used only when the repo pin is hash-pinned: writing an unhashed
     pin into a hashed file would silently drop the supply-chain
@@ -20733,7 +21506,7 @@ def _fetch_pypi_hashes(version):
         "zh_http_util", http_util_path)
     http_util = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(http_util)
-    url = f"https://pypi.org/pypi/slopthreshold/{version}/json"
+    url = f"https://pypi.org/pypi/{package}/{version}/json"
     try:
         with http_util.open_https(
                 url, headers={"User-Agent": "zh (slopthreshold)"},
@@ -20753,10 +21526,10 @@ def _pin_is_hashed(text):
     return "--hash" in text or "--require-hashes" in text
 
 
-def _pin_lines(version, hashes):
+def _pin_lines(version, hashes, package="slopthreshold"):
     if not hashes:
-        return [f"{PIN_PREFIX}{version}"]
-    out = [f"{PIN_PREFIX}{version} \\"]
+        return [f"{package}=={version}"]
+    out = [f"{package}=={version} \\"]
     for position, digest in enumerate(hashes):
         suffix = " \\" if position < len(hashes) - 1 else ""
         out.append(f"    --hash=sha256:{digest}{suffix}")
@@ -20766,32 +21539,65 @@ def _pin_lines(version, hashes):
 def _skip_continuations(lines, index):
     while index < len(lines) and (
             lines[index].strip().startswith("--hash")
-            or (lines[index - 1].rstrip().endswith("\\")
-            and lines[index].startswith((" ", "\t")))):
+            or (index > 0
+                and lines[index - 1].rstrip().endswith("\\")
+                and lines[index].startswith((" ", "\t"))
+                and lines[index].strip())):
         index += 1
     return index
 
 
-def _is_pin_line(stripped):
-    return (stripped.startswith(PIN_PREFIX)
-            or stripped == "slopthreshold"
-            or stripped.startswith("slopthreshold "))
+def _pin_line_match(stripped):
+    """(package, version|None) for a zh pin line, else None.
+
+    Covers slopthreshold and its zheaisnsaabn companion; a bare
+    name or a non-== spec is a pin line with no exact version.
+    Lookalikes (slopthreshold-review, zheaisnsaabn.foo) never match."""
+    match = _PIN_LINE_RE.match(stripped)
+    if not match:
+        return None
+    version = match.group(3) if match.group(2) == "==" else None
+    return match.group(1).lower(), version
 
 
-def _rewrite_pin(text, version, hashes):
-    """Replace the slopthreshold requirement (and its continuation
-    hash lines) with the new pin; every other line is preserved.
-    Returns the new text, or None when no slopthreshold line exists."""
+def _is_pin_line(stripped, package=None):
+    found = _pin_line_match(stripped)
+    return found is not None and (
+        package is None or found[0] == package)
+
+
+def _pin_versions_in_text(text):
+    """{package: version|None} for zh pin lines present (last wins)."""
+    versions = {}
+    for line in text.splitlines():
+        found = _pin_line_match(line.strip())
+        if found:
+            versions[found[0]] = found[1]
+    return versions
+
+
+def _rewrite_pin(text, version, hashes, companion_hashes=None):
+    """Replace the zh requirement(s) (and their continuation hash
+    lines) with the new pin; every other line is preserved. A
+    zheaisnsaabn companion pin moves to the same version (same
+    train; its hashes are its own dists, never slopthreshold's).
+    Duplicate pin lines for one package collapse to the first.
+    Returns the new text, or None when no zh pin line exists."""
+    hashes_by_package = {"slopthreshold": hashes,
+                         COMPANION_PIN_PACKAGE: companion_hashes}
     lines = text.splitlines()
     out = []
-    replaced = False
+    replaced = set()
     index = 0
     while index < len(lines):
         line = lines[index]
-        stripped = line.strip()
-        if not replaced and _is_pin_line(stripped):
-            out.extend(_pin_lines(version, hashes))
-            replaced = True
+        found = _pin_line_match(line.strip())
+        if found:
+            package = found[0]
+            if package not in replaced:
+                out.extend(_pin_lines(
+                    version, hashes_by_package.get(package), package))
+                replaced.add(package)
             index = _skip_continuations(lines, index + 1)
             continue
         out.append(line)
@@ -20799,6 +21605,21 @@ def _rewrite_pin(text, version, hashes):
     if not replaced:
         return None
     return "\n".join(out) + "\n"
+
+
+def _strip_pin_lines(text):
+    """Requirements text without zh pin lines or their hash
+    continuations; other packages (and their hashes) stay."""
+    lines = text.splitlines()
+    kept = []
+    index = 0
+    while index < len(lines):
+        if _pin_line_match(lines[index].strip()):
+            index = _skip_continuations(lines, index + 1)
+            continue
+        kept.append(lines[index])
+        index += 1
+    return kept
 
 
 def _reinstall_local(root):
@@ -20858,7 +21679,8 @@ def _print_no_pin_error(root):
           "zh update --local runs", file=sys.stderr)
 
 
-_CI_PIN_RE = re.compile(r"slopthreshold==\d[\w.!+-]*")
+_CI_PIN_RE = re.compile(
+    r"\b(slopthreshold|zheaisnsaabn)==(\d[\w.!+-]*)")
 
 
 def _ci_pin_files(root):
@@ -20877,12 +21699,14 @@ def _ci_pin_files(root):
 
 
 def _rewrite_ci_pins(root, target):
-    """Move every baked CI slopthreshold pin to target; returns
-    the repo-relative files changed."""
+    """Move every baked CI zh pin (slopthreshold and any
+    zheaisnsaabn companion) to target; returns the repo-relative
+    files changed."""
     changed = []
     for path in _ci_pin_files(root):
         text = path.read_text(encoding="utf-8", errors="ignore")
-        rewritten = _CI_PIN_RE.sub(f"slopthreshold=={target}", text)
+        rewritten = _CI_PIN_RE.sub(
+            lambda match: f"{match.group(1)}=={target}", text)
         if rewritten != text:
             path.write_text(rewritten, encoding="utf-8", newline="\n")
             changed.append(path.relative_to(root).as_posix())
@@ -20898,16 +21722,24 @@ def _repo_root():
 
 
 def _pin_hashes_for(text, target):
-    """(hashes, error) for moving a possibly hash-pinned pin."""
+    """({package: hashes}, error) for moving a hash-pinned pin.
+
+    Each package present gets its own dist hashes; a companion
+    zheaisnsaabn pin hashed with slopthreshold's digests would
+    fail pip's hash check."""
     if not _pin_is_hashed(text):
-        return None, None
-    hashes = _fetch_pypi_hashes(target)
-    if hashes:
-        return hashes, None
-    return None, (f"zh update --local: {REQ_TOOLS_NAME} is "
-                  f"hash-pinned and hashes for slopthreshold=="
-                  f"{target} could not be fetched from PyPI; "
-                  "stopping rather than writing an unhashed pin")
+        return {}, None
+    hashes = {}
+    for package in _pin_versions_in_text(text):
+        fetched = _fetch_pypi_hashes(target, package)
+        if not fetched:
+            return {}, (f"zh update --local: {REQ_TOOLS_NAME} is "
+                        f"hash-pinned and hashes for {package}=="
+                        f"{target} could not be fetched from PyPI; "
+                        "stopping rather than writing an "
+                        "unhashed pin")
+        hashes[package] = fetched
+    return hashes, None
 
 
 def _update_ci_pins_only(root, target):
@@ -20937,19 +21769,32 @@ def cmd_update_local(args):
         return 2
     if not req.is_file():
         return _update_ci_pins_only(root, target)
-    old = _pinned_zh_version(root)
-    if old == target:
+    text = req.read_text(encoding="utf-8")
+    versions = _pin_versions_in_text(text)
+    old = versions.get("slopthreshold") or \
+        versions.get(COMPANION_PIN_PACKAGE) or ""
+    # A stale companion alone still moves: slopthreshold at target
+    # beside zheaisnsaabn at the old version is unsatisfiable,
+    # because the meta-package pins slopthreshold==<its version>.
+    if versions and all(version == target
+                        for version in versions.values()):
         changed = _rewrite_ci_pins(root, target)
         detail = ("CI pin updated in: " + ", ".join(changed)
                   if changed else "nothing to do")
         print(f"local pin already slopthreshold=={target}; {detail}")
         return 0
-    text = req.read_text(encoding="utf-8")
+    return _update_local_rewrite(root, req, text, versions,
+                                 target, old)
+
+
+def _update_local_rewrite(root, req, text, versions, target, old):
     hashes, hash_error = _pin_hashes_for(text, target)
     if hash_error:
         print(hash_error, file=sys.stderr)
         return 2
-    rewritten = _rewrite_pin(text, target, hashes)
+    rewritten = _rewrite_pin(
+        text, target, hashes.get("slopthreshold"),
+        companion_hashes=hashes.get(COMPANION_PIN_PACKAGE))
     if rewritten is None:
         print(f"zh update --local: no slopthreshold line in {req}",
               file=sys.stderr)
@@ -20962,8 +21807,11 @@ def cmd_update_local(args):
               f"{out.splitlines()[-1] if out else code}; rerun "
               "scripts/install-tools.sh", file=sys.stderr)
         return 2
+    companion = (" (+ zheaisnsaabn companion pin)"
+                 if COMPANION_PIN_PACKAGE in versions else "")
     print(f"local pin updated: slopthreshold "
-          f"{old or 'unpinned'} -> {target}; .venv-tools reinstalled")
+          f"{old or 'unpinned'} -> {target}{companion}; "
+          ".venv-tools reinstalled")
     changed = _rewrite_ci_pins(root, target)
     if changed:
         print("CI pin updated in: " + ", ".join(changed)
@@ -21089,11 +21937,7 @@ def _doctor_pin_row():
     req = pathlib.Path(REQ_TOOLS_NAME)
     if not req.is_file():
         return result("pin", "skip", "vendored tools (no requirements-tools.txt)")
-    pin = ""
-    for line in req.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line.startswith(PIN_PREFIX):
-            pin = line.split("==", 1)[1].strip()
+    pin = _pinned_zh_version(pathlib.Path.cwd())
     installed = _zh_version() or "unknown"
     suffix = _pin_row_notes(pin)
     if pin and pin == installed:
@@ -21119,8 +21963,9 @@ def _pin_row_notes(pin):
     for path in _ci_pin_files(pathlib.Path.cwd()):
         ci_pins.update(_CI_PIN_RE.findall(path.read_text(
             encoding="utf-8", errors="ignore")))
-    skewed = sorted(p for p in ci_pins
-                    if pin and p != f"slopthreshold=={pin}")
+    skewed = sorted(f"{name}=={version}"
+                    for name, version in ci_pins
+                    if pin and version != pin)
     if skewed:
         notes.append(
             "CI workflow pin(s) " + ", ".join(skewed)
@@ -21860,6 +22705,9 @@ def _dispatch(args):
             [GRANULAR[args.command](args)], args), args.json,
             sarif_path=args.sarif, junit_path=args.junit)
     names = _composite_names(args)
+    # Composite detail is a summary surface: lint caps its finding
+    # lines there; granular zh lint shows the full list.
+    args.composite = True
     return emit(_diff_downgrade(
         [GRANULAR[n](args) for n in names], args), args.json,
         sarif_path=args.sarif, junit_path=args.junit)

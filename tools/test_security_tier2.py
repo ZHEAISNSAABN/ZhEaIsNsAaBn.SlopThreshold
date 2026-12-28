@@ -96,6 +96,17 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn(".github/CODEOWNERS", dsts)
         self.assertIn(".github/dependabot.yml", dsts)
         self.assertTrue(any("ST-CI-06" in n for n in notes))
+        # The manual note must name every path the block would
+        # cover, not only workflows, and the enforcement caveat.
+        note = next(n for n in notes if "codeowners" in n)
+        for path in zh.CODEOWNERS_PATHS:
+            self.assertIn(path, note)
+        self.assertIn("branch protection", note)
+
+    def test_block_note_requests_not_enforces(self):
+        text = "\n".join(zh._codeowners_block("octo"))
+        self.assertIn("branch protection", text)
+        self.assertIn("only requests", text)
 
     def test_merger_routing(self):
         self.assertIs(zh._merger_for(".github/CODEOWNERS"),

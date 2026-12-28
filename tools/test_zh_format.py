@@ -81,7 +81,7 @@ class FormatSlice3Tests(unittest.TestCase):
 
     def test_dotnet_missing_warns_not_skips(self):
         self.write("App.csproj")
-        with mock.patch.object(zh.shutil, "which",
+        with mock.patch.object(zh, "_dotnet_exe",
                                return_value=None):
             name, code = zh._format_dotnet(_args())
         self.assertEqual((name, code),
@@ -114,7 +114,7 @@ class FormatSlice3Tests(unittest.TestCase):
     def test_adopt_baseline_warns_without_dotnet(self):
         self.write("App.csproj")
         buf = io.StringIO()
-        with mock.patch.object(zh.shutil, "which",
+        with mock.patch.object(zh, "_dotnet_exe",
                                return_value=None), \
                 mock.patch.object(zh, "find_tool",
                                   return_value=None), \

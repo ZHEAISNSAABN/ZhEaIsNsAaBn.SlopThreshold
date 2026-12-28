@@ -138,7 +138,7 @@ class AgentConfigCheckTests(unittest.TestCase):
         result = self._check(root, run=_fake_run(
             base_files={".mcp.json": '{"mcpServers": {}}'},
             changed={".mcp.json"}))
-        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["status"], "warn")
         self.assertIn("warn: .mcp.json adds MCP server evil "
                       "(npx -y some-pkg)", result["detail"])
 
@@ -164,7 +164,7 @@ class AgentConfigCheckTests(unittest.TestCase):
         root = _repo({".codex/hooks.json": '{"hooks": {}}\n'})
         result = self._check(root, run=_fake_run(
             changed={".codex/hooks.json"}))
-        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["status"], "warn")
         self.assertIn("warn: hook file .codex/hooks.json changed",
                       result["detail"])
 
@@ -276,7 +276,7 @@ class StandingAuditTests(unittest.TestCase):
                   "args": ["-y", "pinned@1.2.3"]},
         }})})
         result = self._check(root)
-        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["status"], "warn")
         self.assertIn("unpinned via npx", result["detail"])
         self.assertIn("plain http", result["detail"])
 

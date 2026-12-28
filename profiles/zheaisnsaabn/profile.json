@@ -1,15 +1,15 @@
 {
   "name": "zheaisnsaabn",
-  "version": 2,
+  "version": 3,
   "description": "ZhEaIsNsAaBn Essentials and EFCore packages",
   "packages": [
     {
       "id": "ZhEaIsNsAaBn.LayerResponse",
-      "version": "0.9.2",
+      "version": "0.9.3",
       "ecosystem": "nuget",
       "purpose": "Result/response pattern for service layers",
       "namespaces": [
-        "ZhEaIsNsAaBn.LayerResponse"
+        "ZhEaIsNsAaBn.Utilities"
       ],
       "replaces": [
         "throwing exceptions for expected failures",
@@ -19,7 +19,7 @@
     },
     {
       "id": "ZhEaIsNsAaBn.AspNetCore.APIResponses",
-      "version": "0.9.1",
+      "version": "0.9.3",
       "ecosystem": "nuget",
       "purpose": "HTTP response envelope",
       "namespaces": [

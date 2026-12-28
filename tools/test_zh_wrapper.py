@@ -99,6 +99,31 @@ class ResolutionTests(unittest.TestCase):
                 "# pin\nslopthreshold==2.3.2\n", encoding="utf-8")
             self.assertEqual(zh._pinned_zh_version(root), "2.3.2")
 
+    def test_pinned_version_backslash_continuation(self):
+        # Hash-pinned shape: the version token must stop at the
+        # line-continuation backslash, not read "2.3.2 \".
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "requirements-tools.txt").write_text(
+                "slopthreshold==2.3.2 \\\n"
+                "    --hash=sha256:aaaa\n", encoding="utf-8")
+            self.assertEqual(zh._pinned_zh_version(root), "2.3.2")
+
+    def test_pinned_version_companion_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "requirements-tools.txt").write_text(
+                "zheaisnsaabn==2.3.2 \\\n"
+                "    --hash=sha256:aaaa\n", encoding="utf-8")
+            self.assertEqual(zh._pinned_zh_version(root), "2.3.2")
+
+    def test_pin_line_lookalikes_do_not_match(self):
+        self.assertIsNone(zh._pin_line_match("slopthreshold-review==1"))
+        self.assertIsNone(zh._pin_line_match("zheaisnsaabn.foo==1"))
+        self.assertEqual(
+            zh._pin_line_match("slopthreshold==2.3.2 \\"),
+            ("slopthreshold", "2.3.2"))
+
 
 class SelfInstallTests(unittest.TestCase):
     def _env(self, tmp):
@@ -239,6 +264,14 @@ class DelegationSmokeTests(unittest.TestCase):
             self.assertIn("repo zh doctor", proc.stdout)
             (repo / "requirements-tools.txt").write_text(
                 "slopthreshold==2.5.0\n", encoding="utf-8")
+            proc = subprocess.run([str(wrapper), "--version"], cwd=repo,
+                                  capture_output=True, text=True)
+            self.assertIn("repo zh --version", proc.stdout)
+            # Hash-pinned continuation backslash must not poison
+            # the parsed pin version.
+            (repo / "requirements-tools.txt").write_text(
+                "slopthreshold==2.5.0 \\\n"
+                "    --hash=sha256:aaaa\n", encoding="utf-8")
             proc = subprocess.run([str(wrapper), "--version"], cwd=repo,
                                   capture_output=True, text=True)
             self.assertIn("repo zh --version", proc.stdout)
@@ -441,6 +474,97 @@ class UpdateLocalTests(unittest.TestCase):
             self.assertEqual(
                 (repo / "requirements-tools.txt").read_text(
                     encoding="utf-8"), pin)
+
+    def test_local_moves_companion_pin_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pin = ("slopthreshold==2.3.2\n"
+                   "zheaisnsaabn==2.3.2\n"
+                   "other==1.0\n")
+            repo, env = self._repo(tmp, pin)
+            args = _Args()
+            args.local = True
+            code, out, _err, _calls = self._run_local(repo, env, args)
+            self.assertEqual(code, 0)
+            text = (repo / "requirements-tools.txt").read_text(
+                encoding="utf-8")
+            self.assertIn("slopthreshold==2.4.0", text)
+            self.assertIn("zheaisnsaabn==2.4.0", text)
+            self.assertIn("other==1.0", text)
+            self.assertIn("companion", out)
+
+    def test_local_stale_companion_alone_still_moves(self):
+        # slopthreshold already at target beside an old companion
+        # is unsatisfiable, not "nothing to do".
+        with tempfile.TemporaryDirectory() as tmp:
+            pin = ("slopthreshold==2.4.0\n"
+                   "zheaisnsaabn==2.3.2\n")
+            repo, env = self._repo(tmp, pin)
+            args = _Args()
+            args.local = True
+            code, out, _err, _calls = self._run_local(repo, env, args)
+            self.assertEqual(code, 0)
+            self.assertNotIn("already", out)
+            text = (repo / "requirements-tools.txt").read_text(
+                encoding="utf-8")
+            self.assertIn("zheaisnsaabn==2.4.0", text)
+
+    def test_local_hashed_companion_gets_own_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pin = ("slopthreshold==2.3.2 \\\n"
+                   "    --hash=sha256:aaaa\n"
+                   "zheaisnsaabn==2.3.2 \\\n"
+                   "    --hash=sha256:bbbb\n")
+            repo, env = self._repo(tmp, pin)
+            args = _Args()
+            args.local = True
+            calls = []
+
+            def fake_run(cmd, cwd=None):
+                calls.append(cmd)
+                if cmd[:2] == ["git", "rev-parse"]:
+                    return 0, str(repo)
+                return 0, ""
+
+            def fake_hashes(version, package="slopthreshold"):
+                return {"slopthreshold": ["cccc"],
+                        "zheaisnsaabn": ["dddd"]}[package]
+
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(zh, "run", fake_run), \
+                    mock.patch.object(zh, "_tracked_paths",
+                                      return_value=set()), \
+                    mock.patch.object(zh, "_fetch_pypi_hashes",
+                                      side_effect=fake_hashes), \
+                    contextlib.redirect_stdout(out):
+                code = zh.cmd_update(args)
+            self.assertEqual(code, 0)
+            text = (repo / "requirements-tools.txt").read_text(
+                encoding="utf-8")
+            self.assertIn(
+                "slopthreshold==2.4.0 \\\n    --hash=sha256:cccc",
+                text)
+            self.assertIn(
+                "zheaisnsaabn==2.4.0 \\\n    --hash=sha256:dddd",
+                text)
+
+    def test_merge_requirements_moves_companion_no_orphan_hash(self):
+        existing = (b"slopthreshold==2.3.2 \\\n"
+                    b"    --hash=sha256:aaaa\n"
+                    b"zheaisnsaabn==2.3.2 \\\n"
+                    b"    --hash=sha256:bbbb\n"
+                    b"other==1.0 \\\n"
+                    b"    --hash=sha256:eeee\n")
+        merged, notes = zh._merge_requirements(
+            existing, b"slopthreshold==2.4.0\n")
+        text = merged.decode()
+        self.assertIn("slopthreshold==2.4.0", text)
+        self.assertIn("zheaisnsaabn==2.4.0", text)
+        self.assertNotIn("aaaa", text)
+        self.assertNotIn("bbbb", text)
+        self.assertIn("--hash=sha256:eeee", text)
+        self.assertTrue(any("companion" in n for n in notes))
+        self.assertTrue(any("hash" in n for n in notes))
 
     def test_local_without_global_version_or_to_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
