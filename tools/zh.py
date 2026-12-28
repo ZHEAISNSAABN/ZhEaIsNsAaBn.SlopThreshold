@@ -2193,7 +2193,7 @@ def _lint_detail(entries, cap):
              for line in getattr(entry, "findings", ())]
     if cap is not None and len(lines) > cap:
         hidden = len(lines) - cap
-        lines = lines[:cap] + [
+        lines = [*lines[:cap],
             f"... and {hidden} more lint finding(s) "
             "(zh lint shows the full list)"]
     return lines
@@ -16896,10 +16896,9 @@ def _ci_entry(workflow, dst, smell, pip_mode=False, target=None):
     # Neither semi-smelly nor --pip vendors tools/, so both need
     # the workflow that pip-installs the pinned zh.
     base = target or pathlib.Path.cwd()
-    if smell == "semi-smelly" or pip_mode:
-        content = _semi_ci_content(workflow)
-    else:
-        content = workflow.read_bytes()
+    content = (_semi_ci_content(workflow)
+               if smell == "semi-smelly" or pip_mode
+               else workflow.read_bytes())
     # The frontend job runs npm at the repo root; without a root
     # package.json it can only fail, so it is generated only then.
     if dst.endswith("/quality.yml") \
