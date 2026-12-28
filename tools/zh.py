@@ -9340,9 +9340,10 @@ def _doctor_deadcode_row():
 # complexity, nesting depth and length per function, Python from
 # the AST (nested functions judged on their own, their branches do
 # not inflate the outer function), C# regex-light (method-like
-# declarations, brace-matched bodies, keyword-counted branches -
-# multi-line signatures and expression-bodied members are
-# approximate). Diff-scoped like deadcode: a new or changed
+# declarations joined across multi-line signatures and same-line
+# attributes, brace-matched or expression-bodied members,
+# keyword-counted branches plus switch-expression arms).
+# Diff-scoped like deadcode: a new or changed
 # function over a threshold fails; pre-existing findings warn,
 # and a baseline count at/above them grandfathers them while
 # growth past the baseline fails (ratchet, ST-GATE-05/07). Adopt
@@ -9368,18 +9369,34 @@ _PY_NEST_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While,
                   ast.With, ast.AsyncWith, ast.Try)
 _PY_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef,
                    ast.ClassDef, ast.Lambda)
+# Matched against a whole signature joined across lines (leading
+# attributes stripped first), up to its body opener: "{" for a
+# brace body, "=>" for an expression-bodied member. The return
+# type is permissive (generics split across lines, tuples) and
+# the caller rejects assignment/keyword look-alikes.
 _CS_METHOD_RE = re.compile(
     r"^\s*(?:(?:public|private|protected|internal|static|async|"
     r"virtual|override|sealed|abstract|extern|partial|new|unsafe|"
     r"readonly|ref)\s+)*"
-    r"[\w<>\[\],?.]+\s+(\w+)\s*\([^;{}]*\)\s*"
-    r"(?:where\b[^{]*)?(\{|=>)?\s*$")
+    r"(?P<type>.+?)\s+(?P<name>\w+)"
+    r"(?:\s*<[^<>]*(?:<[^<>]*>[^<>]*)*>)?"
+    r"\s*\(.*\)\s*"
+    r"(?:where\b.*)?"
+    r"(?::\s*(?:base|this)\s*\(.*\))?\s*$", re.DOTALL)
 _CS_NOT_METHODS = {"if", "for", "foreach", "while", "switch",
                    "catch", "using", "lock", "return", "sizeof",
                    "typeof", "nameof"}
+_CS_NOT_TYPES = _CS_NOT_METHODS | {"await", "else", "new", "throw",
+                                  "yield"}
 _CS_BRANCH_RE = re.compile(
     r"\b(?:if|for|foreach|while|case|catch)\b|&&|\|\|")
+# A switch expression is "expr switch { arms }"; a switch
+# statement is "switch (expr) { cases }", whose cases the branch
+# regex already counts. Arms are counted separately below.
+_CS_SWITCH_EXPR_RE = re.compile(r"\bswitch\s*\{")
+_CS_SIGNATURE_MAX_LINES = 25
 _CS_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_CS_CHAR_RE = re.compile(r"'(?:\\.|[^'\\])'")
 _CS_COMMENT_RE = re.compile(r"//.*$")
 
 
@@ -9517,57 +9534,207 @@ def _complexity_over(rel, name, start, end, cyclomatic, depth,
 
 
 def _cs_clean_line(line):
-    return _CS_STRING_RE.sub('""', _CS_COMMENT_RE.sub("", line))
+    # Char literals first: a bracket or brace inside one
+    # ([Foo('[')]) must not unbalance the signature scan.
+    text = _CS_CHAR_RE.sub("''", _CS_COMMENT_RE.sub("", line))
+    return _CS_STRING_RE.sub('""', text)
 
 
-def _cs_body_span(lines, start):
-    """(open_line, close_line) 0-based for the brace body at or
-    after start, or None for expression-bodied/abstract members."""
-    depth, opened = 0, None
-    for index in range(start, len(lines)):
-        text = _cs_clean_line(lines[index])
-        if opened is None and "{" not in text:
-            if ";" in text or "=>" in text:
-                return None
-            continue
-        opened = index if opened is None else opened
-        depth += text.count("{") - text.count("}")
-        if depth <= 0:
-            return opened, index
+def _cs_strip_attributes(signature):
+    """Signature minus leading [attribute] groups, so a same-line
+    attribute ([Obsolete] public int M() ...) or one on the lines
+    above does not hide the declaration. Bracket-balanced, so
+    attribute arguments holding arrays or calls stay inside."""
+    text = signature.lstrip()
+    while text.startswith("["):
+        depth = 0
+        for index, char in enumerate(text):
+            if char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if depth == 0:
+                    text = text[index + 1:].lstrip()
+                    break
+        else:
+            return signature
+    return text
+
+
+def _cs_signature_end(lines, start):
+    """(kind, line, col) of the first top-level terminator at or
+    after start, joining a multi-line signature: "brace" for a
+    brace body, "arrow" for an expression-bodied member,
+    "semicolon" for a body-less declaration. Terminators inside
+    parameter lists or attribute brackets do not count. None
+    when no terminator lands within the signature line cap."""
+    paren = bracket = 0
+    stop = min(len(lines), start + _CS_SIGNATURE_MAX_LINES)
+    for index in range(start, stop):
+        text = lines[index]
+        for col, char in enumerate(text):
+            if char == "(":
+                paren += 1
+            elif char == ")":
+                paren = max(0, paren - 1)
+            elif char == "[":
+                bracket += 1
+            elif char == "]":
+                bracket = max(0, bracket - 1)
+            elif paren == 0 and bracket == 0:
+                if char == "{":
+                    return "brace", index, col
+                if char == ";":
+                    return "semicolon", index, col
+                if text[col:col + 2] == "=>":
+                    return "arrow", index, col
     return None
 
 
-def _cs_method_metrics(lines, opened, closed):
-    cyclomatic, depth, level = 1, 0, 0
-    for index in range(opened, closed + 1):
-        text = _cs_clean_line(lines[index])
-        cyclomatic += len(_CS_BRANCH_RE.findall(text))
-        for char in text:
+def _cs_span_end(lines, kind, line, col):
+    """0-based line where the body starting at (line, col) ends:
+    the matching close brace, or the terminating semicolon of an
+    expression-bodied member. None when it never closes."""
+    brace = paren = bracket = 0
+    for index in range(line, len(lines)):
+        text = lines[index]
+        start = col if index == line else 0
+        for char in text[start:]:
             if char == "{":
-                level += 1
-                depth = max(depth, level - 1)
+                brace += 1
             elif char == "}":
-                level -= 1
+                brace -= 1
+                if kind == "brace" and brace <= 0:
+                    return index
+            elif char == "(":
+                paren += 1
+            elif char == ")":
+                paren = max(0, paren - 1)
+            elif char == "[":
+                bracket += 1
+            elif char == "]":
+                bracket = max(0, bracket - 1)
+            elif char == ";" and kind == "arrow" \
+                    and brace == 0 and paren == 0 and bracket == 0:
+                return index
+    return None
+
+
+def _cs_switch_arms(text):
+    """Branch count of switch-expression arms in text. Each arm
+    is one path, like a switch-statement case; the catch-all arm
+    (_ or var x) is the default and does not count, matching
+    case/default. Arrows inside an arm value (a lambda, a nested
+    switch expression counted on its own) are not arms."""
+    arms = 0
+    for match in _CS_SWITCH_EXPR_RE.finditer(text):
+        depth = paren = bracket = 0
+        arm_start = None
+        in_value = False
+        index = match.end() - 1
+        while index < len(text):
+            char = text[index]
+            if char == "{":
+                depth += 1
+                if depth == 1:
+                    arm_start = index + 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif char == "(":
+                paren += 1
+            elif char == ")":
+                paren = max(0, paren - 1)
+            elif char == "[":
+                bracket += 1
+            elif char == "]":
+                bracket = max(0, bracket - 1)
+            elif depth == 1 and paren == 0 and bracket == 0:
+                if char == ",":
+                    arm_start = index + 1
+                    in_value = False
+                elif not in_value \
+                        and text[index:index + 2] == "=>":
+                    pattern = text[arm_start:index].strip()
+                    if pattern != "_" and not re.fullmatch(
+                            r"var\s+\w+", pattern):
+                        arms += 1
+                    in_value = True
+                    index += 1
+            index += 1
+    return arms
+
+
+def _cs_method_metrics(text, initial_level=0):
+    """(cyclomatic, nesting depth) for a body segment. An
+    expression-bodied member starts at level 1, as if its
+    missing method brace were present, so a switch expression
+    nests the same in both member shapes."""
+    cyclomatic = 1 + len(_CS_BRANCH_RE.findall(text)) \
+        + _cs_switch_arms(text)
+    depth, level = 0, initial_level
+    for char in text:
+        if char == "{":
+            level += 1
+            depth = max(depth, level - 1)
+        elif char == "}":
+            level -= 1
     return cyclomatic, depth
 
 
+def _cs_declaration_name(signature):
+    """Method name when the joined signature is a method-like
+    declaration, else None. Assignment and keyword look-alikes
+    (var x = Foo(), return Foo(), a field holding a switch
+    expression) are rejected here, not graded as methods."""
+    match = _CS_METHOD_RE.match(_cs_strip_attributes(signature))
+    if not match or match.group("name") in _CS_NOT_METHODS:
+        return None
+    return_type = match.group("type").strip()
+    if any(char in return_type for char in "={};"):
+        return None
+    last = re.split(r"[\s<>\[\],?.()]+", return_type)[-1]
+    if last in _CS_NOT_TYPES:
+        return None
+    return match.group("name")
+
+
 def _cs_complexity_findings(rel, text, limits, allow):
-    lines = text.splitlines()
+    lines = [_cs_clean_line(line) for line in text.splitlines()]
     findings = []
+    claimed = set()
     for index, line in enumerate(lines):
-        match = _CS_METHOD_RE.match(line)
-        if not match or match.group(1) in _CS_NOT_METHODS:
+        if not line.strip():
             continue
-        name = match.group(1)
+        end = _cs_signature_end(lines, index)
+        if end is None or end[0] == "semicolon":
+            continue
+        kind, term_line, term_col = end
+        if (term_line, term_col) in claimed:
+            continue
+        signature = "\n".join(
+            lines[index:term_line]
+            + [lines[term_line][:term_col]])
+        name = _cs_declaration_name(signature)
+        if name is None:
+            continue
+        # Continuation lines of this signature (and its attribute
+        # lines) resolve to the same terminator; claim it so the
+        # method is graded once, from its first line.
+        claimed.add((term_line, term_col))
         if _deadcode_allowed(rel, name, allow):
             continue
-        span = _cs_body_span(lines, index)
-        if span is None:
+        end_line = _cs_span_end(lines, kind, term_line, term_col)
+        if end_line is None:
             continue
+        body = "\n".join(
+            [lines[term_line][term_col:]]
+            + lines[term_line + 1:end_line + 1])
         cyclomatic, depth = _cs_method_metrics(
-            lines, span[0], span[1])
+            body, initial_level=1 if kind == "arrow" else 0)
         findings += _complexity_over(
-            rel, name, index + 1, span[1] + 1, cyclomatic, depth,
+            rel, name, index + 1, end_line + 1, cyclomatic, depth,
             limits)
     return findings
 
