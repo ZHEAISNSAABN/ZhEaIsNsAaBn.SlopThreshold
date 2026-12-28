@@ -455,7 +455,14 @@ are contract — committed, never excluded. Adopt removes stale
 `.git/info/exclude` lines hiding them, and `zh doctor`'s contract
 row fails the drift check when an enabled group's file is present
 but untracked (passes locally, fails CI): commit it or turn the
-group off with `--skip-group`. The rest of the editorconfig pack
+group off with `--skip-group`. When a `.gitignore` pattern hides
+the gate file, plain `git add` skips it silently, so the contract
+row names the negation lines to add after the ignore pattern
+(`!mypy.ini`, or `!.slopthreshold/` then
+`!.slopthreshold/licenses.json` for nested files - git cannot
+re-include a file while its parent directory stays excluded);
+`git add -f` also works once, since tracked files ignore
+`.gitignore`. The rest of the editorconfig pack
 (build props, `global.json`, feeds) stays local in semi-smelly, so
 adopt and doctor warn about parity: a local `Directory.Build.props`
 injects analyzers CI does not have, and local build proof is not
@@ -514,7 +521,8 @@ message, unless `--commit` says otherwise. Purge refuses when an
 affected tracked path has uncommitted edits, naming the paths, so it
 cannot eat work it cannot tell apart from its own deletions. Every
 purge delete and write first proves the resolved target is inside
-the repo root and refuses anything outside it, symlinks included.
+the repo root and refuses anything outside it; a symlinked
+`.venv-tools` loses only the link, never its target.
 Purge also removes untracked leftovers from older adopts (build
 inputs, agent wiring, `.slopthreshold/` cache) and unsets a
 `core.hooksPath` pointing at `.githooks`; tracked build inputs

@@ -262,6 +262,69 @@ class PurgeRepoTests(unittest.TestCase):
                     data["hooks"]["PostToolUse"] for h in g["hooks"]]
         self.assertEqual(commands, ["my-own-hook"])
 
+    def test_purge_removes_symlinked_venv_tools_link_only(self):
+        self._prefs("stealth", "non-smelly")
+        outside = pathlib.Path(self.tmp).parent / "zh-purge-venv"
+        outside.mkdir(exist_ok=True)
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "keep.txt").write_text("mine\n", encoding="utf-8")
+        (self.root / ".venv-tools").symlink_to(
+            outside, target_is_directory=True)
+        code, out = self._purge(yes=True)
+        self.assertEqual(code, 0)
+        self.assertFalse((self.root / ".venv-tools").is_symlink())
+        self.assertTrue((outside / "keep.txt").is_file())
+        self.assertIn("delete .venv-tools", out)
+
+    def test_purge_removes_broken_symlink_venv_tools(self):
+        self._prefs("stealth", "non-smelly")
+        (self.root / ".venv-tools").symlink_to(
+            self.root / "gone", target_is_directory=True)
+        code, _out = self._purge(yes=True)
+        self.assertEqual(code, 0)
+        self.assertFalse((self.root / ".venv-tools").is_symlink())
+
+    def test_purge_removes_readonly_venv_tools(self):
+        self._prefs("stealth", "non-smelly")
+        locked = self._write(".venv-tools/lib/locked.py", "x = 1\n")
+        locked.chmod(0o444)
+        locked.parent.chmod(0o555)
+        self.addCleanup(
+            lambda: locked.parent.exists()
+            and locked.parent.chmod(0o755))
+        code, _out = self._purge(yes=True)
+        self.assertEqual(code, 0)
+        self.assertFalse((self.root / ".venv-tools").exists())
+
+    def test_tracked_venv_tools_contents_held_without_tracked(self):
+        self._prefs("minimal", "semi-smelly")
+        self._write(".venv-tools/pyvenv.cfg", "home = x\n")
+        _git(self.root, "add", "-f", ".venv-tools/pyvenv.cfg",
+             "zh.json")
+        _git(self.root, "commit", "-qm", "tracked venv")
+        code, out = self._purge(yes=True)
+        self.assertEqual(code, 0)
+        self.assertIn("held: needs --tracked", out)
+        self.assertTrue((self.root / ".venv-tools").is_dir())
+
+    def test_purge_pin_removes_companion_keeps_other_hashes(self):
+        self._prefs("minimal", "semi-smelly")
+        self._write("requirements-tools.txt",
+                    "slopthreshold==2.9.0 \\\n"
+                    "    --hash=sha256:aaaa\n"
+                    "zheaisnsaabn==2.9.0 \\\n"
+                    "    --hash=sha256:bbbb\n"
+                    "other==1.0 \\\n"
+                    "    --hash=sha256:eeee\n")
+        code, _out = self._purge(yes=True)
+        self.assertEqual(code, 0)
+        text = (self.root / "requirements-tools.txt").read_text(
+            encoding="utf-8")
+        self.assertNotIn("slopthreshold", text)
+        self.assertNotIn("zheaisnsaabn", text)
+        self.assertIn("other==1.0", text)
+        self.assertIn("--hash=sha256:eeee", text)
+
     def test_purge_leftovers_and_hooks_path(self):
         self._prefs("stealth", "non-smelly")
         self._write("Directory.Build.props", "<Project />\n")

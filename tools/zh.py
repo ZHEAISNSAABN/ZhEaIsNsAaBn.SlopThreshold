@@ -260,6 +260,19 @@ PACKAGE_LOCK_JSON = "package-lock.json"
 PNPM_LOCK_YAML = "pnpm-lock.yaml"
 SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
+# The zheaisnsaabn meta-package rides the same version train as
+# slopthreshold (pypi-prefix pins slopthreshold==<same version>), so
+# a requirements-tools.txt carrying both pins must move both -
+# moving one leaves pip an unsatisfiable pair.
+COMPANION_PIN_PACKAGE = "zheaisnsaabn"
+# One pin line: name, optional extras, optional spec. The version
+# token stops at whitespace, a line-continuation backslash, a
+# marker/comment separator - "slopthreshold==2.9.0 \" (hash-pinned
+# shape) parses as 2.9.0, never "2.9.0 \".
+_PIN_LINE_RE = re.compile(
+    r"^(slopthreshold|zheaisnsaabn)(?:\[[^\]]*\])?\s*"
+    r"(?:(==|>=|<=|~=|!=|>|<)\s*([^\s\\;,#]+))?"
+    r"(?=$|[\s\\;,#])", re.IGNORECASE)
 CSPROJ_SUFFIX = ".csproj"
 SLN_SUFFIX = ".sln"
 PYPROJECT_TOML = "pyproject.toml"
@@ -289,6 +302,7 @@ SLOPTHRESHOLD_DIR = ".slopthreshold"
 CONFTEST_NAME = "conftest.py"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 MYPY_INI = "mypy.ini"
+DOT_MYPY_INI = ".mypy.ini"
 TSCONFIG_NAMES = ("tsconfig.json", "tsconfig.app.json",
                   "tsconfig.base.json")
 PYRIGHTCONFIG_JSON = "pyrightconfig.json"
@@ -2361,7 +2375,7 @@ def _type_config(root):
     base = pathlib.Path(root)
     pyproject = _pyproject_text(root)
     mypy = None
-    for name in (MYPY_INI, ".mypy.ini"):
+    for name in (MYPY_INI, DOT_MYPY_INI):
         if (base / name).is_file():
             mypy = name
             break
@@ -2546,7 +2560,7 @@ def _py_typed_findings(root):
 
 def _types_relevant(name):
     return (name.endswith(".py") or name == TYPE_EXEMPTIONS_REL
-            or pathlib.Path(name).name in (MYPY_INI, ".mypy.ini",
+            or pathlib.Path(name).name in (MYPY_INI, DOT_MYPY_INI,
                                            PYRIGHTCONFIG_JSON,
                                            PYPROJECT_TOML))
 
@@ -6068,15 +6082,20 @@ def _doctor_agent_config_row():
     if len(files) > 6:
         shown += f", +{len(files) - 6} more"
     if owners_file is None:
-        coverage = ("no CODEOWNERS - agent paths have no owner "
-                    "review (zh adopt full writes one)")
+        coverage = ("no CODEOWNERS - agent paths request no owner "
+                    "review (zh adopt --template full --smell "
+                    "smelly writes one when a GitHub origin "
+                    "remote names the owner)")
     elif len(covered) == len(agent_paths):
-        coverage = f"CODEOWNERS ({owners_file}) covers all agent paths"
+        coverage = (f"CODEOWNERS ({owners_file}) covers all agent "
+                    "paths (enforced only if branch protection "
+                    "requires code-owner approval)")
     else:
         missing = ", ".join(p for p in agent_paths
                             if p not in covered)
         coverage = (f"CODEOWNERS ({owners_file}) missing agent "
-                    f"paths: {missing} (re-adopt updates the block)")
+                    f"paths: {missing} (re-adopting full/smelly "
+                    "updates the managed block)")
     parts = problems[:5]
     if len(problems) > 5:
         parts.append(f"... and {len(problems) - 5} more "
@@ -15235,8 +15254,14 @@ def _classify_stack_file(lower, here, found):
     elif lower == PACKAGE_JSON:
         found["node"].append(here)
     elif (lower == PYPROJECT_TOML or lower == "setup.py"
+            or lower in (MYPY_INI, DOT_MYPY_INI, PYRIGHTCONFIG_JSON)
             or (lower.startswith("requirements")
                 and lower != REQ_TOOLS_NAME)):
+        # A committed mypy.ini is itself proof of a Python type
+        # gate (semi-smelly commits it as contract): without this,
+        # a manifest-less repo re-adopting saw "python-types
+        # skipped: no Python project detected" beside its own
+        # committed gate file, and doctor's types row skipped too.
         found["python"].append(here)
 
 
@@ -15623,8 +15648,10 @@ def _codeowners_block(owner, covered=()):
     lines = [CODEOWNERS_BEGIN,
              "# Added by zh adopt (ST-CI-06): workflow files are code and",
              "# are reviewed like code; the gate wiring and agent config",
-             "# (instructions, MCP, hooks, permissions) get the same",
-             "# owner review. Existing lines were not modified."]
+             "# (instructions, MCP, hooks, permissions) request the same",
+             "# owner review. CODEOWNERS only requests it: enforcement",
+             "# needs branch protection requiring code-owner approval.",
+             "# Lines outside this block were not modified."]
     for path in CODEOWNERS_PATHS:
         if path not in covered:
             lines.append(f"{path} @{owner}")
@@ -15742,9 +15769,12 @@ def _plan_security_files(entries, target=None, notes=None, enabled=None):
             entries.append(_adopt_entry(None, CODEOWNERS_REL,
                                         content=content, group="codeowners"))
         elif notes is not None:
-            notes.append("codeowners: skipped - no GitHub origin remote to "
-                         "derive the owner from; add .github/CODEOWNERS "
-                         "covering /.github/workflows/ manually (ST-CI-06)")
+            notes.append(
+                "codeowners: skipped - no GitHub origin remote to "
+                "derive the owner from; add .github/CODEOWNERS "
+                "manually covering " + ", ".join(CODEOWNERS_PATHS)
+                + " (ST-CI-06; enforcement also needs branch "
+                "protection requiring code-owner approval)")
     if enabled is None or "dependabot" in enabled:
         entries.append(_adopt_entry(
             None, DEPENDABOT_REL,
@@ -17951,18 +17981,40 @@ def _prune_git_exclude(target, committed_dsts):
 
 
 def _merge_requirements(existing, incoming):
+    """Adopt merge for requirements-tools.txt: set the zh pin,
+    move a zheaisnsaabn companion pin with it, and never leave
+    orphan --hash continuations behind a replaced pin line."""
     pin = incoming.decode().strip()
-    lines = existing.decode("utf-8", "replace").splitlines()
-    out, replaced = [], False
-    for line in lines:
-        if line.strip().startswith("slopthreshold"):
-            out.append(pin)
-            replaced = True
-        else:
-            out.append(line)
+    text = existing.decode("utf-8", "replace")
+    version = _pin_versions_in_text(pin).get("slopthreshold")
+    notes = [f"pin set to {pin}"]
+    if _pin_is_hashed(text):
+        notes.append("hash pins dropped by adopt merge - run "
+                     "zh update --local to re-hash, or restore "
+                     "the --hash lines for the new version")
+    if version:
+        if COMPANION_PIN_PACKAGE in _pin_versions_in_text(text):
+            notes.append("zheaisnsaabn companion pin moved to "
+                         f"{version} with it")
+        rewritten = _rewrite_pin(text, version, None)
+        if rewritten is not None:
+            return rewritten.encode(), notes
+        return (text.rstrip("\n") + "\n" + pin + "\n").encode(), notes
+    lines = text.splitlines()
+    out, replaced, index = [], False, 0
+    while index < len(lines):
+        found = _pin_line_match(lines[index].strip())
+        if found and found[0] == "slopthreshold":
+            if not replaced:
+                out.append(pin)
+                replaced = True
+            index = _skip_continuations(lines, index + 1)
+            continue
+        out.append(lines[index])
+        index += 1
     if not replaced:
         out.append(pin)
-    return ("\n".join(out) + "\n").encode(), [f"pin set to {pin}"]
+    return ("\n".join(out) + "\n").encode(), notes
 
 
 def _insert_before_project_close(text, block):
@@ -19910,6 +19962,39 @@ def _semi_contract_files(root, decisions):
     return contract
 
 
+def _gitignore_negation_guidance(root, rels):
+    """Negation lines for gate files a .gitignore pattern hides.
+
+    "Commit them" is not enough when the file is ignored: plain
+    git add skips it silently. The fix is a negation after the
+    ignore pattern - and git cannot re-include a file while its
+    parent directory stays excluded, so nested gate files need
+    the directory negations first."""
+    if not rels:
+        return ""
+    code, out = run(["git", "check-ignore", "--", *rels], cwd=root)
+    if code != 0:
+        return ""
+    ignored = [line.strip() for line in out.splitlines()
+               if line.strip() in rels]
+    if not ignored:
+        return ""
+    negations = []
+    for rel in ignored:
+        parts = rel.split("/")[:-1]
+        for depth in range(1, len(parts) + 1):
+            line = "!" + "/".join(parts[:depth]) + "/"
+            if line not in negations:
+                negations.append(line)
+        if f"!{rel}" not in negations:
+            negations.append(f"!{rel}")
+    return ("; some are gitignored, so plain git add will skip "
+            "them - add negation line(s) after the ignore "
+            "pattern in .gitignore: " + " ".join(negations)
+            + " (git add -f also works once; tracked files "
+            "ignore .gitignore)")
+
+
 def _doctor_contract_row():
     """Semi-smelly drift: committed contract vs local machinery."""
     root = pathlib.Path.cwd()
@@ -19931,7 +20016,8 @@ def _doctor_contract_row():
                       "gate-required file(s) present but untracked: "
                       + ", ".join(untracked[:10]) + " - passes "
                       "locally, fails CI; commit them or turn the "
-                      "group off with --skip-group")
+                      "group off with --skip-group"
+                      + _gitignore_negation_guidance(root, untracked))
     parity = ""
     if ((root / DIRECTORY_BUILD_PROPS).is_file()
             and DIRECTORY_BUILD_PROPS not in tracked):
@@ -20356,17 +20442,20 @@ def _find_repo_zh(start=None, windows=None):
 
 
 def _pinned_zh_version(root=None):
-    """slopthreshold==X pin from requirements-tools.txt at root, or ''."""
+    """slopthreshold==X pin from requirements-tools.txt at root, or ''.
+
+    A companion-only pin (zheaisnsaabn==X) answers too: the
+    meta-package pins slopthreshold==X, so X is the repo's zh.
+    Hash-pinned lines ("slopthreshold==X \\" plus --hash
+    continuations) parse as X."""
     root = pathlib.Path.cwd() if root is None else pathlib.Path(root)
     req = root / REQ_TOOLS_NAME
     if not req.is_file():
         return ""
-    pin = ""
-    for line in req.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line.startswith(PIN_PREFIX):
-            pin = line.split("==", 1)[1].strip()
-    return pin
+    versions = _pin_versions_in_text(
+        req.read_text(encoding="utf-8", errors="ignore"))
+    return versions.get("slopthreshold") or \
+        versions.get(COMPANION_PIN_PACKAGE) or ""
 
 
 def _global_zh_version(home=None):
@@ -20394,7 +20483,7 @@ if [ -z "$ZH_WRAPPER" ]; then
       # update itself. No pin file counts as predating.
       case "$1" in
         update|self-install|--version)
-          pin=$(sed -n 's/^slopthreshold==//p' \
+          pin=$(sed -n 's/^\\(slopthreshold\\|zheaisnsaabn\\)==\\([0-9][0-9A-Za-z.!+_-]*\\).*/\\2/p' \
             "$dir/requirements-tools.txt" 2>/dev/null | tail -n 1)
           major=$(printf %s "$pin" | cut -d. -f1 | tr -cd 0-9)
           minor=$(printf %s "$pin" | cut -d. -f2 | tr -cd 0-9)
@@ -20452,8 +20541,11 @@ if "%~1"=="--version" goto pinver
 goto repo
 :pinver
 set "PIN="
-if exist "%DIR%\requirements-tools.txt" for /f "tokens=2 delims==" %%V in ('findstr /b /c:"slopthreshold==" "%DIR%\requirements-tools.txt" 2^>nul') do set "PIN=%%V"
+if exist "%DIR%\requirements-tools.txt" for /f "tokens=2 delims==" %%V in ('findstr /b /c:"slopthreshold==" /c:"zheaisnsaabn==" "%DIR%\requirements-tools.txt" 2^>nul') do set "PIN=%%V"
 if not defined PIN goto bypass
+rem Hash-pinned lines end "X \" - strip the continuation + spaces.
+set "PIN=%PIN: =%"
+set "PIN=%PIN:\=%"
 for /f "tokens=1,2 delims=." %%A in ("%PIN%") do (set "MAJOR=%%A" & set "MINOR=%%B")
 if %MAJOR% LSS 2 goto bypass
 if %MAJOR% GTR 2 goto repo
@@ -20692,9 +20784,13 @@ def _purge_items(root):
                     "hooks-path", False)
     for rel, gid in ((VENV_TOOLS_DIR, "hooks-wiring"),
                      (ADOPT_MANIFEST_REL, "adopt-manifest")):
-        if (root / rel).exists():
-            _purge_item(items, seen, gid, rel, "delete",
-                        rel in tracked_paths)
+        # lexists, not exists: a symlinked (or broken-symlink)
+        # .venv-tools is still local machinery purge must remove.
+        if (root / rel).exists() or (root / rel).is_symlink():
+            tracked = rel in tracked_paths or any(
+                path.startswith(rel + "/")
+                for path in tracked_paths)
+            _purge_item(items, seen, gid, rel, "delete", tracked)
     for rel in (".git/info/exclude", ".git/info/attributes"):
         if (root / rel).is_file():
             _purge_item(items, seen, "gitignore", rel, "git-info", False)
@@ -20889,8 +20985,7 @@ def _purge_pin(root, rel):
         raise ValueError(
             f"zh purge: refusing path outside repo root: {rel}")
     text = path.read_text(encoding="utf-8", errors="replace")
-    kept = [ln for ln in text.splitlines()
-            if not ln.strip().startswith(("slopthreshold", "--hash"))]
+    kept = _strip_pin_lines(text)
     if kept == text.splitlines():
         return "unchanged"
     return _write_or_delete(root, rel, kept)
@@ -20935,40 +21030,72 @@ def _purge_unset_hooks_path(root):
     return "unset"
 
 
+def _rmtree(path):
+    """rmtree that survives read-only files (pip leaves them in
+    .venv-tools on Windows): chmod writable and retry once."""
+    def retry(func, target, _exc):
+        for candidate in (target, str(pathlib.Path(target).parent)):
+            with contextlib.suppress(OSError):
+                mode = pathlib.Path(candidate).stat().st_mode
+                pathlib.Path(candidate).chmod(mode | 0o700)
+        func(target)
+    try:
+        shutil.rmtree(path, onexc=retry)
+    except TypeError:  # Python 3.11: onerror, not onexc
+        shutil.rmtree(path, onerror=retry)
+
+
+def _purge_text_item(root, rel, path, action):
+    """Block/import/attributes purge actions, or None if not one."""
+    if action not in ("block", "claude-import", "attributes"):
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if action == "block":
+        return _write_or_delete(root, rel, _purge_block_text(rel, text))
+    if action == "claude-import":
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() != AGENTS_IMPORT]
+    else:
+        baseline = set(GITATTRIBUTES_BASELINE.splitlines())
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() not in baseline]
+    return _write_or_delete(root, rel, kept)
+
+
 def _purge_apply_item(root, item):
     rel = item["path"]
     root_resolved = pathlib.Path(root).resolve()
-    path = (root_resolved / rel).resolve()
+    raw = root_resolved / rel
+    action = item["action"]
+    if action == "delete" and raw.is_symlink():
+        # Remove the link itself, never its target: a symlinked
+        # .venv-tools pointing outside the repo is local machinery,
+        # and unlinking the link cannot touch what it points at.
+        # The link's parent must still be inside the root.
+        if not raw.parent.resolve().is_relative_to(root_resolved):
+            raise ValueError(
+                f"zh purge: refusing path outside repo root: {rel}")
+        raw.unlink()
+        return "deleted"
+    path = raw.resolve()
     # Containment proven inline at the sink: purge deletes, so a
     # target outside the repo root (symlinks included) is refused.
     if not path.is_relative_to(root_resolved):
         raise ValueError(
             f"zh purge: refusing path outside repo root: {rel}")
-    action = item["action"]
     if action == "hooks-path":
         return _purge_unset_hooks_path(root)
     if not path.exists():
         return "already gone"
     if action == "delete":
         if path.is_dir():
-            shutil.rmtree(path)
+            _rmtree(path)
         else:
             path.unlink()
         return "deleted"
-    if action == "block":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        return _write_or_delete(root, rel, _purge_block_text(rel, text))
-    if action == "claude-import":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        kept = [ln for ln in text.splitlines()
-                if ln.strip() != AGENTS_IMPORT]
-        return _write_or_delete(root, rel, kept)
-    if action == "attributes":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        baseline = set(GITATTRIBUTES_BASELINE.splitlines())
-        kept = [ln for ln in text.splitlines()
-                if ln.strip() not in baseline]
-        return _write_or_delete(root, rel, kept)
+    text_result = _purge_text_item(root, rel, path, action)
+    if text_result is not None:
+        return text_result
     if action == "json-wiring":
         return _purge_json_wiring(root, rel)
     if action == "git-info":
@@ -21032,31 +21159,37 @@ def cmd_purge(args):
               "them first", file=sys.stderr)
         return 2
     held = [i for i in items if i["tracked"] and not tracked_flag]
-    staged_paths = _purge_apply_items(root, items, tracked_flag)
+    staged_paths, failures = _purge_apply_items(
+        root, items, tracked_flag)
     _purge_empty_parents(root, items)
     stat = _purge_stage(root, staged_paths)
     if stat:
         print("staged for your commit:\n" + stat)
     if commit_msg:
-        return _purge_commit(root, staged_paths, commit_msg, held)
-    _purge_verify(root, held)
-    return 0
+        code = _purge_commit(root, staged_paths, commit_msg, held)
+        return 2 if failures else code
+    _purge_verify(root, held, failures)
+    return 2 if failures else 0
 
 
 def _purge_apply_items(root, items, tracked_flag):
-    staged_paths = []
+    """(staged paths, failed paths): one undeletable item (a locked
+    .venv-tools, say) must not crash purge halfway or read as
+    success - the rest still applies and the failure is named."""
+    staged_paths, failures = [], []
     for item in items:
         if item["tracked"] and not tracked_flag:
             continue
         try:
             outcome = _purge_apply_item(root, item)
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             print(f"  {item['path']}: {exc}", file=sys.stderr)
+            failures.append(item["path"])
             continue
         print(f"  {item['path']}: {outcome}")
         if item["tracked"] and outcome in ("deleted", "modified"):
             staged_paths.append(item["path"])
-    return staged_paths
+    return staged_paths, failures
 
 
 def _purge_commit(root, staged_paths, message, held):
@@ -21074,7 +21207,13 @@ def _purge_commit(root, staged_paths, message, held):
     return 0
 
 
-def _purge_verify(root, held):
+def _purge_verify(root, held, failures=()):
+    if failures:
+        print("verify: purge incomplete - could not remove: "
+              + ", ".join(failures)
+              + " (close anything using them, then re-run "
+              "zh purge --yes)")
+        return
     if held:
         print(f"verify: {len(held)} tracked artifact(s) remain "
               "(zh purge --tracked stages their removal)")
@@ -21141,8 +21280,8 @@ def cmd_self_uninstall(args):
 _VERSION_RE = re.compile(r"^\d[\dA-Za-z.!+_-]*$")
 
 
-def _fetch_pypi_hashes(version):
-    """sha256 hashes of slopthreshold==version dists from PyPI, or None.
+def _fetch_pypi_hashes(version, package="slopthreshold"):
+    """sha256 hashes of package==version dists from PyPI, or None.
 
     Used only when the repo pin is hash-pinned: writing an unhashed
     pin into a hashed file would silently drop the supply-chain
@@ -21156,7 +21295,7 @@ def _fetch_pypi_hashes(version):
         "zh_http_util", http_util_path)
     http_util = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(http_util)
-    url = f"https://pypi.org/pypi/slopthreshold/{version}/json"
+    url = f"https://pypi.org/pypi/{package}/{version}/json"
     try:
         with http_util.open_https(
                 url, headers={"User-Agent": "zh (slopthreshold)"},
@@ -21176,10 +21315,10 @@ def _pin_is_hashed(text):
     return "--hash" in text or "--require-hashes" in text
 
 
-def _pin_lines(version, hashes):
+def _pin_lines(version, hashes, package="slopthreshold"):
     if not hashes:
-        return [f"{PIN_PREFIX}{version}"]
-    out = [f"{PIN_PREFIX}{version} \\"]
+        return [f"{package}=={version}"]
+    out = [f"{package}=={version} \\"]
     for position, digest in enumerate(hashes):
         suffix = " \\" if position < len(hashes) - 1 else ""
         out.append(f"    --hash=sha256:{digest}{suffix}")
@@ -21189,32 +21328,65 @@ def _pin_lines(version, hashes):
 def _skip_continuations(lines, index):
     while index < len(lines) and (
             lines[index].strip().startswith("--hash")
-            or (lines[index - 1].rstrip().endswith("\\")
-            and lines[index].startswith((" ", "\t")))):
+            or (index > 0
+                and lines[index - 1].rstrip().endswith("\\")
+                and lines[index].startswith((" ", "\t"))
+                and lines[index].strip())):
         index += 1
     return index
 
 
-def _is_pin_line(stripped):
-    return (stripped.startswith(PIN_PREFIX)
-            or stripped == "slopthreshold"
-            or stripped.startswith("slopthreshold "))
+def _pin_line_match(stripped):
+    """(package, version|None) for a zh pin line, else None.
+
+    Covers slopthreshold and its zheaisnsaabn companion; a bare
+    name or a non-== spec is a pin line with no exact version.
+    Lookalikes (slopthreshold-review, zheaisnsaabn.foo) never match."""
+    match = _PIN_LINE_RE.match(stripped)
+    if not match:
+        return None
+    version = match.group(3) if match.group(2) == "==" else None
+    return match.group(1).lower(), version
 
 
-def _rewrite_pin(text, version, hashes):
-    """Replace the slopthreshold requirement (and its continuation
-    hash lines) with the new pin; every other line is preserved.
-    Returns the new text, or None when no slopthreshold line exists."""
+def _is_pin_line(stripped, package=None):
+    found = _pin_line_match(stripped)
+    return found is not None and (
+        package is None or found[0] == package)
+
+
+def _pin_versions_in_text(text):
+    """{package: version|None} for zh pin lines present (last wins)."""
+    versions = {}
+    for line in text.splitlines():
+        found = _pin_line_match(line.strip())
+        if found:
+            versions[found[0]] = found[1]
+    return versions
+
+
+def _rewrite_pin(text, version, hashes, companion_hashes=None):
+    """Replace the zh requirement(s) (and their continuation hash
+    lines) with the new pin; every other line is preserved. A
+    zheaisnsaabn companion pin moves to the same version (same
+    train; its hashes are its own dists, never slopthreshold's).
+    Duplicate pin lines for one package collapse to the first.
+    Returns the new text, or None when no zh pin line exists."""
+    hashes_by_package = {"slopthreshold": hashes,
+                         COMPANION_PIN_PACKAGE: companion_hashes}
     lines = text.splitlines()
     out = []
-    replaced = False
+    replaced = set()
     index = 0
     while index < len(lines):
         line = lines[index]
-        stripped = line.strip()
-        if not replaced and _is_pin_line(stripped):
-            out.extend(_pin_lines(version, hashes))
-            replaced = True
+        found = _pin_line_match(line.strip())
+        if found:
+            package = found[0]
+            if package not in replaced:
+                out.extend(_pin_lines(
+                    version, hashes_by_package.get(package), package))
+                replaced.add(package)
             index = _skip_continuations(lines, index + 1)
             continue
         out.append(line)
@@ -21222,6 +21394,21 @@ def _rewrite_pin(text, version, hashes):
     if not replaced:
         return None
     return "\n".join(out) + "\n"
+
+
+def _strip_pin_lines(text):
+    """Requirements text without zh pin lines or their hash
+    continuations; other packages (and their hashes) stay."""
+    lines = text.splitlines()
+    kept = []
+    index = 0
+    while index < len(lines):
+        if _pin_line_match(lines[index].strip()):
+            index = _skip_continuations(lines, index + 1)
+            continue
+        kept.append(lines[index])
+        index += 1
+    return kept
 
 
 def _reinstall_local(root):
@@ -21281,7 +21468,8 @@ def _print_no_pin_error(root):
           "zh update --local runs", file=sys.stderr)
 
 
-_CI_PIN_RE = re.compile(r"slopthreshold==\d[\w.!+-]*")
+_CI_PIN_RE = re.compile(
+    r"\b(slopthreshold|zheaisnsaabn)==(\d[\w.!+-]*)")
 
 
 def _ci_pin_files(root):
@@ -21300,12 +21488,14 @@ def _ci_pin_files(root):
 
 
 def _rewrite_ci_pins(root, target):
-    """Move every baked CI slopthreshold pin to target; returns
-    the repo-relative files changed."""
+    """Move every baked CI zh pin (slopthreshold and any
+    zheaisnsaabn companion) to target; returns the repo-relative
+    files changed."""
     changed = []
     for path in _ci_pin_files(root):
         text = path.read_text(encoding="utf-8", errors="ignore")
-        rewritten = _CI_PIN_RE.sub(f"slopthreshold=={target}", text)
+        rewritten = _CI_PIN_RE.sub(
+            lambda match: f"{match.group(1)}=={target}", text)
         if rewritten != text:
             path.write_text(rewritten, encoding="utf-8", newline="\n")
             changed.append(path.relative_to(root).as_posix())
@@ -21321,16 +21511,24 @@ def _repo_root():
 
 
 def _pin_hashes_for(text, target):
-    """(hashes, error) for moving a possibly hash-pinned pin."""
+    """({package: hashes}, error) for moving a hash-pinned pin.
+
+    Each package present gets its own dist hashes; a companion
+    zheaisnsaabn pin hashed with slopthreshold's digests would
+    fail pip's hash check."""
     if not _pin_is_hashed(text):
-        return None, None
-    hashes = _fetch_pypi_hashes(target)
-    if hashes:
-        return hashes, None
-    return None, (f"zh update --local: {REQ_TOOLS_NAME} is "
-                  f"hash-pinned and hashes for slopthreshold=="
-                  f"{target} could not be fetched from PyPI; "
-                  "stopping rather than writing an unhashed pin")
+        return {}, None
+    hashes = {}
+    for package in _pin_versions_in_text(text):
+        fetched = _fetch_pypi_hashes(target, package)
+        if not fetched:
+            return {}, (f"zh update --local: {REQ_TOOLS_NAME} is "
+                        f"hash-pinned and hashes for {package}=="
+                        f"{target} could not be fetched from PyPI; "
+                        "stopping rather than writing an "
+                        "unhashed pin")
+        hashes[package] = fetched
+    return hashes, None
 
 
 def _update_ci_pins_only(root, target):
@@ -21360,19 +21558,32 @@ def cmd_update_local(args):
         return 2
     if not req.is_file():
         return _update_ci_pins_only(root, target)
-    old = _pinned_zh_version(root)
-    if old == target:
+    text = req.read_text(encoding="utf-8")
+    versions = _pin_versions_in_text(text)
+    old = versions.get("slopthreshold") or \
+        versions.get(COMPANION_PIN_PACKAGE) or ""
+    # A stale companion alone still moves: slopthreshold at target
+    # beside zheaisnsaabn at the old version is unsatisfiable,
+    # because the meta-package pins slopthreshold==<its version>.
+    if versions and all(version == target
+                        for version in versions.values()):
         changed = _rewrite_ci_pins(root, target)
         detail = ("CI pin updated in: " + ", ".join(changed)
                   if changed else "nothing to do")
         print(f"local pin already slopthreshold=={target}; {detail}")
         return 0
-    text = req.read_text(encoding="utf-8")
+    return _update_local_rewrite(root, req, text, versions,
+                                 target, old)
+
+
+def _update_local_rewrite(root, req, text, versions, target, old):
     hashes, hash_error = _pin_hashes_for(text, target)
     if hash_error:
         print(hash_error, file=sys.stderr)
         return 2
-    rewritten = _rewrite_pin(text, target, hashes)
+    rewritten = _rewrite_pin(
+        text, target, hashes.get("slopthreshold"),
+        companion_hashes=hashes.get(COMPANION_PIN_PACKAGE))
     if rewritten is None:
         print(f"zh update --local: no slopthreshold line in {req}",
               file=sys.stderr)
@@ -21385,8 +21596,11 @@ def cmd_update_local(args):
               f"{out.splitlines()[-1] if out else code}; rerun "
               "scripts/install-tools.sh", file=sys.stderr)
         return 2
+    companion = (" (+ zheaisnsaabn companion pin)"
+                 if COMPANION_PIN_PACKAGE in versions else "")
     print(f"local pin updated: slopthreshold "
-          f"{old or 'unpinned'} -> {target}; .venv-tools reinstalled")
+          f"{old or 'unpinned'} -> {target}{companion}; "
+          ".venv-tools reinstalled")
     changed = _rewrite_ci_pins(root, target)
     if changed:
         print("CI pin updated in: " + ", ".join(changed)
@@ -21512,11 +21726,7 @@ def _doctor_pin_row():
     req = pathlib.Path(REQ_TOOLS_NAME)
     if not req.is_file():
         return result("pin", "skip", "vendored tools (no requirements-tools.txt)")
-    pin = ""
-    for line in req.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line.startswith(PIN_PREFIX):
-            pin = line.split("==", 1)[1].strip()
+    pin = _pinned_zh_version(pathlib.Path.cwd())
     installed = _zh_version() or "unknown"
     suffix = _pin_row_notes(pin)
     if pin and pin == installed:
@@ -21542,8 +21752,9 @@ def _pin_row_notes(pin):
     for path in _ci_pin_files(pathlib.Path.cwd()):
         ci_pins.update(_CI_PIN_RE.findall(path.read_text(
             encoding="utf-8", errors="ignore")))
-    skewed = sorted(p for p in ci_pins
-                    if pin and p != f"slopthreshold=={pin}")
+    skewed = sorted(f"{name}=={version}"
+                    for name, version in ci_pins
+                    if pin and version != pin)
     if skewed:
         notes.append(
             "CI workflow pin(s) " + ", ".join(skewed)
