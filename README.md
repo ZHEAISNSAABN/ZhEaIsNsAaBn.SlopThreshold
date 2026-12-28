@@ -8,20 +8,54 @@
 
 **The threshold slop doesn't cross.**
 
-SlopThreshold keeps code quality from depending on who reviewed the
-change. It writes the rules down (one style guide, 332 rules), makes
-most of them automatic (editor packs, hooks, CI gates), and reviews
-the rest with an AI skill that reports only judgment calls.
+Code review quality should not depend on who reviewed the change,
+or whether an AI wrote it. SlopThreshold writes the rules down
+(one style guide, 332 rules), makes most of them automatic
+(editor packs, hooks, CI gates), and leaves only the judgment
+calls to an AI review skill.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[You or an AI agent<br/>writes code] --> B[Hooks grade<br/>the change]
+    B -->|findings| A
+    B -->|clean| C[Pre-push grades<br/>the pushed commit]
+    C --> D[CI gate grades<br/>the pull request]
+    D --> E[AI skill reviews<br/>judgment calls only]
+```
+
+Every layer grades the diff, not the whole repo: pre-existing
+debt in untouched files warns instead of blocking, and new
+gates arrive default-off until you opt in. Adoption is a
+recorded decision (`zh adopt`): `stealth` x `non-smelly`
+commits nothing and touches nothing shared, for employer and
+client repos; `full` x `smelly` commits everything, for your
+own. `zh purge` removes an adoption by manifest.
+
+## Install
+
+```bash
+# Review skill (Claude Code shown; same command for other
+# Agent Skills tools)
+npx skills add ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold -s slopthreshold-review -a claude-code -g -y
+
+# zh CLI: bootstrap once, then plain zh works anywhere
+pipx run slopthreshold self-install
+zh doctor
+```
 
 Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
+Build reports and gate evidence:
+https://hassanragai.dev/BuildReports/slopthreshold/
 
-> **Status:** 2.8.0 is in preparation on Dev/UAT; 2.6.1 is still
-> the live release on PyPI until 2.8.0 publishes. It carries the
-> whole-fixes set (stealth integrity, diff truth, format house
-> style, semi-smelly coherence, small gate items) plus the
-> depth-4 gap closure (slices A-P); none of it is in the 2.6.1
-> package, so where this README describes it, it describes the
-> upcoming release.
+> **Status:** 2.8.0 is the live release on PyPI. 2.9.0 is in
+> preparation on Dev: enforcement fixes (hooks, pre-push and
+> generated CI actually block), the Windows health/deps
+> diff-scoping fix, and `zh arch` namespace-drift grading.
+> Breaking change in 2.9.0: `zh pr-description` fails
+> AI-attribution footers in PR descriptions by default
+> (`"pr_attribution": "warn"` downgrades).
 
 ## Start here
 
@@ -43,7 +77,7 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
    Swap `-s slopthreshold-review` for your edition.
 3. **Run your first review:** open your AI tool in the repo and ask
    "Review this pull request with SlopThreshold."
-4. **Install the `zh` CLI** (2.8.0). Bootstrap once, then plain
+4. **Install the `zh` CLI** (2.9.0 in preparation; 2.8.0 live). Bootstrap once, then plain
    `zh` works anywhere:
 
    ```bash
@@ -146,8 +180,9 @@ troubleshooting.
 `zh hook` enforces the deterministic rules at the moment an AI agent
 edits code (Claude Code, Codex, Cursor configs in
 `packs/ai-hooks-pack`, copied by `zh adopt`). Findings are
-rule-tagged and block the agent until fixed. Stop hooks are
-diff-scoped (`zh check --diff`): only what the change touched is
+rule-tagged and block the agent until fixed. Stop hooks
+(`zh hook --stop`) send the agent back once per turn and are
+diff-scoped: only what the change touched is
 graded, so pre-existing findings in untouched code do not block
 the agent; the opt-in `legacy-warn` group downgrades health/format
 findings on legacy code to warnings in diff/staged mode.

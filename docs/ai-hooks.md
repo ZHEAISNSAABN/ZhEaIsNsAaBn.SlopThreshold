@@ -12,7 +12,11 @@ findings the agent must fix in the same turn:
   affected project so analyzer findings surface immediately
 
 `zh hook --context` prints the guide rules that apply to the edited file
-types (soft enforcement for judgment rules). A Stop hook runs `zh check --diff --skip drift`: diff-scoped, so it
+types (soft enforcement for judgment rules). A Stop hook runs `zh hook --stop`,
+the diff-scoped `zh check` with hook exit codes: findings exit 2 and
+send the agent back to work once per turn; if they are still there on
+the next stop they are reported without blocking again, so a finding
+the agent cannot fix never loops. It
 grades the session's changes (changed pins, changed lines), not repo
 history. Legacy health/format debt is report-only in the stealth
 template (the `legacy-warn` adopt decision warns instead of blocking;
@@ -34,8 +38,12 @@ agent-config, drift, and friends) grade the change, not repo history:
 a failure that touches only untouched files is reported as a
 non-blocking `WARN` labelled pre-existing, while a failure in a file
 the diff touches still blocks. Whole-repo `zh check` without `--diff`
-still fails on that debt. The pre-push hook runs `zh pr --diff`, so
-pre-existing failures never block a push. Setting
+still fails on that debt. The pre-push hook runs `zh pr --diff --base <what the
+remote already has>` in a temporary worktree of the pushed
+commit, so the exact tree being pushed is graded: an uncommitted
+fix cannot mask a committed violation, unrelated uncommitted work
+cannot block a clean push, and pre-existing failures never block
+a push. Setting
 `"hook_scope": "whole-file"` in zh.json restores strict grading.
 
 `--diff` grades the working tree against `HEAD` by default; a stale

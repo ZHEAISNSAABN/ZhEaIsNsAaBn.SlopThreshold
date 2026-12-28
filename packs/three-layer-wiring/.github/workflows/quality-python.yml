@@ -84,3 +84,62 @@ jobs:
         run: python3 -m unittest discover -q
       - name: Validate style-guide tags
         run: python3 tools/validate_guide_tags.py docs/STYLE_GUIDE.md --strict
+
+  # The house gate itself: every zh check the other jobs do not already
+  # run as their own step. Diff-scoped against the PR base (or the
+  # previous push), so legacy debt warns and new violations fail. This
+  # is what makes "hooks are bypassable, CI still enforces" true.
+  zh-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: zh gate (new and changed code)
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -f tools/zh.py ]; then
+            zh() { python3 tools/zh.py "$@"; }
+          else
+            python3 -m pip install --quiet -r requirements-tools.txt
+          fi
+          if [ -n "$GITHUB_BASE_REF" ]; then
+            base="origin/$GITHUB_BASE_REF"
+          elif git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            base="$BEFORE_SHA"
+          elif [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ] && base="$(git merge-base HEAD "origin/$DEFAULT_BRANCH" 2>/dev/null)"; then
+            : # first push of a branch: grade from its fork point
+          else
+            # No reachable base (first push of the default branch):
+            # grade the whole range, never only the last commit.
+            base="$(git hash-object -t tree /dev/null)"
+          fi
+          zh pr --diff --base "$base" --skip build,test,format,lint,secrets,drift
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz | tar -xz gitleaks
+          if [ -f .gitleaks.toml ]; then
+            ./gitleaks detect --redact --config .gitleaks.toml
+          else
+            ./gitleaks detect --redact
+          fi

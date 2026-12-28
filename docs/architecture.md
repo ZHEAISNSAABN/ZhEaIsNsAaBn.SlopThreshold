@@ -63,9 +63,25 @@ namespaces and folders routinely differ in case.
 - **Python**: imports from the AST (`import x`, `from x import y`,
   relative imports resolved against the file's package). A file
   that does not parse fails named — rules cannot grade it.
-- **C#**: `using` directives (including `global using`,
-  `using static` and aliases) and `ProjectReference` entries in
-  `.csproj` files.
+- **C#**: `using` directives (`using static` and aliases
+  included) and `ProjectReference` entries in `.csproj` files.
+  A **global using** — `global using` in code or an MSBuild
+  `<Using Include="..."/>` in the project file — is a dependency
+  of every file in its project (the nearest `.csproj` ancestor),
+  including files with no `using` of their own, and of no file
+  outside that project. It is graded once, at its declaration
+  line, naming the rule it breaks.
+- **C# fully-qualified references**: a dotted name in code whose
+  longest prefix is a namespace declared in the repo
+  (`App.Infra.Data.Db`, `global::App.Infra.Db`) is an edge even
+  without a `using`. Undeclared dotted names (member chains,
+  external types), names in comments or string literals, and
+  the file's own namespace are not edges. Framework roots
+  (`Microsoft.*`, `System.*`) are never internal namespaces: a
+  repo declaring its own `Microsoft.EntityFrameworkCore`
+  namespace cannot make framework references look internal. An
+  explicit `using Microsoft.EntityFrameworkCore;` is still
+  graded exactly as written.
 - **TS/JS**: `import ... from`, side-effect imports,
   `export ... from`, `require(...)` and dynamic `import(...)`.
   Relative specifiers resolve against the importing file's
@@ -84,6 +100,10 @@ architecture rule from 'domain' (deny 'infra')
 
 - Direct imports only. A domain file importing a facade that
   re-exports infra passes here; that is the deeper layer's job.
+  Fully-qualified scanning undercounts by design: references
+  inside interpolated-string holes, same-namespace coupling and
+  SDK implicit usings (`<ImplicitUsings>enable</ImplicitUsings>`)
+  create no edge here. It never invents one.
 - No cycle detection, no transitive closure, no type-level
   rules (inheritance, attribute use, naming).
 - Reflection, dependency-injection wiring and string-named loads

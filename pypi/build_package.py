@@ -19,6 +19,7 @@ PKG = ROOT / "pypi" / "src" / "slopthreshold"
 # it after inserting its own folder into sys.path.
 BUNDLED_TOOLS = ["validate_guide_tags.py", "check_package_health.py",
                  "check_sonar_drift.py", "mine_sonar_metrics.py", "check_characters.py", "check_ci_config.py",
+                 "check_git_hygiene.py",
                  "codeql_report.py", "http_util.py", "safe_paths.py"]
 ROOT_HELPERS = ["safe_paths.py", "http_util.py"]
 
