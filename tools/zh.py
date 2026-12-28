@@ -302,6 +302,7 @@ SLOPTHRESHOLD_DIR = ".slopthreshold"
 CONFTEST_NAME = "conftest.py"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 MYPY_INI = "mypy.ini"
+DOT_MYPY_INI = ".mypy.ini"
 TSCONFIG_NAMES = ("tsconfig.json", "tsconfig.app.json",
                   "tsconfig.base.json")
 PYRIGHTCONFIG_JSON = "pyrightconfig.json"
@@ -2370,7 +2371,7 @@ def _type_config(root):
     base = pathlib.Path(root)
     pyproject = _pyproject_text(root)
     mypy = None
-    for name in (MYPY_INI, ".mypy.ini"):
+    for name in (MYPY_INI, DOT_MYPY_INI):
         if (base / name).is_file():
             mypy = name
             break
@@ -2555,7 +2556,7 @@ def _py_typed_findings(root):
 
 def _types_relevant(name):
     return (name.endswith(".py") or name == TYPE_EXEMPTIONS_REL
-            or pathlib.Path(name).name in (MYPY_INI, ".mypy.ini",
+            or pathlib.Path(name).name in (MYPY_INI, DOT_MYPY_INI,
                                            PYRIGHTCONFIG_JSON,
                                            PYPROJECT_TOML))
 
@@ -15249,7 +15250,7 @@ def _classify_stack_file(lower, here, found):
     elif lower == PACKAGE_JSON:
         found["node"].append(here)
     elif (lower == PYPROJECT_TOML or lower == "setup.py"
-            or lower in (MYPY_INI, ".mypy.ini", PYRIGHTCONFIG_JSON)
+            or lower in (MYPY_INI, DOT_MYPY_INI, PYRIGHTCONFIG_JSON)
             or (lower.startswith("requirements")
                 and lower != REQ_TOOLS_NAME)):
         # A committed mypy.ini is itself proof of a Python type
@@ -21028,6 +21029,23 @@ def _rmtree(path):
         shutil.rmtree(path, onerror=retry)
 
 
+def _purge_text_item(root, rel, path, action):
+    """Block/import/attributes purge actions, or None if not one."""
+    if action not in ("block", "claude-import", "attributes"):
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if action == "block":
+        return _write_or_delete(root, rel, _purge_block_text(rel, text))
+    if action == "claude-import":
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() != AGENTS_IMPORT]
+    else:
+        baseline = set(GITATTRIBUTES_BASELINE.splitlines())
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() not in baseline]
+    return _write_or_delete(root, rel, kept)
+
+
 def _purge_apply_item(root, item):
     rel = item["path"]
     root_resolved = pathlib.Path(root).resolve()
@@ -21059,20 +21077,9 @@ def _purge_apply_item(root, item):
         else:
             path.unlink()
         return "deleted"
-    if action == "block":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        return _write_or_delete(root, rel, _purge_block_text(rel, text))
-    if action == "claude-import":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        kept = [ln for ln in text.splitlines()
-                if ln.strip() != AGENTS_IMPORT]
-        return _write_or_delete(root, rel, kept)
-    if action == "attributes":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        baseline = set(GITATTRIBUTES_BASELINE.splitlines())
-        kept = [ln for ln in text.splitlines()
-                if ln.strip() not in baseline]
-        return _write_or_delete(root, rel, kept)
+    text_result = _purge_text_item(root, rel, path, action)
+    if text_result is not None:
+        return text_result
     if action == "json-wiring":
         return _purge_json_wiring(root, rel)
     if action == "git-info":
@@ -21549,6 +21556,11 @@ def cmd_update_local(args):
                   if changed else "nothing to do")
         print(f"local pin already slopthreshold=={target}; {detail}")
         return 0
+    return _update_local_rewrite(root, req, text, versions,
+                                 target, old)
+
+
+def _update_local_rewrite(root, req, text, versions, target, old):
     hashes, hash_error = _pin_hashes_for(text, target)
     if hash_error:
         print(hash_error, file=sys.stderr)
