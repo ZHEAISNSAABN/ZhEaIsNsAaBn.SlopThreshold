@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -150,10 +151,10 @@ class Slice1Tests(unittest.TestCase):
     # --- Azure DevOps remote: no GitHub workflow proposal ---
 
     def test_azure_remote_no_github_workflow_pin_in_place(self):
-        subprocess.run(["git", "init", "-q"], cwd=self.root,
+        subprocess.run([shutil.which("git"), "init", "-q"], cwd=self.root,
                        check=True)
         subprocess.run(
-            ["git", "remote", "add", "origin",
+            [shutil.which("git"), "remote", "add", "origin",
              "https://dev.azure.com/org/proj/_git/repo"],
             cwd=self.root, check=True)
         (self.root / "azure-pipelines.yml").write_text(
@@ -178,15 +179,15 @@ class Slice1Tests(unittest.TestCase):
         self.assertIn("slopthreshold==2.9.1", merged.decode())
 
     def test_azure_ssh_remote_detected_github_not(self):
-        subprocess.run(["git", "init", "-q"], cwd=self.root,
+        subprocess.run([shutil.which("git"), "init", "-q"], cwd=self.root,
                        check=True)
         subprocess.run(
-            ["git", "remote", "add", "origin",
+            [shutil.which("git"), "remote", "add", "origin",
              "git@ssh.dev.azure.com:v3/org/proj/repo"],
             cwd=self.root, check=True)
         self.assertTrue(zh._is_azure_devops_remote(self.root))
         subprocess.run(
-            ["git", "remote", "set-url", "origin",
+            [shutil.which("git"), "remote", "set-url", "origin",
              "https://github.com/org/repo.git"],
             cwd=self.root, check=True)
         self.assertFalse(zh._is_azure_devops_remote(self.root))
