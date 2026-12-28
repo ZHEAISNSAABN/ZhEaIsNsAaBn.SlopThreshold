@@ -56,8 +56,9 @@ class SemiCoherenceTests(unittest.TestCase):
         self.assertIn("mypy.ini", row["detail"])
 
     def test_ignored_gate_file_gets_negation_guidance(self):
+        import shutil
         import subprocess
-        subprocess.run(["git", "init", "-q"], cwd=self.root,
+        subprocess.run([shutil.which("git"), "init", "-q"], cwd=self.root,
                        check=True, capture_output=True)
         self._prefs({"python-types": True, "licenses": True})
         (self.root / "mypy.ini").write_text("[mypy]\n",
