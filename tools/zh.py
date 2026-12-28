@@ -16907,7 +16907,7 @@ def _strip_frontend_job(text):
         if line.rstrip("\r\n") == "  frontend:":
             skipping = True
             continue
-        if skipping and re.match(r"  [A-Za-z0-9_-]+:\s*$", line):
+        if skipping and re.match(r" {2}[A-Za-z0-9_-]+:\s*$", line):
             skipping = False
         if not skipping:
             kept.append(line)
@@ -18351,6 +18351,12 @@ def _merge_editorconfig(existing, incoming):
     return text.encode(), notes
 
 
+def _is_workflow_pin_file(dst_rel, name):
+    return dst_rel == f"{WORKFLOWS_DIR}/quality.yml" or (
+        name.startswith("azure-pipelines")
+        and name.endswith((".yml", YAML_SUFFIX)))
+
+
 def _merger_for(dst_rel):
     name = pathlib.Path(dst_rel).name
     if name in (GITIGNORE_NAME, GITATTRIBUTES_NAME):
@@ -18366,9 +18372,7 @@ def _merger_for(dst_rel):
         return _merge_codeowners
     if dst_rel == DEPENDABOT_REL:
         return _merge_dependabot
-    if dst_rel == f"{WORKFLOWS_DIR}/quality.yml" or (
-            name.startswith("azure-pipelines")
-            and name.endswith((".yml", YAML_SUFFIX))):
+    if _is_workflow_pin_file(dst_rel, name):
         return _merge_workflow_pins
     if name == REQ_TOOLS_NAME:
         return _merge_requirements
