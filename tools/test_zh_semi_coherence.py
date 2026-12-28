@@ -55,6 +55,30 @@ class SemiCoherenceTests(unittest.TestCase):
         self.assertIn("untracked", row["detail"])
         self.assertIn("mypy.ini", row["detail"])
 
+    def test_ignored_gate_file_gets_negation_guidance(self):
+        import subprocess
+        subprocess.run(["git", "init", "-q"], cwd=self.root,
+                       check=True, capture_output=True)
+        self._prefs({"python-types": True, "licenses": True})
+        (self.root / "mypy.ini").write_text("[mypy]\n",
+                                            encoding="utf-8")
+        gate = self.root / ".slopthreshold" / "licenses.json"
+        gate.parent.mkdir()
+        gate.write_text("{}\n", encoding="utf-8")
+        (self.root / ".gitignore").write_text(
+            "*.ini\n.slopthreshold/\n", encoding="utf-8")
+        with mock.patch.object(zh, "_tracked_paths",
+                               return_value=set()):
+            row = zh._doctor_contract_row()
+        self.assertEqual(row["status"], "skip")
+        self.assertIn("!mypy.ini", row["detail"])
+        # Nested gate file: directory negation must come first,
+        # git cannot re-include under an excluded directory.
+        self.assertIn("!.slopthreshold/ "
+                      "!.slopthreshold/licenses.json",
+                      row["detail"])
+        self.assertIn("git add -f", row["detail"])
+
     def test_parity_warning_for_local_props(self):
         self._prefs({})
         (self.root / "Directory.Build.props").write_text(
@@ -81,7 +105,8 @@ class SemiCoherenceTests(unittest.TestCase):
         workflows = self.root / ".github" / "workflows"
         workflows.mkdir(parents=True)
         (workflows / "quality.yml").write_text(
-            "run: pip install slopthreshold==2.6.0 && zh check\n",
+            "run: pip install slopthreshold==2.6.0 "
+            "zheaisnsaabn==2.6.0 && zh check\n",
             encoding="utf-8")
         (self.root / "azure-pipelines-pr.yml").write_text(
             "script: pip install slopthreshold==2.6.0.dev119\n",
@@ -89,6 +114,9 @@ class SemiCoherenceTests(unittest.TestCase):
         changed = zh._rewrite_ci_pins(self.root, "2.6.1")
         self.assertEqual(len(changed), 2)
         self.assertIn("slopthreshold==2.6.1",
+                      (workflows / "quality.yml").read_text(
+                          encoding="utf-8"))
+        self.assertIn("zheaisnsaabn==2.6.1",
                       (workflows / "quality.yml").read_text(
                           encoding="utf-8"))
 

@@ -129,9 +129,13 @@ local version never updates automatically: run `zh update --local`
 inside the repo to move its `requirements-tools.txt` pin to the
 global version (`--to X.Y.Z` for an explicit one) and reinstall
 `.venv-tools`; hash-pinned files get fresh PyPI hashes or the
-update stops. In non-smelly repos that stays invisible; otherwise
-commit the pin diff. The same command rewrites baked CI workflow
-pins (`slopthreshold==X` in `.github/workflows/` or
+update stops. A `zheaisnsaabn==X` companion pin in the same file
+moves with it (the meta-package pins `slopthreshold==X`, so moving
+only one would leave pip an unsatisfiable pair), with its own
+hashes when the file is hash-pinned. In non-smelly repos that
+stays invisible; otherwise commit the pin diff. The same command
+rewrites baked CI workflow pins (`slopthreshold==X` or
+`zheaisnsaabn==X` in `.github/workflows/` or
 `azure-pipelines*.yml`, the semi-smelly shape) so local and CI
 never grade with different versions; a repo with only a CI pin and
 no local pin file is updated the same way.

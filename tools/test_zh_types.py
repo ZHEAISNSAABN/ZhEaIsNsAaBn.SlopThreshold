@@ -260,6 +260,19 @@ class TypesAdoptTests(unittest.TestCase):
         self.assertIn("svc/mypy.ini", dsts)
         self.assertNotIn("mypy.ini", dsts)
 
+    def test_committed_mypy_ini_alone_detects_python_types(self):
+        # Semi-smelly commits mypy.ini as contract; a manifest-less
+        # repo (no pyproject/requirements) must still detect the
+        # python-types gate on re-adopt instead of skipping it.
+        dsts, notes = self._plan(
+            {"mypy.ini": "[mypy]\n", "app.py": "x = 1\n"},
+            kind="app")
+        self.assertFalse(
+            any("python-types skipped" in n for n in notes))
+        self.assertTrue(any("existing mypy.ini respected" in n
+                            for n in notes))
+        self.assertIn(".slopthreshold/type-exemptions.txt", dsts)
+
     def test_no_python_no_type_files(self):
         dsts, notes = self._plan({"App.sln": ""}, kind="app")
         self.assertNotIn("mypy.ini", dsts)
