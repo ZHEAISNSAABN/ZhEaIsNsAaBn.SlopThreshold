@@ -2461,15 +2461,15 @@ def _dotnet_type_audit():
 
 
 def _tsconfig_data(path):
-    """Parsed tsconfig (JSONC: // comments and trailing commas)."""
+    """Parsed tsconfig (JSONC: line/block comments anywhere and
+    trailing commas; comment markers inside strings are data)."""
     text = pathlib.Path(path).read_text(encoding="utf-8-sig",
                                         errors="ignore")
-    text = re.sub(r"(?m)^\s*//.*$", "", text)
-    text = re.sub(r",\s*([}\]])", r"\1", text)
     try:
-        return json.loads(text)
+        data = json.loads(_jsonc_lenient(text))
     except ValueError:
         return None
+    return data if isinstance(data, dict) else None
 
 
 def _is_angular_project():
@@ -16622,21 +16622,103 @@ def _semi_ci_content(workflow):
     return text.encode()
 
 
-def _ci_entry(workflow, dst, smell, pip_mode=False):
+def _is_azure_devops_remote(target):
+    """True when origin points at Azure DevOps, where a GitHub
+    Actions workflow would never run and must not be proposed."""
+    code, out = run(["git", "remote", "get-url", "origin"],
+                    cwd=target or pathlib.Path.cwd())
+    if code != 0:
+        return False
+    match = re.search(r"(?:@|//)([^/:]+)", out.strip().lower())
+    host = match.group(1) if match else ""
+    return host == "dev.azure.com" or host.endswith(".dev.azure.com") \
+        or host == "visualstudio.com" \
+        or host.endswith(".visualstudio.com")
+
+
+def _strip_frontend_job(text):
+    """Generated quality.yml without its frontend job (and without
+    frontend in any inline needs list, which would dangle)."""
+    lines = text.splitlines(keepends=True)
+    kept, skipping = [], False
+    for line in lines:
+        if line.rstrip("\r\n") == "  frontend:":
+            skipping = True
+            continue
+        if skipping and re.match(r"  [A-Za-z0-9_-]+:\s*$", line):
+            skipping = False
+        if not skipping:
+            kept.append(line)
+    text = "".join(kept)
+
+    def _needs(match):
+        jobs = [job.strip() for job in match.group(1).split(",")
+                if job.strip() and job.strip() != "frontend"]
+        return "needs: [" + ", ".join(jobs) + "]"
+
+    return re.sub(r"needs: \[([^\]]*)\]", _needs, text)
+
+
+def _ci_entry(workflow, dst, smell, pip_mode=False, target=None):
     # Neither semi-smelly nor --pip vendors tools/, so both need
     # the workflow that pip-installs the pinned zh.
+    base = target or pathlib.Path.cwd()
     if smell == "semi-smelly" or pip_mode:
-        return _adopt_entry(None, dst,
-                            content=_semi_ci_content(workflow),
+        content = _semi_ci_content(workflow)
+    else:
+        content = workflow.read_bytes()
+    # The frontend job runs npm at the repo root; without a root
+    # package.json it can only fail, so it is generated only then.
+    if dst.endswith("/quality.yml") \
+            and not (base / PACKAGE_JSON).is_file():
+        stripped = _strip_frontend_job(
+            content.decode("utf-8", "replace")).encode()
+        if stripped != content:
+            return _adopt_entry(None, dst, content=stripped,
+                                group="ci-workflows")
+    if smell == "semi-smelly" or pip_mode:
+        return _adopt_entry(None, dst, content=content,
                             group="ci-workflows")
     return _adopt_entry(workflow, dst, group="ci-workflows")
 
 
+def _plan_azure_ci_pins(base, entries, notes):
+    """Azure DevOps: propose no GitHub workflow; upgrade the zh pin
+    in the existing azure-pipelines file in place instead."""
+    if notes is not None:
+        notes.append("ci-workflows: Azure DevOps remote - no GitHub "
+                     "workflow proposed")
+    version = _zh_version()
+    planned = False
+    for pattern in ("azure-pipelines*.yml", "azure-pipelines*.yaml"):
+        for path in sorted(base.glob(pattern)):
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if not version or not _CI_PIN_RE.search(text):
+                continue
+            entries.append(_adopt_entry(
+                None, path.name,
+                content=_CI_PIN_RE.sub(
+                    f"slopthreshold=={version}", text).encode(),
+                group="ci-workflows"))
+            planned = True
+    if not planned and notes is not None:
+        notes.append("ci-workflows: no azure-pipelines slopthreshold "
+                     "pin to upgrade in place")
+
+
 def _plan_ci_workflows(source, entries, kind=None, smell=None,
-                       pip_mode=False):
+                       pip_mode=False, target=None, notes=None):
+    base = target or pathlib.Path.cwd()
+    if _is_azure_devops_remote(base):
+        _plan_azure_ci_pins(base, entries, notes)
+        return
     workflows = source / "three-layer-wiring" / ".github" / "workflows"
     if not workflows.is_dir():
         return
+    if notes is not None and kind != "python" \
+            and not (base / PACKAGE_JSON).is_file():
+        notes.append("ci-workflows: no root package.json - generated "
+                     "quality.yml carries no frontend job")
     if kind == "python":
         # Quality gate plus the weekly scheduled pip-audit: new
         # CVEs land between PRs, so dependency audit cannot be
@@ -16648,14 +16730,14 @@ def _plan_ci_workflows(source, entries, kind=None, smell=None,
             if workflow.is_file():
                 entries.append(_ci_entry(
                     workflow, f"{WORKFLOWS_DIR}/{dst}", smell,
-                    pip_mode))
+                    pip_mode, target=base))
         return
     for workflow in sorted(workflows.iterdir()):
         if workflow.is_file() and workflow.name not in (
                 "quality-python.yml", "deps-audit-python.yml"):
             entries.append(_ci_entry(
                 workflow, f"{WORKFLOWS_DIR}/{workflow.name}", smell,
-                pip_mode))
+                pip_mode, target=base))
 
 
 _MYPY_INI_CONTENT = f"""# SlopThreshold Python type gate (zh types).
@@ -17191,6 +17273,26 @@ def _doctor_wiring_row():
     legacy_note = ("; legacy .cursor/rules/slopthreshold.mdc superseded "
                    "by the AGENTS.md block - safe to delete") if legacy else ""
     script_state, script_detail = _hook_script_state(root)
+    detail = "; ".join(f"{name} {state}" for name, (state, _d)
+                       in states.items() if state != "current")
+    prefs, _error = _read_adopt_prefs(root)
+    smell = (prefs or {}).get("smell")
+    if smell in ("semi-smelly", "non-smelly"):
+        # Semi-smelly places no Claude/Codex wiring or scripts/zh.sh
+        # at all and non-smelly keeps them local-only, so absent or
+        # stale wiring is the agreed shape, never a doctor failure.
+        if not detail and script_state == "current":
+            return result("wiring", "pass",
+                          f"{smell} adoption; agent hooks + AGENTS.md "
+                          "block current; " + script_detail + legacy_note)
+        problems = "; ".join(p for p in (detail, script_detail
+                                         if script_state != "current"
+                                         else "") if p)
+        return result("wiring", "skip",
+                      f"{smell} adoption: Claude/Codex wiring and "
+                      f"{HOOK_SCRIPT_REL} are not required "
+                      f"({problems}); absent/stale wiring is not a "
+                      "failure" + legacy_note)
     if script_state in ("missing", "fail") and any(
             state == "current" for state, _d in states.values()):
         return result("wiring", "fail",
@@ -17202,8 +17304,6 @@ def _doctor_wiring_row():
                       + script_detail + legacy_note)
     adopted = any((root / marker).exists() for marker in
                   (GITHOOKS_NAME, ZH_JSON_NAME, REQ_TOOLS_NAME, TOOLS_ZH_PY_REL))
-    detail = "; ".join(f"{name} {state}" for name, (state, _d)
-                       in states.items() if state != "current")
     if not adopted and all(state == "missing" for state, _d in states.values()):
         return result("wiring", "skip", "not adopted - run zh adopt")
     return result("wiring", "fail",
@@ -17294,7 +17394,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
     if on("ci-workflows"):
         _plan_ci_workflows(source, entries, kind=kind,
                            smell=selection["smell"] if selection else None,
-                           pip_mode=pip_mode)
+                           pip_mode=pip_mode, target=target,
+                           notes=notes)
     _plan_gate_configs(entries, on, target=target, notes=notes)
     if profiles:
         _plan_profiles(entries, profiles)
@@ -17879,14 +17980,54 @@ def _merge_json_value(existing, incoming, path, notes):
     return existing
 
 
+_PIP_PIN_RE = re.compile(r"\b([A-Za-z0-9][A-Za-z0-9_.-]*)==([\w.!+-]+)")
+
+
+def _merge_workflow_pins(existing, incoming):
+    """Adopted repo: keep its quality.yml, upgrade == pins in place.
+
+    Re-adopt must not stage a duplicate/conflicting workflow over
+    the adopter's own; only package pins the pack carries (the zh
+    pin above all) move, everything else is preserved verbatim."""
+    text = existing.decode("utf-8", "replace")
+    pins = dict(_PIP_PIN_RE.findall(
+        incoming.decode("utf-8", "replace")))
+    if "slopthreshold" not in pins and _zh_version():
+        pins["slopthreshold"] = _zh_version()
+    notes, upgraded = [], []
+
+    def _replace(match):
+        name, version = match.group(1), match.group(2)
+        wanted = pins.get(name) or pins.get(name.lower())
+        if wanted and wanted != version:
+            upgraded.append(f"{name}=={version} -> {name}=={wanted}")
+            return f"{name}=={wanted}"
+        return match.group(0)
+
+    merged = _PIP_PIN_RE.sub(_replace, text)
+    if upgraded:
+        notes.append("existing workflow kept; pins upgraded in "
+                     "place: " + ", ".join(sorted(set(upgraded))))
+    else:
+        notes.append("existing workflow kept as-is; no pin to "
+                     "upgrade in place (workflow not duplicated)")
+    return merged.encode(), notes
+
+
 def _merge_json(existing, incoming):
+    # tsconfig and friends are JSONC: comments/trailing commas in
+    # the existing file must parse, not force a conflict.
     try:
-        current = json.loads(existing.decode("utf-8"))
-        pack = json.loads(incoming.decode("utf-8"))
+        current = json.loads(_jsonc_lenient(
+            existing.decode("utf-8", "replace")))
+        pack = json.loads(_jsonc_lenient(
+            incoming.decode("utf-8", "replace")))
     except ValueError:
         return None, []
     notes = []
     merged = _merge_json_value(current, pack, "$", notes)
+    if merged == current:
+        return existing, notes
     return (json.dumps(merged, indent=2) + "\n").encode(), notes
 
 
@@ -17942,6 +18083,10 @@ def _merger_for(dst_rel):
         return _merge_codeowners
     if dst_rel == DEPENDABOT_REL:
         return _merge_dependabot
+    if dst_rel == f"{WORKFLOWS_DIR}/quality.yml" or (
+            name.startswith("azure-pipelines")
+            and name.endswith((".yml", YAML_SUFFIX))):
+        return _merge_workflow_pins
     if name == REQ_TOOLS_NAME:
         return _merge_requirements
     if name == DIRECTORY_PACKAGES_PROPS:
