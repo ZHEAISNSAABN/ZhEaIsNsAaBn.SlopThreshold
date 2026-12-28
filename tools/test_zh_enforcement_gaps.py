@@ -413,6 +413,73 @@ class GeneratedCiTests(RepoCase):
                 / "quality.yml").read_text(encoding="utf-8")
         self.assertIn('zh pr --diff --base "$base"', text)
 
+    def test_generated_workflows_grade_pr_body_every_event(self):
+        # Default pull_request types (opened, synchronize,
+        # reopened) never regrade an edited body, and a branches
+        # filter would skip stacked PRs whose base is a feature
+        # branch. Both templates grade the body explicitly on
+        # every body/head-changing PR event, stacked included.
+        workflows = ROOT / "packs/three-layer-wiring/.github/workflows"
+        for name in ("quality.yml", "quality-python.yml"):
+            with self.subTest(workflow=name):
+                text = (workflows / name).read_text(encoding="utf-8")
+                trigger = text.split("  pull_request:\n", 1)[1] \
+                    .split("  push:\n", 1)[0]
+                for event in ("opened", "edited", "synchronize",
+                              "reopened", "ready_for_review",
+                              "converted_to_draft"):
+                    self.assertIn(event, trigger)
+                self.assertNotIn("branches:", trigger)
+                self.assertIn("zh pr-description", text)
+                self.assertIn(
+                    'if [ "$GITHUB_EVENT_NAME" = "pull_request" ]',
+                    text)
+
+    def test_semi_workflow_keeps_pr_body_grading(self):
+        # Semi-smelly pip-installs zh instead of vendoring tools/;
+        # the body grading and its trigger types ride along.
+        self.adopt("--smell", "semi-smelly")
+        text = self._workflow()
+        self.assertNotIn("tools/zh.py", text)
+        self.assertIn("edited", text)
+        self.assertIn("zh pr-description", self._gate_script())
+
+    @unittest.skipUnless(BASH, "the CI step is bash")
+    def test_gate_grades_edited_body_on_stacked_pr(self):
+        # Stacked PR: base is a feature branch, not Dev/UAT/Prod,
+        # and the body was edited after the last push (the event
+        # payload carries the new body, the diff is empty). The
+        # footer must still fail the gate; a clean body passes.
+        self.adopt("--smell", "smelly")
+        self.commit("chore: adopt")
+        self.git("update-ref", "refs/remotes/origin/feature-base",
+                 self.git("rev-parse", "HEAD"))
+        event = self.base / "event.json"
+        env = {**self.env, "BEFORE_SHA": "0" * 40,
+               "GITHUB_BASE_REF": "feature-base",
+               "DEFAULT_BRANCH": "Dev",
+               "GITHUB_REF_NAME": "feature-top",
+               "GITHUB_EVENT_NAME": "pull_request",
+               "GITHUB_EVENT_PATH": str(event)}
+        event.write_text(json.dumps({"action": "edited",
+                                     "pull_request": {"body":
+                                         "Summary.\n\nGenerated "
+                                         "with Claude Code\n"}}),
+                         encoding="utf-8")
+        proc = _run([BASH, "-e", "-c", self._gate_script()],
+                    self.repo, env)
+        self.assertEqual(proc.returncode, 1,
+                         proc.stdout + proc.stderr)
+        self.assertIn("pr-description", proc.stdout)
+        event.write_text(json.dumps({"action": "edited",
+                                     "pull_request": {"body":
+                                         "Summary and evidence.\n"}}),
+                         encoding="utf-8")
+        proc = _run([BASH, "-e", "-c", self._gate_script()],
+                    self.repo, env)
+        self.assertEqual(proc.returncode, 0,
+                         proc.stdout + proc.stderr)
+
 
 class GitHygieneTests(RepoCase):
     def test_every_check_script_ships_in_the_package(self):

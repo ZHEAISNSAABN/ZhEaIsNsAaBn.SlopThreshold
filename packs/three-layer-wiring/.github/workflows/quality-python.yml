@@ -2,6 +2,12 @@ name: quality
 
 on:
   pull_request:
+    # Every event that can change the PR body or head, with no
+    # branches filter: stacked PRs (base is another feature
+    # branch) grade exactly like PRs to Dev/UAT/Prod. The edited
+    # type is the body edit - without it, an attribution footer
+    # added after a green run would never regrade (ST-GIT-10).
+    types: [opened, edited, synchronize, reopened, ready_for_review, converted_to_draft]
   push:
     branches: [Dev, UAT, Prod]
 
@@ -123,7 +129,17 @@ jobs:
             # grade the whole range, never only the last commit.
             base="$(git hash-object -t tree /dev/null)"
           fi
-          zh pr --diff --base "$base" --skip build,test,format,lint,secrets,drift
+          # Grade the PR body on every PR event (ST-GIT-10),
+          # stacked PRs included: the event payload carries the
+          # current body, so an edited body regrades even when
+          # the diff is unchanged. Explicit here, not only inside
+          # zh pr, and its verdict survives a failing diff gate.
+          status=0
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            zh pr-description || status=$?
+          fi
+          zh pr --diff --base "$base" --skip build,test,format,lint,secrets,drift || status=$?
+          exit "$status"
 
   security:
     runs-on: ubuntu-latest

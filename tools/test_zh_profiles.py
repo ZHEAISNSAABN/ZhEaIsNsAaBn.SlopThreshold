@@ -75,11 +75,33 @@ class LookupTests(ProfileTestCase):
         self.assertEqual(error, "")
         self.assertEqual(resolved["source"], "builtin")
         self.assertEqual(len(resolved["data"]["packages"]), 13)
-        self.assertEqual(resolved["data"]["version"], 2)
+        self.assertEqual(resolved["data"]["version"], 3)
         statuses = [pkg["status"]
                     for pkg in resolved["data"]["packages"]]
         self.assertEqual(statuses.count("stable"), 6)
         self.assertEqual(statuses.count("planned"), 7)
+
+    def test_builtin_stable_ids_match_published_packages(self):
+        # The six stable entries are the nuget.org-published
+        # Essentials set, exact IDs and preferred versions;
+        # LayerResponse's namespace is ZhEaIsNsAaBn.Utilities.
+        resolved, error = zh._resolve_profile("zheaisnsaabn",
+                                              self.target)
+        self.assertEqual(error, "")
+        stable = {pkg["id"]: pkg
+                  for pkg in resolved["data"]["packages"]
+                  if pkg["status"] == "stable"}
+        self.assertEqual(
+            {pid: pkg["version"] for pid, pkg in stable.items()},
+            {"ZhEaIsNsAaBn.LayerResponse": "0.9.3",
+             "ZhEaIsNsAaBn.AspNetCore.APIResponses": "0.9.3",
+             "ZhEaIsNsAaBn.AspNetCore.ExceptionHandlers": "0.9.1",
+             "ZhEaIsNsAaBn.Serilog.BasicLog": "0.9.0",
+             "ZhEaIsNsAaBn.OpenAPI.Basics": "0.9.0",
+             "ZhEaIsNsAaBn.Domain": "0.9.0"})
+        self.assertEqual(
+            stable["ZhEaIsNsAaBn.LayerResponse"]["namespaces"],
+            ["ZhEaIsNsAaBn.Utilities"])
 
     def test_project_profile_wins_over_global(self):
         _write_profile(self.home / "profiles", "work", version=1)

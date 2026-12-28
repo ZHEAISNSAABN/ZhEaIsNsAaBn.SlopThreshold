@@ -238,6 +238,10 @@ jobs:
           python3 tools/zh.py hooks install
           python3 tools/zh.py doctor
 
+      - name: zh check (own repo)
+        if: needs.direction.outputs.mode != 'sync'
+        run: python3 tools/zh.py check
+
       - name: CI config check (ST-SEC-15, ST-CI-01..05/08/09, ST-DEP-06)
         if: needs.direction.outputs.mode != 'sync'
         run: python3 tools/check_ci_config.py . --verify-pins
@@ -421,7 +425,7 @@ jobs:
       slug: slopthreshold
       name: ZhEaIsNsAaBn.SlopThreshold
       package: SlopThreshold
-      description: 'The threshold slop doesn''t cross: a 296-rule generalized style guide with three enforcement layers - editor and CI packs plus the zh CLI stop machine-checkable violations while you code, and a judgment-only review skill covers pull requests.'
+      description: 'The threshold slop doesn''t cross: a 332-rule generalized style guide with three enforcement layers - editor and CI packs plus the zh CLI stop machine-checkable violations while you code, and a judgment-only review skill covers pull requests.'
       version: ${{ needs.build.outputs.version }}
       status: ${{ needs.build.result == 'success' && 'passed' || 'failed' }}
       cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
