@@ -318,5 +318,78 @@ class VendoredToolsTests(RepoCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
+class InProcessTests(RepoCase):
+    """The same decisions, called directly in the repo."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+
+    def _main(self, argv, stdin=""):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(stdin)), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = zh.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_stop_payload_shapes(self):
+        for text, expected in (('{"a": 1}', {"a": 1}), ("[]", {}),
+                               ("not json", {}), ("", {})):
+            with self.subTest(text=text), \
+                    mock.patch.object(sys, "stdin", io.StringIO(text)):
+                self.assertEqual(zh._stop_hook_payload(), expected)
+        with mock.patch.object(sys, "stdin", None):
+            self.assertEqual(zh._stop_hook_payload(), {})
+
+    def test_stop_exit_codes(self):
+        cases = ((0, "{}", 0), (1, "{}", 2),
+                 (1, '{"stop_hook_active": true}', 0))
+        for check_code, payload, expected in cases:
+            with self.subTest(check=check_code, payload=payload), \
+                    mock.patch.object(zh, "_dispatch",
+                                      return_value=check_code):
+                self.assertEqual(
+                    self._main(["hook", "--stop"], payload)[0], expected)
+
+    def test_base_range_blocks_a_committed_import_only(self):
+        base = self.git("rev-parse", "HEAD")
+        self.write("src/net.py", '"""Net."""\n\nimport requests\n')
+        self.commit("feat: net")
+        imported = self.git("rev-parse", "HEAD")
+        self.write("src/ok.py", '"""Ok."""\n')
+        self.write("notes.txt", "x\n")
+        self.commit("feat: ok")
+        code, out, _err = self._main(["deps", "--diff", "--base", base])
+        self.assertEqual(code, 1, out)
+        self.assertIn("requests", out)
+        code, out, _err = self._main(["deps", "--diff", "--base", imported])
+        self.assertEqual(code, 0, out)
+        self.assertIn("pre-existing", out)
+
+    def test_hygiene_reads_changed_paths_from_stdin(self):
+        self.write("bin/old.dll", "x")
+        self.commit("feat: old")
+        for changed, expected in (([], 0), (["bin/old.dll"], 1)):
+            with self.subTest(changed=changed), \
+                    mock.patch.object(sys, "stdin",
+                                      io.StringIO(json.dumps(changed))), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                code = check_git_hygiene.main([".", "--changed-stdin"])
+                self.assertEqual(code, expected, out.getvalue())
+
+    def test_git_check_scopes_to_the_base_range(self):
+        self.write("bin/old.dll", "x")
+        self.commit("feat: old")
+        base = self.git("rev-parse", "HEAD")
+        self.write("src/ok.py", '"""Ok."""\n')
+        self.commit("feat: ok")
+        code, out, _err = self._main(["git", "--diff", "--base", base])
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARN pre-existing", out)
+        self.assertEqual(self._main(["git"])[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
