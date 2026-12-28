@@ -3,7 +3,7 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
-## Unreleased (2.9.1 patch)
+## 2.9.1 (in preparation)
 
 - Doctor no longer fails semi-smelly/non-smelly for absent or stale
   agent wiring; adopt upgrades workflow pins in place, omits the
