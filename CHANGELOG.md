@@ -46,6 +46,11 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   creating a branch with no new commits grades an empty range
   instead of failing CI on old debt; an interrupted hook cleans
   its worktree up.
+  The hook removes its `node_modules` links before the worktree:
+  Git for Windows before 2.54 follows junctions there and would
+  have emptied the real folder. A link that cannot be removed
+  leaves the worktree in place with a message. A Windows CI job
+  covers it on current Git and on 2.53.
 - Health/deps diff scoping (consumer feedback 2026-12-27, zh
   2.8.0): on Windows, nested pin-file paths discovered with
   backslash separators made `git show HEAD:<path>` fail, so the
