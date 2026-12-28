@@ -9566,6 +9566,34 @@ def _cs_strip_attributes(signature):
     return text
 
 
+def _cs_depth_step(char, brace, paren, bracket):
+    """(brace, paren, bracket) depths after one character."""
+    if char == "{":
+        brace += 1
+    elif char == "}":
+        brace -= 1
+    elif char == "(":
+        paren += 1
+    elif char == ")":
+        paren = max(0, paren - 1)
+    elif char == "[":
+        bracket += 1
+    elif char == "]":
+        bracket = max(0, bracket - 1)
+    return brace, paren, bracket
+
+
+def _cs_terminator(text, col):
+    """Signature terminator kind at col, else None."""
+    if text[col] == "{":
+        return "brace"
+    if text[col] == ";":
+        return "semicolon"
+    if text[col:col + 2] == "=>":
+        return "arrow"
+    return None
+
+
 def _cs_signature_end(lines, start):
     """(kind, line, col) of the first top-level terminator at or
     after start, joining a multi-line signature: "brace" for a
@@ -9578,21 +9606,12 @@ def _cs_signature_end(lines, start):
     for index in range(start, stop):
         text = lines[index]
         for col, char in enumerate(text):
-            if char == "(":
-                paren += 1
-            elif char == ")":
-                paren = max(0, paren - 1)
-            elif char == "[":
-                bracket += 1
-            elif char == "]":
-                bracket = max(0, bracket - 1)
-            elif paren == 0 and bracket == 0:
-                if char == "{":
-                    return "brace", index, col
-                if char == ";":
-                    return "semicolon", index, col
-                if text[col:col + 2] == "=>":
-                    return "arrow", index, col
+            if paren == 0 and bracket == 0:
+                kind = _cs_terminator(text, col)
+                if kind is not None:
+                    return kind, index, col
+            _, paren, bracket = _cs_depth_step(
+                char, 0, paren, bracket)
     return None
 
 
@@ -9605,24 +9624,58 @@ def _cs_span_end(lines, kind, line, col):
         text = lines[index]
         start = col if index == line else 0
         for char in text[start:]:
-            if char == "{":
-                brace += 1
-            elif char == "}":
-                brace -= 1
-                if kind == "brace" and brace <= 0:
-                    return index
-            elif char == "(":
-                paren += 1
-            elif char == ")":
-                paren = max(0, paren - 1)
-            elif char == "[":
-                bracket += 1
-            elif char == "]":
-                bracket = max(0, bracket - 1)
-            elif char == ";" and kind == "arrow" \
-                    and brace == 0 and paren == 0 and bracket == 0:
+            brace, paren, bracket = _cs_depth_step(
+                char, brace, paren, bracket)
+            if char == "}" and kind == "brace" and brace <= 0:
+                return index
+            if char == ";" and kind == "arrow" and brace == 0 \
+                    and paren == 0 and bracket == 0:
                 return index
     return None
+
+
+def _cs_switch_arm_event(text, index, state):
+    """(arms counted, extra index skip) for a top-level comma or
+    arm arrow inside one switch-expression block. The catch-all
+    arm (_ or var x) is the default and does not count, matching
+    case/default; arrows inside an arm value are not arms."""
+    char = text[index]
+    if char == ",":
+        state["arm_start"] = index + 1
+        state["in_value"] = False
+        return 0, 0
+    if state["in_value"] or text[index:index + 2] != "=>":
+        return 0, 0
+    pattern = text[state["arm_start"]:index].strip()
+    state["in_value"] = True
+    if pattern == "_" or re.fullmatch(r"var\s+\w+", pattern):
+        return 0, 1
+    return 1, 1
+
+
+def _cs_one_switch_arms(text, start):
+    """Arm count of the switch-expression block opening at
+    start (the index of its opening brace)."""
+    depth = paren = bracket = 0
+    state = {"arm_start": None, "in_value": False}
+    arms = 0
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char in "{}()[]":
+            depth, paren, bracket = _cs_depth_step(
+                char, depth, paren, bracket)
+            if char == "{" and depth == 1:
+                state["arm_start"] = index + 1
+            elif char == "}" and depth == 0:
+                break
+        elif depth == 1 and paren == 0 and bracket == 0:
+            counted, skip = _cs_switch_arm_event(
+                text, index, state)
+            arms += counted
+            index += skip
+        index += 1
+    return arms
 
 
 def _cs_switch_arms(text):
@@ -9631,44 +9684,9 @@ def _cs_switch_arms(text):
     (_ or var x) is the default and does not count, matching
     case/default. Arrows inside an arm value (a lambda, a nested
     switch expression counted on its own) are not arms."""
-    arms = 0
-    for match in _CS_SWITCH_EXPR_RE.finditer(text):
-        depth = paren = bracket = 0
-        arm_start = None
-        in_value = False
-        index = match.end() - 1
-        while index < len(text):
-            char = text[index]
-            if char == "{":
-                depth += 1
-                if depth == 1:
-                    arm_start = index + 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-            elif char == "(":
-                paren += 1
-            elif char == ")":
-                paren = max(0, paren - 1)
-            elif char == "[":
-                bracket += 1
-            elif char == "]":
-                bracket = max(0, bracket - 1)
-            elif depth == 1 and paren == 0 and bracket == 0:
-                if char == ",":
-                    arm_start = index + 1
-                    in_value = False
-                elif not in_value \
-                        and text[index:index + 2] == "=>":
-                    pattern = text[arm_start:index].strip()
-                    if pattern != "_" and not re.fullmatch(
-                            r"var\s+\w+", pattern):
-                        arms += 1
-                    in_value = True
-                    index += 1
-            index += 1
-    return arms
+    return sum(
+        _cs_one_switch_arms(text, match.end() - 1)
+        for match in _CS_SWITCH_EXPR_RE.finditer(text))
 
 
 def _cs_method_metrics(text, initial_level=0):
@@ -9705,6 +9723,23 @@ def _cs_declaration_name(signature):
     return match.group("name")
 
 
+def _cs_method_candidate(lines, index, claimed):
+    """(name, kind, term_line, term_col) when the declaration
+    starting at index is an unclaimed method, else None."""
+    end = _cs_signature_end(lines, index)
+    if end is None or end[0] == "semicolon":
+        return None
+    kind, term_line, term_col = end
+    if (term_line, term_col) in claimed:
+        return None
+    signature = "\n".join(
+        [*lines[index:term_line], lines[term_line][:term_col]])
+    name = _cs_declaration_name(signature)
+    if name is None:
+        return None
+    return name, kind, term_line, term_col
+
+
 def _cs_complexity_findings(rel, text, limits, allow):
     lines = [_cs_clean_line(line) for line in text.splitlines()]
     findings = []
@@ -9712,18 +9747,10 @@ def _cs_complexity_findings(rel, text, limits, allow):
     for index, line in enumerate(lines):
         if not line.strip():
             continue
-        end = _cs_signature_end(lines, index)
-        if end is None or end[0] == "semicolon":
+        candidate = _cs_method_candidate(lines, index, claimed)
+        if candidate is None:
             continue
-        kind, term_line, term_col = end
-        if (term_line, term_col) in claimed:
-            continue
-        signature = "\n".join(
-            [*lines[index:term_line],
-             lines[term_line][:term_col]])
-        name = _cs_declaration_name(signature)
-        if name is None:
-            continue
+        name, kind, term_line, term_col = candidate
         # Continuation lines of this signature (and its attribute
         # lines) resolve to the same terminator; claim it so the
         # method is graded once, from its first line.
