@@ -17,7 +17,8 @@ HOOK = ROOT / "packs" / "three-layer-wiring" / ".githooks" / "pre-push"
 GIT = shutil.which("git") or "git"
 BASH = shutil.which("bash")
 # Stands in for zh: 3 when the linked packages are not visible.
-STUB_ZH = ('test -f node_modules/pkg/keep.txt || exit 3\n'
+STUB_ZH = ('git --version\n'
+           'test -f node_modules/pkg/keep.txt || exit 3\n'
            'test -f web/node_modules/pkg/keep.txt || exit 3\n'
            'exit "${STUB_RC:-0}"\n')
 
@@ -74,6 +75,9 @@ class PrePushLinkTests(unittest.TestCase):
             with self.subTest(exit=expected):
                 code, out = self.run_hook(STUB_RC=str(expected))
                 self.assertEqual(code, expected, out)
+                # CI names the git it put on PATH; the hook must use it.
+                self.assertIn(os.environ.get("ZH_TEST_GIT_VERSION",
+                                             "git version"), out)
                 self.assert_packages_kept(out)
                 self.assertEqual(list(self.temp.iterdir()), [], out)
                 self.assertEqual(

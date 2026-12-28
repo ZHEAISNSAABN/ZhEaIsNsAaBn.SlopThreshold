@@ -124,7 +124,7 @@ jobs:
           curl -fsSL -o mingit.zip https://github.com/git-for-windows/git/releases/download/v2.53.0.windows.2/MinGit-2.53.0.2-64-bit.zip
           echo "d4bf83d6a860ccae9af44e508e1e00a39f09db6fa78a9ba5543b94d87ca22a29 *mingit.zip" | sha256sum -c -
           old="$(cygpath -u "$RUNNER_TEMP")/mingit"
-          unzip -q mingit.zip -d "$old"
+          python -m zipfile -e mingit.zip "$(cygpath -w "$old")"
           export PATH="$old/cmd:$PATH"
           git --version | grep -F 2.53.0
           # Canary: this Git must show the bug, or the test proves nothing.
@@ -137,4 +137,5 @@ jobs:
             echo "::error::Git 2.53 kept the junction target; the canary no longer reproduces the bug."
             exit 1
           fi
+          export ZH_TEST_GIT_VERSION=2.53.0
           python -m unittest discover -s tools -p test_prepush_links.py -v
