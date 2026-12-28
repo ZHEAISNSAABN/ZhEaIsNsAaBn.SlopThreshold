@@ -160,6 +160,23 @@ class PrePushTests(RepoCase):
         self.assertNotEqual(code, 0, out)
         self.assertIn("FAIL chars", out)
 
+    def test_uncommitted_fix_does_not_mask_a_bad_commit(self):
+        # The hook grades the pushed commit, not the working tree:
+        # fixing the violation without committing must not pass it.
+        self.write("src/bad.py", QUOTES)
+        self.commit("feat: bad")
+        self.write("src/bad.py", '"""Fixed, uncommitted."""\n')
+        code, out = self.push("Dev")
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("FAIL chars", out)
+
+    def test_uncommitted_work_does_not_block_a_clean_commit(self):
+        self.write("src/ok.py", '"""Ok."""\n')
+        self.commit("feat: ok")
+        self.write("src/bad.py", QUOTES)  # uncommitted, not pushed
+        code, out = self.push("Dev")
+        self.assertEqual(code, 0, out)
+
     def test_violation_in_an_earlier_unpushed_commit_blocks(self):
         self.write("src/bad.py", QUOTES)
         self.commit("feat: bad")
@@ -248,6 +265,25 @@ class GeneratedCiTests(RepoCase):
             proc = _run(cmd, self.repo, {**env, "BEFORE_SHA": sha})
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             self.assertIn("FAIL chars", proc.stdout)
+
+    @unittest.skipUnless(BASH, "the CI step is bash")
+    def test_first_push_grades_every_commit_not_only_the_last(self):
+        # BEFORE_SHA all-zero (new branch): a violation in an
+        # earlier commit of a multi-commit first push must fail,
+        # not only violations in HEAD.
+        self.adopt("--smell", "smelly")
+        self.commit("chore: adopt")
+        self.write("src/bad.py", QUOTES)
+        self.commit("feat: bad")
+        self.write("src/ok.py", '"""Ok."""\n')
+        self.commit("feat: ok")
+        env = {**self.env, "BEFORE_SHA": "0" * 40,
+               "GITHUB_BASE_REF": ""}
+        proc = _run([BASH, "-e", "-c", self._gate_script()],
+                    self.repo, env)
+        self.assertEqual(proc.returncode, 1,
+                         proc.stdout + proc.stderr)
+        self.assertIn("FAIL chars", proc.stdout)
 
     def test_python_ci_scans_secrets(self):
         self.adopt("--smell", "smelly")

@@ -36,11 +36,24 @@ push_base() {
   fi
 }
 
+# Grade the pushed commit itself, in a temporary worktree of it.
+# Grading the working tree let a committed violation pass when the
+# fix existed only uncommitted, and let unrelated uncommitted work
+# block a clean push. The worktree is the exact tree being pushed.
 grade() {
-  local skip="test"
+  local base="$1" sha="$2" skip="test" wt rc root
   [ "${ZH_PREPUSH_TESTS:-0}" = "1" ] && skip=""
-  bash scripts/zh.sh pr --diff --base "$1" --skip "$skip" </dev/null
-  local rc=$?
+  root="$(git rev-parse --show-toplevel)"
+  wt="$(mktemp -d "${TMPDIR:-/tmp}/zh-prepush.XXXXXX")" || return 1
+  if ! git worktree add --detach -q "$wt/tree" "$sha" 2>/dev/null; then
+    echo "pre-push: could not check out $sha for grading; CI still enforces." >&2
+    rm -rf "$wt"
+    return 1
+  fi
+  (cd "$wt/tree" && bash "$root/scripts/zh.sh" pr --diff --base "$base" --skip "$skip" </dev/null)
+  rc=$?
+  git worktree remove --force "$wt/tree" 2>/dev/null
+  rm -rf "$wt"
   if [ "$rc" = "127" ]; then
     echo "pre-push: zh not installed; run bash scripts/install-tools.sh. Skipping local checks (CI enforces)."
     return 0
@@ -49,20 +62,15 @@ grade() {
   return "$rc"
 }
 
-head="$(git rev-parse HEAD)"
 status=0
 graded=" "
 # git feeds "<local ref> <local sha> <remote ref> <remote sha>" lines.
 while read -r _local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in refs/tags/*) continue ;; esac
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac # branch deletion
-  if [ "$local_sha" != "$head" ]; then
-    echo "pre-push: $remote_ref is not the checked-out commit; not checked locally (CI enforces)."
-    continue
-  fi
   base="$(push_base "$local_sha" "$remote_sha")"
-  case "$graded" in *" $base "*) continue ;; esac
-  graded="$graded$base "
-  grade "$base" || status=$?
+  case "$graded" in *" $base:$local_sha "*) continue ;; esac
+  graded="$graded$base:$local_sha "
+  grade "$base" "$local_sha" || status=$?
 done
 exit "$status"

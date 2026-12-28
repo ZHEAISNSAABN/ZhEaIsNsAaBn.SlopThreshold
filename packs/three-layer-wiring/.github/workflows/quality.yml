@@ -115,8 +115,12 @@ jobs:
             base="origin/$GITHUB_BASE_REF"
           elif git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
             base="$BEFORE_SHA"
+          elif base="$(git merge-base HEAD origin/HEAD 2>/dev/null)" && [ "$base" != "$(git rev-parse HEAD)" ]; then
+            : # first push of a branch: grade from its fork point
           else
-            base="$(git rev-parse --verify --quiet HEAD^ || git hash-object -t tree /dev/null)"
+            # No reachable base (first push of the default branch):
+            # grade the whole range, never only the last commit.
+            base="$(git hash-object -t tree /dev/null)"
           fi
           zh pr --diff --base "$base" --skip build,test,format,lint,secrets,drift
 

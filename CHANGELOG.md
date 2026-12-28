@@ -30,6 +30,15 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   - Vendored adopts copy `http_util.py` and `safe_paths.py`, and
     the tag validator finds `tools/GENERALIZED_STYLE_GUIDE.md`,
     so the generated health and tag steps no longer crash.
+- Stacked enforcement fixes (review of the enforcement PR):
+  pre-push grades the pushed commit in a temporary worktree, so
+  an uncommitted fix no longer masks a committed violation and
+  unrelated uncommitted work no longer blocks a clean push;
+  generated CI on a first push (no previous SHA) grades from the
+  fork point or the empty tree, never only the last commit;
+  `zh pr-description` fails AI-attribution footers by default
+  (`"pr_attribution": "warn"` downgrades, `"allow"` passes),
+  after real PR bodies shipped the footer past a warning.
 - Health/deps diff scoping (consumer feedback 2026-12-27, zh
   2.8.0): on Windows, nested pin-file paths discovered with
   backslash separators made `git show HEAD:<path>` fail, so the

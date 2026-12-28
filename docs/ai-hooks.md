@@ -39,8 +39,11 @@ a failure that touches only untouched files is reported as a
 non-blocking `WARN` labelled pre-existing, while a failure in a file
 the diff touches still blocks. Whole-repo `zh check` without `--diff`
 still fails on that debt. The pre-push hook runs `zh pr --diff --base <what the
-remote already has>`, so the commits being pushed are graded and
-pre-existing failures never block a push. Setting
+remote already has>` in a temporary worktree of the pushed
+commit, so the exact tree being pushed is graded: an uncommitted
+fix cannot mask a committed violation, unrelated uncommitted work
+cannot block a clean push, and pre-existing failures never block
+a push. Setting
 `"hook_scope": "whole-file"` in zh.json restores strict grading.
 
 `--diff` grades the working tree against `HEAD` by default; a stale

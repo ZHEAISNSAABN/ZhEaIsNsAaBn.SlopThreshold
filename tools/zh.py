@@ -9,10 +9,9 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh pr-description
                  PR-description AI-attribution footer check
                  (ST-GIT-10): zh pr-description [body-file|-],
-                 else the GitHub event payload; warns by default,
-                 zh.json "pr_attribution": "block" fails it where
-                 visible attribution is a cost (shared/employer
-                 repos), "allow" passes it explicitly
+                 else the GitHub event payload; fails by default,
+                 zh.json "pr_attribution": "warn" downgrades it,
+                 "allow" passes it explicitly
   zh git         repository hygiene check (ST-GIT-04..09)
   zh ci          CI config check (ST-SEC-15: no inline keys/hosts/tokens)
   zh hook        AI-agent edit hook: route checks by edited file, exit 2 with findings
@@ -5212,9 +5211,10 @@ def cmd_pdf():
 # --- PR-description attribution (zh pr-description, ST-GIT-10) -----
 # Commit trailers are zh msg territory; PR descriptions are where
 # tools append "Generated with ..." footers that prompt instructions
-# fail to stop. The guide recognizes the footer by default; repos
-# where visible attribution is a cost (shared/employer) set
-# zh.json "pr_attribution": "block" and the line fails the gate.
+# fail to stop, and a warn default did not stop them either (two
+# real PR bodies shipped the footer past a warning). The line fails
+# by default; zh.json "pr_attribution": "warn" downgrades it and
+# "allow" passes it where visible attribution is welcome.
 _PR_ATTRIBUTION_RES = (
     re.compile(r"generated (with|by)\b", re.IGNORECASE),
     re.compile(r"^(co-authored-by|assisted-by|generated-by|"
@@ -5274,17 +5274,17 @@ def check_pr_description(args):
                       f"no AI-attribution line in PR description "
                       f"({source})")
     named = "; ".join(f"line {n}: {text}" for n, text in hits[:3])
-    policy = ZH_CONFIG.get("pr_attribution", "warn")
+    policy = ZH_CONFIG.get("pr_attribution", "block")
     if policy == "allow":
         return result("pr-description", "pass",
                       f"AI-attribution line present, allowed by "
                       f"zh.json pr_attribution ({named})")
     detail = (f"AI-attribution line(s) in PR description "
               f"(ST-GIT-10): {named} - remove the footer, or set "
-              f'zh.json "pr_attribution": "allow" where visible '
-              f"attribution is welcome")
+              f'zh.json "pr_attribution": "warn" to downgrade or '
+              '"allow" where visible attribution is welcome')
     return result("pr-description",
-                  "fail" if policy == "block" else "warn", detail)
+                  "warn" if policy == "warn" else "fail", detail)
 
 
 def check_git(args):
