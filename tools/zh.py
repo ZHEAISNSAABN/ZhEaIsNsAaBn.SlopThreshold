@@ -302,6 +302,7 @@ SLOPTHRESHOLD_DIR = ".slopthreshold"
 CONFTEST_NAME = "conftest.py"
 AGENTS_BLOCK_TEMPLATE = "agents-block.md"
 MYPY_INI = "mypy.ini"
+DOT_MYPY_INI = ".mypy.ini"
 TSCONFIG_NAMES = ("tsconfig.json", "tsconfig.app.json",
                   "tsconfig.base.json")
 PYRIGHTCONFIG_JSON = "pyrightconfig.json"
@@ -2212,6 +2213,24 @@ def _lint_detail(entries, cap):
     return lines
 
 
+def _lint_missing_result(missing):
+    details = []
+    for entry in missing:
+        notes = getattr(entry, "findings", ())
+        if notes:
+            details.extend(notes)
+        else:
+            tool = entry[0].removesuffix("-not-installed")
+            details.append(_not_checked_detail(
+                tool, tool, f"{tool} lint"))
+    return result(
+        "lint", "warn",
+        "WARNING: lint did not run locally for "
+        + ", ".join(e[0].removesuffix("-not-installed")
+                    for e in missing)
+        + " - " + "; ".join(details))
+
+
 def check_lint(args):
     staged = staged_files() if args.staged else []
     ran = []
@@ -2241,21 +2260,7 @@ def check_lint(args):
     missing = [entry for entry in ran
                if entry[0].endswith("-not-installed")]
     if missing:
-        details = []
-        for entry in missing:
-            notes = getattr(entry, "findings", ())
-            if notes:
-                details.extend(notes)
-            else:
-                tool = entry[0].removesuffix("-not-installed")
-                details.append(_not_checked_detail(
-                    tool, tool, f"{tool} lint"))
-        return result(
-            "lint", "warn",
-            "WARNING: lint did not run locally for "
-            + ", ".join(e[0].removesuffix("-not-installed")
-                        for e in missing)
-            + " - " + "; ".join(details))
+        return _lint_missing_result(missing)
     notes = _lint_detail(
         [entry for entry in ran if getattr(entry, "findings", ())],
         _LINT_COMPOSITE_CAP
@@ -2370,7 +2375,7 @@ def _type_config(root):
     base = pathlib.Path(root)
     pyproject = _pyproject_text(root)
     mypy = None
-    for name in (MYPY_INI, ".mypy.ini"):
+    for name in (MYPY_INI, DOT_MYPY_INI):
         if (base / name).is_file():
             mypy = name
             break
@@ -2555,7 +2560,7 @@ def _py_typed_findings(root):
 
 def _types_relevant(name):
     return (name.endswith(".py") or name == TYPE_EXEMPTIONS_REL
-            or pathlib.Path(name).name in (MYPY_INI, ".mypy.ini",
+            or pathlib.Path(name).name in (MYPY_INI, DOT_MYPY_INI,
                                            PYRIGHTCONFIG_JSON,
                                            PYPROJECT_TOML))
 
@@ -15433,7 +15438,7 @@ def _classify_stack_file(lower, here, found):
     elif lower == PACKAGE_JSON:
         found["node"].append(here)
     elif (lower == PYPROJECT_TOML or lower == "setup.py"
-            or lower in (MYPY_INI, ".mypy.ini", PYRIGHTCONFIG_JSON)
+            or lower in (MYPY_INI, DOT_MYPY_INI, PYRIGHTCONFIG_JSON)
             or (lower.startswith("requirements")
                 and lower != REQ_TOOLS_NAME)):
         # A committed mypy.ini is itself proof of a Python type
@@ -19481,6 +19486,51 @@ def _adopt_language_step(target):
           "in zh.json (ST-FMT-15 profile)")
 
 
+def _baseline_format_count(target, counts):
+    if not _has_dotnet_project(target):
+        return
+    if not _dotnet_exe():
+        print("baseline: WARNING dotnet not found on PATH or in "
+              "~/.dotnet, so no "
+              "format baseline was recorded; the format gate first "
+              "runs in CI and may fail there - install the SDK and "
+              "re-run zh adopt --force to grandfather format debt")
+        return
+    mismatch = _dotnet_sdk_mismatch(target)
+    if mismatch:
+        print(f"baseline: WARNING SDK mismatch - {mismatch}; "
+              "no format baseline recorded")
+        return
+    _code, out = run(
+        ["dotnet", "format", "--verify-no-changes"],
+        cwd=target)
+    blocking, pre_existing = _classify_format_diagnostics(
+        out, {})
+    counts["format"] = max(
+        0, blocking + pre_existing - _house_format_count(out))
+
+
+def _baseline_ruff_count(target, counts):
+    ruff_targets = _ruff_targets(target)
+    if not ruff_targets:
+        return
+    if not _ruff_available():
+        print("baseline: WARNING ruff is not installed, so no ruff "
+              "baseline was recorded; pre-existing ruff debt first "
+              "fails in CI - install ruff (pip install ruff) and "
+              "re-run zh adopt --force to grandfather it")
+        return
+    code, out = run([sys.executable, "-m", "ruff", "check",
+                     "--output-format=concise", *ruff_targets],
+                    cwd=target)
+    if code in (0, 1):
+        counts["ruff"] = sum(_ruff_groups(out).values())
+    else:
+        print(f"baseline: WARNING ruff exited {code}, so no "
+              "ruff baseline was recorded; fix the ruff "
+              "configuration and re-run zh adopt --force")
+
+
 def _adopt_baseline_step(target, force):
     """Record adopt-time chars/format/ruff violation counts so
     pre-existing debt is grandfathered and only growth fails.
@@ -19498,41 +19548,8 @@ def _adopt_baseline_step(target, force):
                           *_chars_language_args(),
                           *_chars_message_args()], cwd=target)
         counts["chars"] = _chars_error_count(out)
-    if _has_dotnet_project(target) and not _dotnet_exe():
-        print("baseline: WARNING dotnet not found on PATH or in "
-              "~/.dotnet, so no "
-              "format baseline was recorded; the format gate first "
-              "runs in CI and may fail there - install the SDK and "
-              "re-run zh adopt --force to grandfather format debt")
-    elif _has_dotnet_project(target):
-        mismatch = _dotnet_sdk_mismatch(target)
-        if mismatch:
-            print(f"baseline: WARNING SDK mismatch - {mismatch}; "
-                  "no format baseline recorded")
-        else:
-            _code, out = run(
-                ["dotnet", "format", "--verify-no-changes"],
-                cwd=target)
-            blocking, pre_existing = _classify_format_diagnostics(
-                out, {})
-            counts["format"] = max(
-                0, blocking + pre_existing - _house_format_count(out))
-    ruff_targets = _ruff_targets(target)
-    if ruff_targets and not _ruff_available():
-        print("baseline: WARNING ruff is not installed, so no ruff "
-              "baseline was recorded; pre-existing ruff debt first "
-              "fails in CI - install ruff (pip install ruff) and "
-              "re-run zh adopt --force to grandfather it")
-    elif ruff_targets:
-        code, out = run([sys.executable, "-m", "ruff", "check",
-                         "--output-format=concise", *ruff_targets],
-                        cwd=target)
-        if code in (0, 1):
-            counts["ruff"] = sum(_ruff_groups(out).values())
-        else:
-            print(f"baseline: WARNING ruff exited {code}, so no "
-                  "ruff baseline was recorded; fix the ruff "
-                  "configuration and re-run zh adopt --force")
+    _baseline_format_count(target, counts)
+    _baseline_ruff_count(target, counts)
     health_script = find_tool(CHECK_PACKAGE_HEALTH_PY,
                               HEALTH_GATE_CHECKER_SCRIPT)
     if health_script:
@@ -21212,6 +21229,23 @@ def _rmtree(path):
         shutil.rmtree(path, onerror=retry)
 
 
+def _purge_text_item(root, rel, path, action):
+    """Block/import/attributes purge actions, or None if not one."""
+    if action not in ("block", "claude-import", "attributes"):
+        return None
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if action == "block":
+        return _write_or_delete(root, rel, _purge_block_text(rel, text))
+    if action == "claude-import":
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() != AGENTS_IMPORT]
+    else:
+        baseline = set(GITATTRIBUTES_BASELINE.splitlines())
+        kept = [ln for ln in text.splitlines()
+                if ln.strip() not in baseline]
+    return _write_or_delete(root, rel, kept)
+
+
 def _purge_apply_item(root, item):
     rel = item["path"]
     root_resolved = pathlib.Path(root).resolve()
@@ -21243,20 +21277,9 @@ def _purge_apply_item(root, item):
         else:
             path.unlink()
         return "deleted"
-    if action == "block":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        return _write_or_delete(root, rel, _purge_block_text(rel, text))
-    if action == "claude-import":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        kept = [ln for ln in text.splitlines()
-                if ln.strip() != AGENTS_IMPORT]
-        return _write_or_delete(root, rel, kept)
-    if action == "attributes":
-        text = path.read_text(encoding="utf-8", errors="replace")
-        baseline = set(GITATTRIBUTES_BASELINE.splitlines())
-        kept = [ln for ln in text.splitlines()
-                if ln.strip() not in baseline]
-        return _write_or_delete(root, rel, kept)
+    text_result = _purge_text_item(root, rel, path, action)
+    if text_result is not None:
+        return text_result
     if action == "json-wiring":
         return _purge_json_wiring(root, rel)
     if action == "git-info":
@@ -21733,6 +21756,11 @@ def cmd_update_local(args):
                   if changed else "nothing to do")
         print(f"local pin already slopthreshold=={target}; {detail}")
         return 0
+    return _update_local_rewrite(root, req, text, versions,
+                                 target, old)
+
+
+def _update_local_rewrite(root, req, text, versions, target, old):
     hashes, hash_error = _pin_hashes_for(text, target)
     if hash_error:
         print(hash_error, file=sys.stderr)
