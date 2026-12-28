@@ -3,7 +3,7 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
-## 2.9.0 (in preparation)
+## 2.9.0 (2026-12-28)
 
 Breaking change: `zh pr-description` now fails AI-attribution
 footers in PR descriptions by default (it warned in 2.8.0).
