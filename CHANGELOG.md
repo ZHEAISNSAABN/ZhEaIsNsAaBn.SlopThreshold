@@ -39,6 +39,13 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   `zh pr-description` fails AI-attribution footers by default
   (`"pr_attribution": "warn"` downgrades, `"allow"` passes),
   after real PR bodies shipped the footer past a warning.
+  Review of that stack: the worktree grading resolves zh in the
+  real repo (`ZH_TOOLS_ROOT`), so `--pip` adopts no longer skip
+  every pre-push check; `node_modules` is linked into the
+  worktree (junction on Windows) so eslint/tsc still block;
+  creating a branch with no new commits grades an empty range
+  instead of failing CI on old debt; an interrupted hook cleans
+  its worktree up.
 - Health/deps diff scoping (consumer feedback 2026-12-27, zh
   2.8.0): on Windows, nested pin-file paths discovered with
   backslash separators made `git show HEAD:<path>` fail, so the

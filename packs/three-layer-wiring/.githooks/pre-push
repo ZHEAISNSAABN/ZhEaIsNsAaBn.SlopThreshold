@@ -36,12 +36,44 @@ push_base() {
   fi
 }
 
+wt=""
+cleanup() {
+  [ -n "$wt" ] || return 0
+  git worktree remove --force "$wt/tree" 2>/dev/null
+  rm -rf "$wt"
+  wt=""
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# Installed packages are untracked, so the worktree has none: link
+# them, or eslint and tsc are skipped instead of run. Git Bash
+# ln -s copies by default, so Windows gets a junction instead.
+link_node_modules() {
+  local root="$1" tree="$2" manifest dir
+  while IFS= read -r manifest; do
+    dir="$(dirname "$manifest")"
+    if [ -d "$root/$dir/node_modules" ] && [ ! -e "$tree/$dir/node_modules" ]; then
+      case "${OSTYPE:-}" in
+        msys*|cygwin*)
+          cmd //c mklink //J "$(cygpath -w "$tree/$dir/node_modules")" \
+            "$(cygpath -w "$root/$dir/node_modules")" >/dev/null 2>&1 \
+            || ln -s "$root/$dir/node_modules" "$tree/$dir/node_modules"
+          ;;
+        *)
+          ln -s "$root/$dir/node_modules" "$tree/$dir/node_modules"
+          ;;
+      esac
+    fi
+  done < <(git -C "$tree" ls-files -- package.json '*/package.json')
+}
+
 # Grade the pushed commit itself, in a temporary worktree of it.
 # Grading the working tree let a committed violation pass when the
 # fix existed only uncommitted, and let unrelated uncommitted work
 # block a clean push. The worktree is the exact tree being pushed.
 grade() {
-  local base="$1" sha="$2" skip="test" wt rc root
+  local base="$1" sha="$2" skip="test" rc root
   [ "${ZH_PREPUSH_TESTS:-0}" = "1" ] && skip=""
   root="$(git rev-parse --show-toplevel)"
   wt="$(mktemp -d "${TMPDIR:-/tmp}/zh-prepush.XXXXXX")" || return 1
@@ -50,10 +82,10 @@ grade() {
     rm -rf "$wt"
     return 1
   fi
-  (cd "$wt/tree" && bash "$root/scripts/zh.sh" pr --diff --base "$base" --skip "$skip" </dev/null)
+  link_node_modules "$root" "$wt/tree"
+  (cd "$wt/tree" && ZH_TOOLS_ROOT="$root" bash "$root/scripts/zh.sh" pr --diff --base "$base" --skip "$skip" </dev/null)
   rc=$?
-  git worktree remove --force "$wt/tree" 2>/dev/null
-  rm -rf "$wt"
+  cleanup
   if [ "$rc" = "127" ]; then
     echo "pre-push: zh not installed; run bash scripts/install-tools.sh. Skipping local checks (CI enforces)."
     return 0
