@@ -3,7 +3,12 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
-## Unreleased
+## 2.9.0 (in preparation)
+
+Breaking change: `zh pr-description` now fails AI-attribution
+footers in PR descriptions by default (it warned in 2.8.0).
+Set `"pr_attribution": "warn"` in `zh.json` to downgrade, or
+`"allow"` to pass them explicitly.
 
 - Enforcement gaps closed (audit 2026-12-28):
   - The agent Stop hook now blocks. It ran `zh check`, which
@@ -76,7 +81,7 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   readable, near-acyclic, real Application-to-Infrastructure
   drift visible in counts (docs/architecture.md).
 
-## 2.8.0 (in preparation)
+## 2.8.0 (2026-12-24)
 
 Carries the 2.7.0 whole-fixes set (never published on its own;
 see its section below) plus the depth-4 gap closure slices A-P.
