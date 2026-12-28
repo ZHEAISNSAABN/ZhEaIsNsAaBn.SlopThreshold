@@ -585,7 +585,8 @@ zh pr      # zh check + build + test — what CI runs
 ```
 
 Wire `zh pr` (or the copied quality workflow) into CI so the gate
-runs on every pull request. The hooks `zh adopt` installs run the
+runs on every pull request; the copied workflow does it in its
+`zh-gate` job, diff-scoped against the PR base. The hooks `zh adopt` installs run the
 same checks locally at commit and push time; CI stays the hard gate.
 
 Commit and PR messages disclose the minimum (ST-GIT-11): feature-level

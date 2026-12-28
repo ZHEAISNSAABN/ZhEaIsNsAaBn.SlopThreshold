@@ -22,7 +22,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash scripts/zh.sh check --diff --skip drift",
+            "command": "bash scripts/zh.sh hook --stop",
             "timeout": 300
           }
         ]

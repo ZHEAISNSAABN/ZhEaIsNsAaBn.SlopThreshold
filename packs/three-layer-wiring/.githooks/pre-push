@@ -1,18 +1,68 @@
 #!/usr/bin/env bash
-# Layer 2, push moment: diff-scoped check + build via zh (pre-existing
-# failures in untouched files warn, never block the push; tests stay in
-# CI by default; ZH_PREPUSH_TESTS=1 adds them). ZH_HOOKS=off skips.
+# Layer 2, push moment: check + build via zh, graded over the commits
+# being pushed. By push time the work is committed, so a plain --diff
+# (working tree vs HEAD) would grade nothing. Pre-existing failures in
+# untouched files warn, never block the push; tests stay in CI by
+# default; ZH_PREPUSH_TESTS=1 adds them. ZH_HOOKS=off skips.
 set -u
 [ "${ZH_HOOKS:-on}" = "off" ] && exit 0
-if [ "${ZH_PREPUSH_TESTS:-0}" = "1" ]; then
-  bash scripts/zh.sh pr --diff
-else
-  bash scripts/zh.sh pr --diff --skip test
-fi
-rc=$?
-if [ "$rc" = "127" ]; then
-  echo "pre-push: zh not installed; run bash scripts/install-tools.sh. Skipping local checks (CI enforces)."
-  exit 0
-fi
-[ "$rc" != "0" ] && echo "pre-push: zh check failed (exit $rc) - see FAIL lines above; ZH_HOOKS=off bypasses locally, CI still enforces." >&2
-exit "$rc"
+remote="${1:-origin}"
+empty_tree="$(git hash-object -t tree /dev/null)"
+
+# Fork point of a commit from the remote's default branch, if any.
+fork_point() {
+  local ref found
+  for ref in HEAD Dev develop main master; do
+    if found="$(git merge-base "$remote/$ref" "$1" 2>/dev/null)"; then
+      echo "$found"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Base for one pushed ref: what the remote branch already has. When the
+# default branch was merged in (or rebased onto) since, its fork point
+# is used, so commits that came from there are not graded as yours.
+push_base() {
+  local tip="$1" remote_tip="$2" fork=""
+  fork="$(fork_point "$tip")" || fork=""
+  if ! git cat-file -e "$remote_tip^{commit}" 2>/dev/null; then
+    echo "${fork:-$empty_tree}"
+  elif [ -n "$fork" ] && ! git merge-base --is-ancestor "$fork" "$remote_tip"; then
+    echo "$fork"
+  else
+    git merge-base "$remote_tip" "$tip" || echo "$empty_tree"
+  fi
+}
+
+grade() {
+  local skip="test"
+  [ "${ZH_PREPUSH_TESTS:-0}" = "1" ] && skip=""
+  bash scripts/zh.sh pr --diff --base "$1" --skip "$skip" </dev/null
+  local rc=$?
+  if [ "$rc" = "127" ]; then
+    echo "pre-push: zh not installed; run bash scripts/install-tools.sh. Skipping local checks (CI enforces)."
+    return 0
+  fi
+  [ "$rc" != "0" ] && echo "pre-push: zh check failed (exit $rc) - see FAIL lines above; ZH_HOOKS=off bypasses locally, CI still enforces." >&2
+  return "$rc"
+}
+
+head="$(git rev-parse HEAD)"
+status=0
+graded=" "
+# git feeds "<local ref> <local sha> <remote ref> <remote sha>" lines.
+while read -r _local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in refs/tags/*) continue ;; esac
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac # branch deletion
+  if [ "$local_sha" != "$head" ]; then
+    echo "pre-push: $remote_ref is not the checked-out commit; not checked locally (CI enforces)."
+    continue
+  fi
+  base="$(push_base "$local_sha" "$remote_sha")"
+  case "$graded" in *" $base "*) continue ;; esac
+  graded="$graded$base "
+  grade "$base" || status=$?
+done
+exit "$status"

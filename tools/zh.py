@@ -237,6 +237,8 @@ CHECK_CI_CONFIG_PY = "check_ci_config.py"
 CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
 CHECK_GIT_HYGIENE_PY = "check_git_hygiene.py"
 GIT_HYGIENE_SCRIPT = "git-hygiene/check_git_hygiene.py"
+HTTP_UTIL_PY = "http_util.py"
+SAFE_PATHS_PY = "safe_paths.py"
 WORKFLOWS_DIR = ".github/workflows"
 YML_GLOB = "*.yml"
 YAML_GLOB = "*.yaml"
@@ -1323,12 +1325,12 @@ def _unquote_git_path(raw):
     return raw
 
 
-def _changed_lines(staged_mode):
+def _changed_lines(staged_mode, base=None):
     """{path: {line numbers}} added/changed vs HEAD (staged) or
-    working tree vs HEAD (--diff). Untracked files count as fully
-    changed in working-tree mode."""
+    working tree vs base, default HEAD (--diff). Untracked files
+    count as fully changed in working-tree mode."""
     cmd = ["git", "-c", GIT_QUOTEPATH, "diff", "-U0", "--no-color"]
-    cmd += ["--cached"] if staged_mode else ["HEAD"]
+    cmd += ["--cached"] if staged_mode else [base or "HEAD"]
     code, out = run(cmd)
     if code != 0:
         # No HEAD yet (fresh repo): untracked files still count.
@@ -1446,12 +1448,14 @@ def check_chars(args):
         # changed files themselves. Scanning "." with an empty or
         # path-mismatched changed-lines map failed repo-wide on
         # pre-existing BOMs/smart quotes in untouched files.
-        changed = _changed_lines(False)
+        base = getattr(args, "base", None)
+        changed = _changed_lines(False, base)
         targets = sorted(name for name, lines in changed.items()
                          if lines and pathlib.Path(name).is_file())
         if not targets:
             return result("chars", "skip",
-                          "no changed files vs HEAD (diff scope)")
+                          f"no changed files vs {base or 'HEAD'} "
+                          "(diff scope)")
     else:
         targets = ["."]
     cmd, tmp, index_dir = _chars_cmd(args, script, targets)
@@ -1497,7 +1501,8 @@ def _chars_cmd(args, script, targets):
             cmd += ["--changed-lines-file", tmp]
         return cmd, tmp, index_dir
     if _diff_scope_active(args):
-        changed = _changed_lines(args.staged)
+        changed = _changed_lines(args.staged,
+                                 getattr(args, "base", None))
         # Always pass the map in diff scope: no map means whole-file
         # grading, which is exactly the repo-wide failure diff mode
         # exists to prevent.
@@ -1705,7 +1710,8 @@ def _dotnet_format_cmd(args):
     if args.staged:
         cs = [f for f in staged_files() if f.endswith(".cs")]
     elif getattr(args, "diff", False) and not args.fix:
-        cs = [f for f in _changed_lines(False) if f.endswith(".cs")]
+        cs = [f for f in _changed_lines(
+            False, getattr(args, "base", None)) if f.endswith(".cs")]
     else:
         return cmd
     if cs:
@@ -1810,7 +1816,8 @@ def _format_failure_excused(args, out, house):
     with only pre-existing/house diagnostics, house-only, or
     at/under the adopt-time baseline."""
     if _diff_scope_active(args):
-        changed = _changed_lines(args.staged)
+        changed = _changed_lines(args.staged,
+                                 getattr(args, "base", None))
         blocking, pre_existing = _classify_format_diagnostics(
             out, changed)
         blocking -= min(house, blocking)
@@ -1883,7 +1890,8 @@ def _format_prettier(args):
 def _prettier_cmd(args, root):
     """Prettier argv for one root; None when diff mode has no files."""
     if getattr(args, "diff", False) and not args.fix:
-        changed = [f for f in _changed_lines(False)
+        changed = [f for f in _changed_lines(
+            False, getattr(args, "base", None))
                    if f.rsplit(".", 1)[-1] in ("ts", "html", "scss", "json")
                    and (root == "." or f.startswith(root + "/"))]
         if not changed:
@@ -2261,6 +2269,7 @@ _VENDORED_TOOL_FILES = {
     TOOLS_ZH_PY_REL, "tools/check_characters.py",
     "tools/check_ci_config.py", "tools/check_git_hygiene.py",
     "tools/check_package_health.py", "tools/validate_guide_tags.py",
+    "tools/http_util.py", "tools/safe_paths.py",
 }
 
 
@@ -5278,7 +5287,19 @@ def check_pr_description(args):
 def check_git(args):
     """ST-GIT-04..09: tracked generated files, ignore coverage, sizes,
     executable bits, case collisions, Windows-reserved names."""
-    return check_script("git", [CHECK_GIT_HYGIENE_PY, GIT_HYGIENE_SCRIPT])
+    if not _diff_scope_active(args):
+        return check_script("git", [CHECK_GIT_HYGIENE_PY,
+                                    GIT_HYGIENE_SCRIPT], findings=True)
+    # Diff scope grades the paths the change touches: hygiene debt
+    # in untouched files warns and never blocks an unrelated change.
+    tmp = _write_temp_json(sorted(_changed_file_set(args)))
+    try:
+        return check_script("git", [CHECK_GIT_HYGIENE_PY,
+                                    GIT_HYGIENE_SCRIPT],
+                            extra=["--changed-files", tmp],
+                            findings=True)
+    finally:
+        pathlib.Path(tmp).unlink(missing_ok=True)
 
 
 # --- Agent-config security (all stacks) ---------------------------------
@@ -14386,7 +14407,42 @@ _DIFF_WHOLE_REPO_CHECKS = {
 def _changed_file_set(args):
     if getattr(args, "staged", False):
         return {name.replace("\\", "/") for name in staged_files()}
-    return set(_changed_lines(False))
+    return _changed_names(args)
+
+
+def _changed_names(args):
+    """Paths the diff touches. Unlike _changed_lines this includes
+    binary and mode-only changes, which carry no line hunks."""
+    base = getattr(args, "base", None)
+    names = set(_changed_lines(False, base))
+    code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
+                     "--name-only", "--diff-filter=d", base or "HEAD"])
+    if code == 0:
+        names.update(out.splitlines())
+    return names
+
+
+_PY_IMPORT_LINE_RE = re.compile(r"^\s*(?:import|from)\s+\w")
+
+
+def _deps_import_changed(args):
+    """True when the graded range adds or edits a Python import: an
+    undeclared import then belongs to this change even though no
+    manifest moved. Only explicit --base ranges reach this; plain
+    --diff skips deps when no manifest changed."""
+    base = getattr(args, "base", None)
+    if not base:
+        return False
+    for name, lines in _changed_lines(False, base).items():
+        path = pathlib.Path(name)
+        if path.suffix != ".py" or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8",
+                              errors="ignore").splitlines()
+        if any(_PY_IMPORT_LINE_RE.match(text[n - 1])
+               for n in lines if 0 < n <= len(text)):
+            return True
+    return False
 
 
 _DIFF_RELEVANCE_PREDICATES = {
@@ -14474,7 +14530,9 @@ def _diff_downgrade(results, args):
     for r in results:
         if (r["status"] == "fail"
                 and r["check"] in _DIFF_WHOLE_REPO_CHECKS
-                and not _diff_relevant(r["check"], changed)):
+                and not _diff_relevant(r["check"], changed)
+                and not (r["check"] == "deps"
+                         and _deps_import_changed(args))):
             out.append(result(
                 r["check"], "warn",
                 "pre-existing failure in untouched files "
@@ -14750,6 +14808,10 @@ _ADOPT_TOOL_SOURCES = [
     (CHECK_CHARACTERS_PY, [HUMAN_CHARACTERS_SCRIPT, "tools/check_characters.py", "../tools/check_characters.py"]),
     (CHECK_CI_CONFIG_PY, [CI_CONFIG_CHECK_SCRIPT, "tools/check_ci_config.py", "../tools/check_ci_config.py"]),
     (CHECK_GIT_HYGIENE_PY, [GIT_HYGIENE_SCRIPT, "tools/check_git_hygiene.py", "../tools/check_git_hygiene.py"]),
+    # Sibling modules the checkers above import: without them the
+    # vendored copies crash on import in the adopter's CI.
+    (HTTP_UTIL_PY, ["tools/http_util.py", "../tools/http_util.py"]),
+    (SAFE_PATHS_PY, ["tools/safe_paths.py", "../tools/safe_paths.py"]),
     ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
 ]
 
@@ -15536,6 +15598,8 @@ FEATURE_GROUPS = (
          f"tools/{CHECK_CHARACTERS_PY}",
          f"tools/{CHECK_CI_CONFIG_PY}",
          f"tools/{CHECK_GIT_HYGIENE_PY}",
+         f"tools/{HTTP_UTIL_PY}",
+         f"tools/{SAFE_PATHS_PY}",
          f"tools/{GITIGNORE_CATALOG_NAME}",
          "tools/ai-hooks-pack/claude-code/settings.json",
          "tools/ai-hooks-pack/codex/hooks.json",
@@ -15942,7 +16006,8 @@ def check_profile(args):
     if not copied:
         return result("profile", "skip", "no package profile adopted")
     texts = {}
-    for name in _changed_lines(getattr(args, "staged", False)):
+    for name in _changed_lines(getattr(args, "staged", False),
+                               getattr(args, "base", None)):
         path = target / name
         if path.is_file():
             texts[name] = path.read_text(encoding="utf-8",
@@ -16547,18 +16612,29 @@ def _semi_ci_content(workflow):
         "          else\n"
         "            zh types\n"
         "          fi")
+    text = text.replace(
+        "if [ -f tools/zh.py ]; then\n"
+        "            zh() { python3 tools/zh.py \"$@\"; }\n"
+        "          else\n"
+        "            python3 -m pip install --quiet "
+        "-r requirements-tools.txt\n"
+        "          fi",
+        f"python3 -m pip install --quiet {pin}")
     return text.encode()
 
 
-def _ci_entry(workflow, dst, smell):
-    if smell == "semi-smelly":
+def _ci_entry(workflow, dst, smell, pip_mode=False):
+    # Neither semi-smelly nor --pip vendors tools/, so both need
+    # the workflow that pip-installs the pinned zh.
+    if smell == "semi-smelly" or pip_mode:
         return _adopt_entry(None, dst,
                             content=_semi_ci_content(workflow),
                             group="ci-workflows")
     return _adopt_entry(workflow, dst, group="ci-workflows")
 
 
-def _plan_ci_workflows(source, entries, kind=None, smell=None):
+def _plan_ci_workflows(source, entries, kind=None, smell=None,
+                       pip_mode=False):
     workflows = source / "three-layer-wiring" / ".github" / "workflows"
     if not workflows.is_dir():
         return
@@ -16572,13 +16648,15 @@ def _plan_ci_workflows(source, entries, kind=None, smell=None):
             workflow = workflows / template
             if workflow.is_file():
                 entries.append(_ci_entry(
-                    workflow, f"{WORKFLOWS_DIR}/{dst}", smell))
+                    workflow, f"{WORKFLOWS_DIR}/{dst}", smell,
+                    pip_mode))
         return
     for workflow in sorted(workflows.iterdir()):
         if workflow.is_file() and workflow.name not in (
                 "quality-python.yml", "deps-audit-python.yml"):
             entries.append(_ci_entry(
-                workflow, f"{WORKFLOWS_DIR}/{workflow.name}", smell))
+                workflow, f"{WORKFLOWS_DIR}/{workflow.name}", smell,
+                pip_mode))
 
 
 _MYPY_INI_CONTENT = f"""# SlopThreshold Python type gate (zh types).
@@ -16597,7 +16675,7 @@ warn_redundant_casts = True
 warn_unused_configs = True
 strict_optional = True
 no_implicit_optional = True
-exclude = (?x)(^|/)(\\.venv|\\.venv-tools|build|dist)/.*|tools/(zh|check_characters|check_ci_config|check_git_hygiene|check_package_health|validate_guide_tags)\\.py$
+exclude = (?x)(^|/)(\\.venv|\\.venv-tools|build|dist)/.*|tools/(zh|check_characters|check_ci_config|check_git_hygiene|check_package_health|validate_guide_tags|http_util|safe_paths)\\.py$
 """
 
 _TYPE_EXEMPTIONS_STARTER = """# Python modules exempt from the zh types strict-on-changed pass
@@ -16814,10 +16892,33 @@ def _hook_group(hooks, event, matcher):
     return group
 
 
+# Commands earlier zh versions generated, replaced by the templates.
+_RETIRED_HOOK_COMMANDS = {
+    ("Stop", "bash scripts/zh.sh check --diff --skip drift"),
+}
+
+
+def _retire_hook_entries(hooks):
+    """Drop exact retired zh commands so an upgrade does not leave
+    the old hook running beside its replacement."""
+    changes = []
+    for event, command in sorted(_RETIRED_HOOK_COMMANDS):
+        groups = hooks.get(event) or []
+        for group in groups:
+            entries = group.get("hooks") or []
+            kept = [h for h in entries if h.get("command") != command]
+            if len(kept) != len(entries):
+                group["hooks"] = kept
+                changes.append(f"retired {event} hook: {command}")
+        if groups:
+            hooks[event] = [g for g in groups if g.get("hooks")]
+    return changes
+
+
 def _ensure_hook_entries(data, required):
     """Add/refresh required zh hook commands; adopter entries untouched."""
-    changes = []
     hooks = data.setdefault("hooks", {})
+    changes = _retire_hook_entries(hooks)
     for event, matcher, command, timeout in required:
         group = _hook_group(hooks, event, matcher)
         entries = group.setdefault("hooks", [])
@@ -17193,7 +17294,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_ai_pack(entries)
     if on("ci-workflows"):
         _plan_ci_workflows(source, entries, kind=kind,
-                           smell=selection["smell"] if selection else None)
+                           smell=selection["smell"] if selection else None,
+                           pip_mode=pip_mode)
     _plan_gate_configs(entries, on, target=target, notes=notes)
     if profiles:
         _plan_profiles(entries, profiles)
@@ -19139,6 +19241,54 @@ def _report_hook_findings(findings):
     print("SlopThreshold hook: fix these findings before continuing.", file=sys.stderr)
     for f in findings:
         print(f, file=sys.stderr)
+
+
+_STOP_HOOK_SKIP = ("drift",)
+
+
+def _stop_hook_payload():
+    """The Stop event JSON on stdin; {} when absent or malformed."""
+    if sys.stdin is None or sys.stdin.isatty():
+        return {}
+    try:
+        payload = json.load(sys.stdin)
+    except (ValueError, OSError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def stop_hook():
+    """AI-agent Stop hook: the diff-scoped check with hook exit codes.
+
+    `zh check` exits 1 on failure, which Claude Code and Codex treat
+    as a non-blocking hook error, so the agent stopped anyway. Here
+    exit 2 plus stderr sends it back to work. When the turn was
+    already continued by a Stop hook (stop_hook_active) the findings
+    are reported without blocking again: a finding the agent cannot
+    fix must not loop forever, and git hooks and CI still gate it.
+    stdout stays empty or JSON, as the Codex Stop contract requires."""
+    payload = _stop_hook_payload()
+    args = _build_parser().parse_args(
+        ["check", "--diff", "--skip", ",".join(_STOP_HOOK_SKIP)])
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            code = _dispatch(args)
+    except Exception as exc:  # never fail silently inside a hook
+        print(f"SlopThreshold stop hook: check crashed ({exc!r}); "
+              "run zh doctor to diagnose.", file=sys.stderr)
+        code = 2
+    if code == 0:
+        return 0
+    if payload.get("stop_hook_active") is True:
+        print(json.dumps({"systemMessage":
+                          "SlopThreshold: zh check --diff still fails "
+                          "after one forced fix round; run it to see "
+                          "the findings. Commit hooks and CI will "
+                          "still block them."}))
+        return 0
+    print("SlopThreshold: fix the FAIL lines above before finishing.",
+          file=sys.stderr)
+    return 2
 
 
 def hook(args):
@@ -21621,6 +21771,7 @@ def _build_parser():
     ap.add_argument("--only", help="comma-separated subset for composites")
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
     ap.add_argument("--context", action="store_true", help="hook: print applicable guide rules instead of checking")
+    ap.add_argument("--stop", action="store_true", help="hook: agent Stop event - diff-scoped check, exit 2 sends the agent back to work")
     ap.add_argument("--pip", action="store_true", help="adopt: pin slopthreshold in requirements-tools.txt instead of copying tools/")
     ap.add_argument("--plan", action="store_true", help="adopt: print feature groups and the file plan (new/merge/conflict) and write nothing")
     ap.add_argument("--template", choices=list(ADOPT_TEMPLATES), help="adopt: feature-group preset (stealth|minimal|full); non-interactive agent path")
@@ -21722,6 +21873,8 @@ def main(argv=None):
               "running with empty config; exemptions and profiles are "
               "not applying. Fix zh.json or run zh doctor.", file=sys.stderr)
     if argv and argv[0] == "hook":
+        if "--stop" in argv:
+            return stop_hook()
         return hook(_hook_args_from_argv(argv))
     args = _build_parser().parse_args(argv)
     return _dispatch(args)

@@ -5,6 +5,31 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- Enforcement gaps closed (audit 2026-12-28):
+  - The agent Stop hook now blocks. It ran `zh check`, which
+    exits 1, and agents treat only exit 2 as blocking. The wiring
+    calls the new `zh hook --stop`: exit 2 with findings on
+    stderr, once per turn (`stop_hook_active` reports without
+    blocking again, so an unfixable finding cannot loop).
+    `zh hooks install` and `zh adopt` retire the old command.
+  - Pre-push grades the commits being pushed. `zh pr --diff`
+    compared the working tree with HEAD, so committed violations
+    were reported as pre-existing. The hook now passes the
+    remote's commit (or the fork point) as `--base`, and
+    `--diff --base <ref>` scopes chars, format, profile and the
+    pre-existing downgrade to that range as well. A new
+    undeclared import in the range fails `zh deps`.
+  - Generated CI runs the gate: a `zh-gate` job runs
+    `zh pr --diff` against the PR base or previous push, and the
+    Python workflow gains the gitleaks job. `zh adopt --pip`
+    workflows pip-install zh instead of calling an absent
+    `tools/` folder.
+  - `check_git_hygiene.py` ships in the PyPI package, so `zh git`
+    runs instead of skipping. In diff scope only touched paths
+    fail; other hygiene debt warns.
+  - Vendored adopts copy `http_util.py` and `safe_paths.py`, and
+    the tag validator finds `tools/GENERALIZED_STYLE_GUIDE.md`,
+    so the generated health and tag steps no longer crash.
 - Health/deps diff scoping (consumer feedback 2026-12-27, zh
   2.8.0): on Windows, nested pin-file paths discovered with
   backslash separators made `git show HEAD:<path>` fail, so the
