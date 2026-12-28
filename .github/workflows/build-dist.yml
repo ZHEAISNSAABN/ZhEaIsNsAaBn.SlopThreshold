@@ -1,8 +1,8 @@
 name: Build dist (reusable)
 
-# SLSA Build L3 pattern (ST-CI-11): checkout, build, and provenance
+# SLSA Build L2 today (ST-CI-11): checkout, build, and provenance
 # attestation run inside this reusable workflow, isolated from the
-# calling workflow. The Sigstore certificate names this workflow as the
+# calling workflow. See docs/security.md for the L3 gap. The Sigstore certificate names this workflow as the
 # signer, so consumers can pin it:
 #   gh attestation verify <file> --repo ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold \
 #     --signer-workflow ZHEAISNSAABN/ZhEaIsNsAaBn.SlopThreshold/.github/workflows/build-dist.yml

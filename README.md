@@ -49,8 +49,8 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
 Build reports and gate evidence:
 https://hassanragai.dev/BuildReports/slopthreshold/
 
-> **Status:** 2.8.0 is the live release on PyPI. 2.9.0 is in
-> preparation on Dev: enforcement fixes (hooks, pre-push and
+> **Status:** 2.9.0 is the live release on PyPI (2026-12-28):
+> enforcement fixes (hooks, pre-push and
 > generated CI actually block), the Windows health/deps
 > diff-scoping fix, and `zh arch` namespace-drift grading.
 > Breaking change in 2.9.0: `zh pr-description` fails
@@ -77,7 +77,7 @@ https://hassanragai.dev/BuildReports/slopthreshold/
    Swap `-s slopthreshold-review` for your edition.
 3. **Run your first review:** open your AI tool in the repo and ask
    "Review this pull request with SlopThreshold."
-4. **Install the `zh` CLI** (2.9.0 in preparation; 2.8.0 live). Bootstrap once, then plain
+4. **Install the `zh` CLI** (2.9.0 live on PyPI). Bootstrap once, then plain
    `zh` works anywhere:
 
    ```bash
