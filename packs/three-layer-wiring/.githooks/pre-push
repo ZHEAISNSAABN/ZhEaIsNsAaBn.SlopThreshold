@@ -36,11 +36,83 @@ push_base() {
   fi
 }
 
+wt=""
+links=()
+
+is_windows() {
+  case "${OSTYPE:-}" in msys*|cygwin*) return 0 ;; *) return 1 ;; esac
+}
+
+# Remove a linked node_modules, never its target. Plain rmdir on a
+# junction drops the link only.
+unlink_dir() {
+  if is_windows; then
+    cmd //c rmdir "$(cygpath -w "$1")" >/dev/null 2>&1
+  else
+    rm -f "$1"
+  fi
+  [ ! -e "$1" ] && [ ! -L "$1" ]
+}
+
+# Links go first: Git for Windows before 2.54 follows junctions in
+# `git worktree remove` and would empty the real node_modules. If one
+# cannot be removed, leave the worktree rather than risk the target.
+cleanup() {
+  [ -n "$wt" ] || return 0
+  local link
+  for link in ${links[@]+"${links[@]}"}; do
+    if ! unlink_dir "$link"; then
+      echo "pre-push: could not unlink $link; left $wt in place. Remove that link before deleting the folder." >&2
+      wt=""
+      return 0
+    fi
+  done
+  links=()
+  git worktree remove --force "$wt/tree" 2>/dev/null
+  rm -rf "$wt"
+  wt=""
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# Installed packages are untracked, so the worktree has none: link
+# them, or eslint and tsc are skipped instead of run. Git Bash
+# ln -s copies by default, so Windows gets a junction instead.
+link_node_modules() {
+  local root="$1" tree="$2" manifest dir
+  while IFS= read -r manifest; do
+    dir="$(dirname "$manifest")"
+    if [ -d "$root/$dir/node_modules" ] && [ ! -e "$tree/$dir/node_modules" ]; then
+      links+=("$tree/$dir/node_modules")
+      if is_windows; then
+        cmd //c mklink //J "$(cygpath -w "$tree/$dir/node_modules")" \
+          "$(cygpath -w "$root/$dir/node_modules")" >/dev/null 2>&1 \
+          || echo "pre-push: could not link $dir/node_modules; frontend checks may be skipped (CI enforces)." >&2
+      else
+        ln -s "$root/$dir/node_modules" "$tree/$dir/node_modules"
+      fi
+    fi
+  done < <(git -C "$tree" ls-files -- package.json '*/package.json')
+}
+
+# Grade the pushed commit itself, in a temporary worktree of it.
+# Grading the working tree let a committed violation pass when the
+# fix existed only uncommitted, and let unrelated uncommitted work
+# block a clean push. The worktree is the exact tree being pushed.
 grade() {
-  local skip="test"
+  local base="$1" sha="$2" skip="test" rc root
   [ "${ZH_PREPUSH_TESTS:-0}" = "1" ] && skip=""
-  bash scripts/zh.sh pr --diff --base "$1" --skip "$skip" </dev/null
-  local rc=$?
+  root="$(git rev-parse --show-toplevel)"
+  wt="$(mktemp -d "${TMPDIR:-/tmp}/zh-prepush.XXXXXX")" || return 1
+  if ! git worktree add --detach -q "$wt/tree" "$sha" 2>/dev/null; then
+    echo "pre-push: could not check out $sha for grading; CI still enforces." >&2
+    rm -rf "$wt"
+    return 1
+  fi
+  link_node_modules "$root" "$wt/tree"
+  (cd "$wt/tree" && ZH_TOOLS_ROOT="$root" bash "$root/scripts/zh.sh" pr --diff --base "$base" --skip "$skip" </dev/null)
+  rc=$?
+  cleanup
   if [ "$rc" = "127" ]; then
     echo "pre-push: zh not installed; run bash scripts/install-tools.sh. Skipping local checks (CI enforces)."
     return 0
@@ -49,20 +121,15 @@ grade() {
   return "$rc"
 }
 
-head="$(git rev-parse HEAD)"
 status=0
 graded=" "
 # git feeds "<local ref> <local sha> <remote ref> <remote sha>" lines.
 while read -r _local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in refs/tags/*) continue ;; esac
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac # branch deletion
-  if [ "$local_sha" != "$head" ]; then
-    echo "pre-push: $remote_ref is not the checked-out commit; not checked locally (CI enforces)."
-    continue
-  fi
   base="$(push_base "$local_sha" "$remote_sha")"
-  case "$graded" in *" $base "*) continue ;; esac
-  graded="$graded$base "
-  grade "$base" || status=$?
+  case "$graded" in *" $base:$local_sha "*) continue ;; esac
+  graded="$graded$base:$local_sha "
+  grade "$base" "$local_sha" || status=$?
 done
 exit "$status"

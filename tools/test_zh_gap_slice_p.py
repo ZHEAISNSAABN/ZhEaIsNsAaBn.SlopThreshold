@@ -151,19 +151,19 @@ class PrDescriptionTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return str(path)
 
-    def test_footer_warns_by_default_blocks_when_configured(self):
+    def test_footer_blocks_by_default_warns_when_configured(self):
         with tempfile.TemporaryDirectory() as tmp:
             body = self._body_file(
                 tmp, "Summary.\n\n\U0001F916 Generated with Claude Code\n")
             args = _args(command="pr-description", kind=body)
             with mock.patch.dict(zh.ZH_CONFIG, {}, clear=True):
                 res = zh.check_pr_description(args)
-                self.assertEqual(res["status"], "warn")
+                self.assertEqual(res["status"], "fail")
                 self.assertIn("ST-GIT-10", res["detail"])
             with mock.patch.dict(zh.ZH_CONFIG,
-                                 {"pr_attribution": "block"}):
+                                 {"pr_attribution": "warn"}):
                 res = zh.check_pr_description(args)
-                self.assertEqual(res["status"], "fail")
+                self.assertEqual(res["status"], "warn")
             with mock.patch.dict(zh.ZH_CONFIG,
                                  {"pr_attribution": "allow"}):
                 res = zh.check_pr_description(args)
