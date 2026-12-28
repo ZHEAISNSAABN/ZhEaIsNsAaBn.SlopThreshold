@@ -233,9 +233,9 @@ class PrePushTests(RepoCase):
             "name": "demo", "version": "0.1.0", "private": True,
             "scripts": {"typecheck": "tsc --noEmit"},
             "devDependencies": {"eslint": "9.0.0",
-                                "typescript": "5.0.0"}}))
+                                "typescript": "5.0.0"}}) + "\n")
         self.write("tsconfig.json", json.dumps(
-            {"compilerOptions": {"strict": True}}))
+            {"compilerOptions": {"strict": True}}) + "\n")
         self.write("eslint.config.mjs", "export default [];\n")
         self.write("src/app.ts", "export const x: number = 1;\n")
         self.commit("feat: frontend")
@@ -248,8 +248,9 @@ class PrePushTests(RepoCase):
             stub.chmod(0o755)
         code, out = self.push("Dev")
         self.assertNotEqual(code, 0, out)
-        self.assertIn("stub-eslint-failed", out)
-        self.assertIn("stub-tsc-failed", out)
+        self.assertIn("FAIL lint", out)
+        self.assertIn("FAIL build", out)
+        self.assertIn("FAIL types", out)
 
     def test_no_leftover_worktree_after_a_push(self):
         self.write("src/ok.py", '"""Ok."""\n')
