@@ -5,6 +5,16 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
 ## Unreleased
 
+- Health/deps diff scoping (consumer feedback 2026-12-27, zh
+  2.8.0): on Windows, nested pin-file paths discovered with
+  backslash separators made `git show HEAD:<path>` fail, so the
+  base read as empty and health graded every pin as changed
+  (timing out) while deps admitted every package as new, on a
+  diff that touched no manifest. Discovered paths are now
+  forward-slash repo paths at every git boundary, and plain
+  `zh check --diff` skips health/deps with a named reason when
+  no manifest file changed vs HEAD. Explicit `--base` ranges,
+  `--full`, staged, and whole-repo runs grade as before.
 - `zh arch` namespace-drift extension (opt-in, same declared
   rules): C# global usings (`global using` in code and MSBuild
   `<Using Include>`) now apply to every file in their project
