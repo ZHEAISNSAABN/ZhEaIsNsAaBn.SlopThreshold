@@ -118,11 +118,12 @@ class LintRuffTests(unittest.TestCase):
         with mock.patch.object(zh, "_lint_files", return_value=[]):
             self.assertIsNone(zh._lint_ruff(self._args(), []))
 
-    def test_ruff_missing_skips(self):
+    def test_ruff_missing_warns_entry_not_silent_skip(self):
         with mock.patch.object(zh, "_lint_files", return_value=["tools/x.py"]), \
              mock.patch.object(zh.shutil, "which", return_value=None), \
              mock.patch.object(zh, "_module_available", return_value=False):
-            self.assertIsNone(zh._lint_ruff(self._args(), []))
+            self.assertEqual(zh._lint_ruff(self._args(), []),
+                             ("ruff-not-installed", 0))
 
     def test_clean_passes(self):
         with mock.patch.object(zh, "_lint_files", return_value=["tools/x.py"]), \
@@ -650,10 +651,11 @@ class CoverageGapTests(unittest.TestCase):
         (root / ".editorconfig").write_text(
             "[*.cs]\ndotnet_diagnostic.CS1591.severity = error\n",
             encoding="utf-8")
-        with mock.patch.object(zh.shutil, "which", return_value=None):
+        with mock.patch.object(zh, "_dotnet_exe", return_value=None):
             row = zh._doctor_enforcement_row()
         self.assertEqual(row["status"], "skip")
-        self.assertIn("dotnet not installed", row["detail"])
+        self.assertIn("dotnet not found on PATH or in ~/.dotnet",
+                      row["detail"])
 
     def test_enforcement_skips_unreachable_section(self):
         root = self._repo()
