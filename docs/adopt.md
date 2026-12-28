@@ -634,7 +634,14 @@ Small-item truths: punctuation of a declared language (the Arabic
 comma in an Arabic string) is language, not a typographic finding;
 a missing scanner (gitleaks, actionlint, hadolint) skips with its
 install hint, never silently; `zh lint` targets Python roots that
-exist; generated-code exemptions ignore folder casing (`Migrations/`
+exist, surfaces its findings in the result detail (capped in
+composites), warns loudly when a configured linter cannot run
+locally, and grandfathers pre-existing ruff debt through the
+baseline (`counts.ruff` recorded at adopt, or per-file/per-rule
+`zh baseline add ruff <file> <rule> <count> --reason "..."`);
+dotnet is discovered in `~/.dotnet` when it is not on PATH;
+generated-code exemptions ignore folder casing (`Migrations/`
 counts); stealth-local ignored agent files are excluded from
-`zh agent-config`; generated CI never runs `zh doctor` (doctor
-grades local wiring, CI runs the gates).
+`zh agent-config`, and `zh doctor` grades the same agent-config
+standing verdict as the check; generated CI never runs
+`zh doctor` (doctor grades local wiring, CI runs the gates).

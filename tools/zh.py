@@ -19,7 +19,12 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh drift       Sonar profile vs editorconfig severity drift
   zh metrics     Sonar repeat-mining report
   zh format      formatting verify (dotnet format / prettier)
-  zh lint        eslint / stylelint / hadolint / actionlint
+  zh lint        eslint / stylelint / ruff / hadolint / actionlint;
+                 findings ride the result detail (capped in
+                 composites), a configured linter that cannot run
+                 locally warns loudly instead of skipping, and
+                 pre-existing ruff debt is grandfathered by the
+                 baseline (counts.ruff / zh baseline add ruff ...)
   zh secrets     gitleaks scan
   zh build       build what the repo contains
   zh test        run the repo's tests
@@ -318,6 +323,28 @@ def _windows_shim_cmd(resolved, rest):
     return [comspec, "/c", resolved, *rest]
 
 
+def _dotnet_home_exe():
+    """~/.dotnet/dotnet(.exe) when present and executable, else None.
+
+    The dotnet-install script's default per-user location is not on
+    PATH until the shell profile adds it, so a machine can have a
+    working SDK that every PATH probe calls "not installed"."""
+    names = ("dotnet.exe", "dotnet") if os.name == "nt" else ("dotnet",)
+    for name in names:
+        candidate = pathlib.Path.home() / ".dotnet" / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _dotnet_exe():
+    """How to invoke dotnet: "dotnet" on PATH, the ~/.dotnet path
+    off PATH, or None when no SDK is discoverable either way."""
+    if shutil.which("dotnet"):
+        return "dotnet"
+    return _dotnet_home_exe()
+
+
 def _resolve_cmd(cmd):
     """Resolve a bare tool name to its PATH entry; wrap Windows shims."""
     if not cmd:
@@ -329,6 +356,8 @@ def _resolve_cmd(cmd):
         return cmd
     resolved = shutil.which(name)
     if not resolved:
+        if name == "dotnet" and _dotnet_home_exe():
+            return [_dotnet_home_exe(), *cmd[1:]]
         return cmd
     if os.name == "nt" and resolved.lower().endswith((".cmd", ".bat")):
         return _windows_shim_cmd(resolved, cmd[1:])
@@ -1118,6 +1147,7 @@ _INSTALL_HINTS = {
     "shellcheck": "install: https://www.shellcheck.net",
     "hadolint": "install: https://github.com/hadolint/hadolint#install",
     "semgrep": "install: pip install semgrep",
+    "ruff": "install: pip install ruff",
 }
 
 
@@ -1685,6 +1715,8 @@ def _required_dotnet_major(root="."):
 
 
 def _installed_dotnet_majors():
+    if not _dotnet_exe():
+        return []
     code, out = run(["dotnet", "--list-sdks"])
     if code != 0:
         return []
@@ -1846,8 +1878,9 @@ def _format_failure_excused(args, out, house):
 def _format_dotnet(args):
     if not _has_dotnet_project():
         return None
-    if not shutil.which("dotnet"):
-        print("format: dotnet is not installed, so the .NET format "
+    if not _dotnet_exe():
+        print("format: dotnet not found on PATH or in ~/.dotnet, "
+              "so the .NET format "
               "gate did not run; CI will grade it - install the "
               "SDK to see the verdict locally")
         return ("dotnet-format-not-installed", 0)
@@ -1930,9 +1963,32 @@ def _check_format(args):
     warned = [n for n, _c in entries if n.endswith("-not-installed")]
     if warned:
         return result("format", "warn",
-                      "dotnet not installed; format gate did not run "
-                      "locally, CI grades it")
+                      "dotnet not found on PATH or in ~/.dotnet; "
+                      "format gate did not run locally, CI grades it")
     return result("format", "pass", "clean")
+
+
+class _LintEntry(tuple):
+    """(name, code) plus finding lines. A tuple subclass so existing
+    (name, code) unpacking/equality keeps working, while check_lint
+    can surface the findings in the result detail - the only carrier
+    composites, --json and SARIF ever see. Printing findings as a
+    side effect (the old ruff path) lost them in every one of those
+    and polluted --json stdout."""
+
+    def __new__(cls, name, code, findings=()):
+        entry = super().__new__(cls, (name, code))
+        entry.findings = tuple(findings)
+        return entry
+
+
+_LINT_COMPOSITE_CAP = 20
+_RUFF_FINDING_RE = re.compile(
+    r"^(.+?):(\d+):(\d+): ([A-Z]+\d+)\b", re.MULTILINE)
+
+
+def _lint_findings(out):
+    return [line.strip() for line in out.splitlines() if line.strip()]
 
 
 def _node_linter_ready(config_glob, root="."):
@@ -1941,6 +1997,20 @@ def _node_linter_ready(config_glob, root="."):
     if not list(pathlib.Path(root).glob(config_glob)):
         return False
     return (pathlib.Path(root) / "node_modules").is_dir()
+
+
+def _node_linter_blocker(config_glob, root="."):
+    """Why a configured node linter cannot run here, or "" when it
+    can / is not configured. A configured linter that silently does
+    not run is a false green locally, so the caller warns loudly."""
+    if not list(pathlib.Path(root).glob(config_glob)):
+        return ""
+    if not shutil.which("npx"):
+        return "npx not found (install Node.js)"
+    if not (pathlib.Path(root) / "node_modules").is_dir():
+        where = "" if root == "." else f" in {root}"
+        return f"node_modules missing (run npm ci{where} first)"
+    return ""
 
 
 def _lint_files(args, staged, extensions, default, root="."):
@@ -1957,30 +2027,42 @@ def _lint_files(args, staged, extensions, default, root="."):
     return files
 
 
-def _lint_eslint(args, staged):
+def _lint_node_tool(args, staged, tool, config_glob, extensions,
+                    default, argv):
     entries = []
     for root in _node_app_roots():
-        if not _node_linter_ready("eslint.config.*", root):
-            continue
-        files = _lint_files(args, staged, (".ts", HTML_SUFFIX), ["."], root)
+        files = _lint_files(args, staged, extensions, default, root)
         if not files:
             continue
-        code, _ = run(["npx", "eslint", "--max-warnings=0", *files], cwd=root)
-        entries.append((_root_label("eslint", root), code))
+        blocker = _node_linter_blocker(config_glob, root)
+        if blocker:
+            label = _root_label(tool, root)
+            entries.append(_LintEntry(
+                f"{label}-not-installed", 0,
+                [f"{label} is configured but did not run "
+                 f"locally: {blocker}"]))
+            continue
+        if not _node_linter_ready(config_glob, root):
+            continue
+        code, out = run([*argv, *files], cwd=root)
+        entries.append(_LintEntry(
+            _root_label(tool, root), code,
+            _lint_findings(out) if code else ()))
     return entries
+
+
+def _lint_eslint(args, staged):
+    return _lint_node_tool(
+        args, staged, "eslint", "eslint.config.*",
+        (".ts", HTML_SUFFIX), ["."],
+        ["npx", "eslint", "--max-warnings=0"])
 
 
 def _lint_stylelint(args, staged):
-    entries = []
-    for root in _node_app_roots():
-        if not _node_linter_ready(".stylelintrc*", root):
-            continue
-        files = _lint_files(args, staged, (".scss", ".css"), ["src/**/*.scss"], root)
-        if not files:
-            continue
-        code, _ = run(["npx", "stylelint", *files], cwd=root)
-        entries.append((_root_label("stylelint", root), code))
-    return entries
+    return _lint_node_tool(
+        args, staged, "stylelint", ".stylelintrc*",
+        (".scss", ".css"), ["src/**/*.scss"],
+        ["npx", "stylelint"])
 
 
 def _lint_actionlint():
@@ -1988,8 +2070,9 @@ def _lint_actionlint():
         return None
     if not shutil.which("actionlint"):
         return ("actionlint-not-installed", 0)
-    code, _ = run(["actionlint"])
-    return ("actionlint", code)
+    code, out = run(["actionlint"])
+    return _LintEntry("actionlint", code,
+                      _lint_findings(out) if code else ())
 
 
 def _lint_hadolint():
@@ -1998,32 +2081,96 @@ def _lint_hadolint():
         return None
     if not shutil.which("hadolint"):
         return ("hadolint-not-installed", 0)
-    code, _ = run(["hadolint", "--config", HADOLINT_CONFIG, *dockerfiles])
-    return ("hadolint", code)
+    code, out = run(["hadolint", "--config", HADOLINT_CONFIG, *dockerfiles])
+    return _LintEntry("hadolint", code,
+                      _lint_findings(out) if code else ())
 
 
-def _ruff_targets():
-    """Existing Python roots; never a nonexistent default path."""
+def _ruff_targets(root="."):
+    """Existing Python roots under root; never a nonexistent path."""
+    base = pathlib.Path(root)
     roots = [d for d in ("tools", "src", "tests", "test")
-             if pathlib.Path(d).is_dir()
-             and any(pathlib.Path(d).rglob("*.py"))]
+             if (base / d).is_dir()
+             and any((base / d).rglob("*.py"))]
     if roots:
         return roots
-    if any(pathlib.Path().glob("*.py")):
+    if any(base.glob("*.py")):
         return ["."]
     return []
+
+
+def _ruff_available():
+    return bool(shutil.which("ruff") or _module_available("ruff"))
+
+
+def _ruff_groups(out):
+    """Counter of (file, rule) from concise ruff output."""
+    groups = Counter()
+    for match in _RUFF_FINDING_RE.finditer(out):
+        groups[(match.group(1).replace("\\", "/"),
+                match.group(4))] += 1
+    return groups
+
+
+def _ruff_baseline_total():
+    """Recorded ruff baseline size, or None when none recorded."""
+    count = _load_baseline().get("ruff")
+    if isinstance(count, int) and not isinstance(count, bool):
+        return count
+    entries = [e for e in _baseline_entries()
+               if e.get("check") == "ruff"
+               and isinstance(e.get("count"), int)
+               and not isinstance(e.get("count"), bool)]
+    return sum(e["count"] for e in entries) if entries else None
+
+
+def _ruff_baseline_covers(groups, total):
+    """True when pre-existing ruff debt is grandfathered: either the
+    whole-repo counts.ruff baseline, or per-file/per-rule entries
+    covering every group (debt cannot move between files/rules)."""
+    count = _load_baseline().get("ruff")
+    if isinstance(count, int) and not isinstance(count, bool):
+        return total <= count
+    if not any(e.get("check") == "ruff"
+               for e in _baseline_entries()):
+        return False
+    return all(_baseline_entry_covers("ruff", file, rule, n)
+               for (file, rule), n in groups.items())
 
 
 def _lint_ruff(args, staged):
     files = _lint_files(args, staged, (".py",), _ruff_targets())
     if not files:
         return None
-    if not (shutil.which("ruff") or _module_available("ruff")):
-        return None
-    code, out = run([sys.executable, "-m", "ruff", "check", *files])
-    if code != 0 and out:
-        print(out)
-    return ("ruff", code)
+    if not _ruff_available():
+        return ("ruff-not-installed", 0)
+    code, out = run([sys.executable, "-m", "ruff", "check",
+                     "--output-format=concise", *files])
+    if code == 0:
+        return ("ruff", 0)
+    findings = _lint_findings(out)
+    groups = _ruff_groups(out)
+    total = sum(groups.values())
+    # Baseline grandfathering is a whole-repo verdict: a staged
+    # subset under the whole-repo count could still be new debt.
+    if total and not args.staged and _ruff_baseline_covers(
+            groups, total):
+        return _LintEntry("ruff", 0, [
+            f"{total} ruff finding(s) at/under the baseline "
+            f"({BASELINE_REL}), not blocking; growth fails"])
+    if total and not args.staged:
+        recorded = _ruff_baseline_total()
+        if recorded is not None:
+            findings.insert(0, f"ruff baseline exceeded: {total} "
+                               f"finding(s) vs baseline {recorded} "
+                               f"({BASELINE_REL})")
+        else:
+            findings.append(
+                "pre-existing ruff debt can be grandfathered: "
+                "zh baseline add ruff <file> <rule> <count> "
+                "--reason \"why\" (per file/rule), or zh adopt "
+                "--force re-baselines; new findings must be fixed")
+    return _LintEntry("ruff", code, findings)
 
 
 def _module_available(name):
@@ -2038,6 +2185,38 @@ def _lint_skip_hint():
     return "no linters apply"
 
 
+def _lint_detail(entries, cap):
+    """Finding lines prefixed by tool, capped at cap lines total
+    (None = uncapped, the granular zh lint run)."""
+    lines = [f"{name}: {line}" for entry in entries
+             for name in [entry[0]]
+             for line in getattr(entry, "findings", ())]
+    if cap is not None and len(lines) > cap:
+        hidden = len(lines) - cap
+        lines = [*lines[:cap],
+            f"... and {hidden} more lint finding(s) "
+            "(zh lint shows the full list)"]
+    return lines
+
+
+def _lint_missing_result(missing):
+    details = []
+    for entry in missing:
+        notes = getattr(entry, "findings", ())
+        if notes:
+            details.extend(notes)
+        else:
+            tool = entry[0].removesuffix("-not-installed")
+            details.append(_not_checked_detail(
+                tool, tool, f"{tool} lint"))
+    return result(
+        "lint", "warn",
+        "WARNING: lint did not run locally for "
+        + ", ".join(e[0].removesuffix("-not-installed")
+                    for e in missing)
+        + " - " + "; ".join(details))
+
+
 def check_lint(args):
     staged = staged_files() if args.staged else []
     ran = []
@@ -2047,18 +2226,33 @@ def check_lint(args):
         if entry is not None:
             ran.append(entry)
     if not ran:
-        return result("lint", "skip", _lint_skip_hint())
-    failed = [n for n, c in ran if c != 0]
+        hint = _lint_skip_hint()
+        if hint != "no linters apply":
+            return result(
+                "lint", "warn",
+                "WARNING: lint did NOT run locally - "
+                f"{hint}; the lint gate is unchecked on this "
+                "machine (CI grades it)")
+        return result("lint", "skip", hint)
+    failed = [entry for entry in ran if entry[1] != 0]
     if failed:
-        return result("lint", "fail", ", ".join(failed))
-    missing = [n.removesuffix("-not-installed") for n, _c in ran
-               if n.endswith("-not-installed")]
+        cap = (_LINT_COMPOSITE_CAP
+               if getattr(args, "composite", False) else None)
+        detail = ", ".join(name for name, _c in failed) + " failed"
+        lines = _lint_detail(failed, cap)
+        if lines:
+            detail += ":\n" + "\n".join(lines)
+        return result("lint", "fail", detail)
+    missing = [entry for entry in ran
+               if entry[0].endswith("-not-installed")]
     if missing:
-        details = "; ".join(
-            _not_checked_detail(tool, tool, f"{tool} lint")
-            for tool in missing)
-        return result("lint", "warn", details)
-    return result("lint", "pass", "clean")
+        return _lint_missing_result(missing)
+    notes = _lint_detail(
+        [entry for entry in ran if getattr(entry, "findings", ())],
+        _LINT_COMPOSITE_CAP
+        if getattr(args, "composite", False) else None)
+    return result("lint", "pass",
+                  "; ".join(notes) if notes else "clean")
 
 
 def check_secrets(args):
@@ -2095,7 +2289,7 @@ def _npm_build_result(roots):
 
 
 def check_build():
-    if shutil.which("dotnet") and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
+    if _dotnet_exe() and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "build"])
         return result("build", "pass" if code == 0 else "fail", "dotnet build")
     roots = _node_app_roots()
@@ -2105,7 +2299,7 @@ def check_build():
 
 
 def check_test():
-    if shutil.which("dotnet") and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
+    if _dotnet_exe() and (list(pathlib.Path().glob(SLN_GLOB)) or list(pathlib.Path().glob(CSPROJ_GLOB))):
         code, _ = run(["dotnet", "test"])
         return result("test", "pass" if code == 0 else "fail", "dotnet test")
     if _is_python_repo() and any(pathlib.Path().rglob("test_*.py")):
@@ -5774,21 +5968,21 @@ def _standing_agent_audit():
     return problems, warnings
 
 
-def check_agent_config(args):
-    """Agent-config security: hidden instructions fail; execution-
-    surface changes vs the base ref warn by name for owner review."""
+def _agent_config_scope():
+    """(files, stealth): the one file set both zh agent-config and
+    zh doctor grade - stealth-local ignored files excluded in both,
+    so doctor can never pass what the check fails (or vice versa)
+    by scanning a different set."""
     all_files = _agent_config_files()
     stealth = _stealth_local_files(all_files)
-    files = [f for f in all_files if f not in stealth]
-    if not files:
-        return result("agent-config", "skip",
-                      "no agent config present (no AGENTS.md, "
-                      "CLAUDE.md, .mcp.json, .claude/, .codex/, "
-                      ".cursor/ or skills/**/SKILL.md)")
-    if not _staged_relevant(args, _agent_relevant):
-        return result("agent-config", "skip",
-                      "no agent-config file staged (whole-repo "
-                      "zh check still grades agent-config)")
+    return [f for f in all_files if f not in stealth], stealth
+
+
+def _agent_standing_problems(files):
+    """(problems, warnings) from the standing state alone: hidden
+    instructions in the scanned files plus the standing audit.
+    Shared by check and doctor; the check adds diff-vs-base
+    warnings on top, doctor adds CODEOWNERS coverage."""
     problems = []
     for rel in files:
         try:
@@ -5800,9 +5994,33 @@ def check_agent_config(args):
         if not _agent_allowlisted(rel):
             problems += _invisible_findings(rel, text)
         problems += _instruction_comment_findings(rel, text)
-    base, degraded = _effective_base(args)
     audit_problems, audit_warnings = _standing_agent_audit()
-    problems += audit_problems
+    return problems + audit_problems, audit_warnings
+
+
+def _agent_status(problems, warnings):
+    """One verdict vocabulary for check and doctor: problems fail,
+    owner-review warnings warn (non-blocking), else pass."""
+    if problems:
+        return "fail"
+    return "warn" if warnings else "pass"
+
+
+def check_agent_config(args):
+    """Agent-config security: hidden instructions fail; execution-
+    surface changes vs the base ref warn by name for owner review."""
+    files, stealth = _agent_config_scope()
+    if not files:
+        return result("agent-config", "skip",
+                      "no agent config present (no AGENTS.md, "
+                      "CLAUDE.md, .mcp.json, .claude/, .codex/, "
+                      ".cursor/ or skills/**/SKILL.md)")
+    if not _staged_relevant(args, _agent_relevant):
+        return result("agent-config", "skip",
+                      "no agent-config file staged (whole-repo "
+                      "zh check still grades agent-config)")
+    problems, audit_warnings = _agent_standing_problems(files)
+    base, degraded = _effective_base(args)
     warnings = (audit_warnings + _mcp_diff_warnings(base)
                 + _hook_diff_warnings(base)
                 + _permission_diff_warnings(base))
@@ -5819,15 +6037,22 @@ def check_agent_config(args):
     parts += [scope, *warnings]
     if not problems:
         parts.insert(0, "no hidden instructions in agent config")
-    return result("agent-config", "fail" if problems else "pass",
+    return result("agent-config",
+                  _agent_status(problems, warnings),
                   "; ".join(parts))
 
 
 def _doctor_agent_config_row():
-    files = _agent_config_files()
+    files, stealth = _agent_config_scope()
     if not files:
         return result("agent-config", "skip",
-                      "no agent config present")
+                      "no agent config present (no AGENTS.md, "
+                      "CLAUDE.md, .mcp.json, .claude/, .codex/, "
+                      ".cursor/ or skills/**/SKILL.md)")
+    # Same standing verdict as zh agent-config: doctor previously
+    # passed unconditionally whenever files existed, even with
+    # hidden instructions the check fails on.
+    problems, warnings = _agent_standing_problems(files)
     agent_paths = ("/AGENTS.md", "/CLAUDE.md", "/.mcp.json",
                    "/.claude/", "/.codex/", "/.cursor/rules/")
     covered = set()
@@ -5852,8 +6077,20 @@ def _doctor_agent_config_row():
                             if p not in covered)
         coverage = (f"CODEOWNERS ({owners_file}) missing agent "
                     f"paths: {missing} (re-adopt updates the block)")
-    return result("agent-config", "pass",
-                  f"{len(files)} file(s): {shown}; {coverage}")
+    parts = problems[:5]
+    if len(problems) > 5:
+        parts.append(f"... and {len(problems) - 5} more "
+                     "(zh agent-config shows the full list)")
+    parts.append(f"{len(files)} file(s): {shown}")
+    if stealth:
+        parts.append(f"{len(stealth)} stealth-local ignored "
+                     "file(s) excluded")
+    parts.append(coverage)
+    parts += warnings
+    coverage_gap = len(covered) != len(agent_paths)
+    status = _agent_status(
+        problems, warnings + (["coverage"] if coverage_gap else []))
+    return result("agent-config", status, "; ".join(parts))
 
 
 # --- Suppression governance (ST-GATE-07) --------------------------------
@@ -19013,9 +19250,55 @@ def _adopt_language_step(target):
           "in zh.json (ST-FMT-15 profile)")
 
 
+def _baseline_format_count(target, counts):
+    if not _has_dotnet_project(target):
+        return
+    if not _dotnet_exe():
+        print("baseline: WARNING dotnet not found on PATH or in "
+              "~/.dotnet, so no "
+              "format baseline was recorded; the format gate first "
+              "runs in CI and may fail there - install the SDK and "
+              "re-run zh adopt --force to grandfather format debt")
+        return
+    mismatch = _dotnet_sdk_mismatch(target)
+    if mismatch:
+        print(f"baseline: WARNING SDK mismatch - {mismatch}; "
+              "no format baseline recorded")
+        return
+    _code, out = run(
+        ["dotnet", "format", "--verify-no-changes"],
+        cwd=target)
+    blocking, pre_existing = _classify_format_diagnostics(
+        out, {})
+    counts["format"] = max(
+        0, blocking + pre_existing - _house_format_count(out))
+
+
+def _baseline_ruff_count(target, counts):
+    ruff_targets = _ruff_targets(target)
+    if not ruff_targets:
+        return
+    if not _ruff_available():
+        print("baseline: WARNING ruff is not installed, so no ruff "
+              "baseline was recorded; pre-existing ruff debt first "
+              "fails in CI - install ruff (pip install ruff) and "
+              "re-run zh adopt --force to grandfather it")
+        return
+    code, out = run([sys.executable, "-m", "ruff", "check",
+                     "--output-format=concise", *ruff_targets],
+                    cwd=target)
+    if code in (0, 1):
+        counts["ruff"] = sum(_ruff_groups(out).values())
+    else:
+        print(f"baseline: WARNING ruff exited {code}, so no "
+              "ruff baseline was recorded; fix the ruff "
+              "configuration and re-run zh adopt --force")
+
+
 def _adopt_baseline_step(target, force):
-    """Record adopt-time chars/format violation counts so pre-existing
-    debt is grandfathered and only growth fails. --force re-baselines."""
+    """Record adopt-time chars/format/ruff violation counts so
+    pre-existing debt is grandfathered and only growth fails.
+    --force re-baselines."""
     path = target / BASELINE_REL
     if path.is_file() and not force:
         print(f"baseline: keeping existing {BASELINE_REL} "
@@ -19029,24 +19312,8 @@ def _adopt_baseline_step(target, force):
                           *_chars_language_args(),
                           *_chars_message_args()], cwd=target)
         counts["chars"] = _chars_error_count(out)
-    if _has_dotnet_project(target) and not shutil.which("dotnet"):
-        print("baseline: WARNING dotnet is not installed, so no "
-              "format baseline was recorded; the format gate first "
-              "runs in CI and may fail there - install the SDK and "
-              "re-run zh adopt --force to grandfather format debt")
-    elif _has_dotnet_project(target):
-        mismatch = _dotnet_sdk_mismatch(target)
-        if mismatch:
-            print(f"baseline: WARNING SDK mismatch - {mismatch}; "
-                  "no format baseline recorded")
-        else:
-            _code, out = run(
-                ["dotnet", "format", "--verify-no-changes"],
-                cwd=target)
-            blocking, pre_existing = _classify_format_diagnostics(
-                out, {})
-            counts["format"] = max(
-                0, blocking + pre_existing - _house_format_count(out))
+    _baseline_format_count(target, counts)
+    _baseline_ruff_count(target, counts)
     health_script = find_tool(CHECK_PACKAGE_HEALTH_PY,
                               HEALTH_GATE_CHECKER_SCRIPT)
     if health_script:
@@ -19337,7 +19604,7 @@ def _hook_cs_findings(files):
     cs_files = [f for f in files if f.endswith(".cs")]
     if not cs_files:
         return []
-    if not shutil.which("dotnet"):
+    if not _dotnet_exe():
         return []
     findings = []
     _append_finding(findings, _hook_format_finding(cs_files))
@@ -19479,13 +19746,20 @@ def doctor(args):
     rows = []
     for tool in ["dotnet", "node", "npx", "gitleaks", "actionlint", "hadolint", "shellcheck", "python3", "skillspector"]:
         path = shutil.which(tool)
+        off_path = ""
+        if tool == "dotnet" and not path:
+            # ~/.dotnet is the dotnet-install default and is often
+            # off PATH; zh runs it from there, doctor must agree.
+            path = _dotnet_home_exe()
+            off_path = " (found in ~/.dotnet, not on PATH; zh uses it)"
         if not path:
             rows.append(result(tool, "skip", "not installed"))
             continue
         code, out = run([path, "--version"])
         version = out.splitlines()[0][:40] if out else ""
         if code == 0:
-            rows.append(result(tool, "pass", version or path))
+            rows.append(result(tool, "pass",
+                               (version or path) + off_path))
         else:
             rows.append(result(tool, "skip", f"found at {path} but --version failed"))
     rows.append(_doctor_guide_row())
@@ -19954,9 +20228,10 @@ def _doctor_enforcement_row():
     strict = _strict_editorconfig_sections()
     if not strict:
         return result("enforcement", "skip", "no strict editorconfig sections")
-    dotnet = shutil.which("dotnet")
+    dotnet = _dotnet_exe()
     if not dotnet:
-        return result("enforcement", "skip", "dotnet not installed")
+        return result("enforcement", "skip",
+                      "dotnet not found on PATH or in ~/.dotnet")
     target = _probe_target(strict)
     if target is None:
         return result("enforcement", "skip",
@@ -22008,6 +22283,9 @@ def _dispatch(args):
             [GRANULAR[args.command](args)], args), args.json,
             sarif_path=args.sarif, junit_path=args.junit)
     names = _composite_names(args)
+    # Composite detail is a summary surface: lint caps its finding
+    # lines there; granular zh lint shows the full list.
+    args.composite = True
     return emit(_diff_downgrade(
         [GRANULAR[n](args) for n in names], args), args.json,
         sarif_path=args.sarif, junit_path=args.junit)
