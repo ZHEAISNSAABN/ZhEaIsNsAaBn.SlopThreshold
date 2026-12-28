@@ -336,7 +336,7 @@ def _resolve_cmd(cmd):
     return [resolved, *cmd[1:]]
 
 
-def run(cmd, cwd=None, timeout=None):
+def run(cmd, cwd=None, timeout=None, stdin=None):
     """Run a command; a missing/unrunnable tool is a result, not a crash.
 
     Doctor and the checks probe optional tools on adopter machines
@@ -347,7 +347,7 @@ def run(cmd, cwd=None, timeout=None):
     try:
         proc = subprocess.run(_resolve_cmd(cmd), cwd=cwd,
                               capture_output=True, text=True,
-                              timeout=timeout)
+                              timeout=timeout, input=stdin)
     except subprocess.TimeoutExpired:
         return 124, (f"timed out after {timeout}s: "
                      f"{cmd[0] if cmd else ''}")
@@ -1303,11 +1303,14 @@ def _findings_detail(out):
     return "\n".join(detail)
 
 
-def check_script(name, candidates, extra=None, findings=False):
+def check_script(name, candidates, extra=None, findings=False,
+                 stdin=None):
     script = find_tool(*candidates)
     if not script:
         return result(name, "skip", f"{name} tool not installed yet")
-    code, out = run([sys.executable, str(script), *(extra or [])])
+    cmd = [sys.executable, str(script), *(extra or [])]
+    # stdin only when given: most callers (and their fakes) pass cmd.
+    code, out = run(cmd) if stdin is None else run(cmd, stdin=stdin)
     detail = out.splitlines()[-1] if out else ""
     if findings:
         detail = _findings_detail(out)
@@ -5292,14 +5295,10 @@ def check_git(args):
                                     GIT_HYGIENE_SCRIPT], findings=True)
     # Diff scope grades the paths the change touches: hygiene debt
     # in untouched files warns and never blocks an unrelated change.
-    tmp = _write_temp_json(sorted(_changed_file_set(args)))
-    try:
-        return check_script("git", [CHECK_GIT_HYGIENE_PY,
-                                    GIT_HYGIENE_SCRIPT],
-                            extra=["--changed-files", tmp],
-                            findings=True)
-    finally:
-        pathlib.Path(tmp).unlink(missing_ok=True)
+    return check_script("git", [CHECK_GIT_HYGIENE_PY,
+                                GIT_HYGIENE_SCRIPT],
+                        extra=["--changed-stdin"], findings=True,
+                        stdin=json.dumps(sorted(_changed_file_set(args))))
 
 
 # --- Agent-config security (all stacks) ---------------------------------
