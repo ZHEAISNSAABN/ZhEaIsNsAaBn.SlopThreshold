@@ -179,6 +179,89 @@ class ComplexityGateTests(unittest.TestCase):
         self.assertIn("C.cs:3 M", res["detail"])
         self.assertIn("cyclomatic", res["detail"])
 
+    def test_csharp_multiline_signature_graded_once(self):
+        # Params, generic return and where clause split across
+        # lines, brace on its own line: one finding, from the
+        # declaration's first line, not one per continuation line.
+        self.write("C.cs",
+                   "public class C\n{\n"
+                   "    public Dictionary<string,\n"
+                   "        int> M<T>(\n"
+                   "        T x,\n"
+                   "        int y)\n"
+                   "        where T : class\n"
+                   "    {\n"
+                   + "".join(f"        if (y == {i}) return null;\n"
+                             for i in range(12))
+                   + "        return null;\n    }\n}\n")
+        res = zh.check_complexity(_args())
+        self.assertEqual(res["status"], "fail")
+        self.assertIn("C.cs:3 M", res["detail"])
+        self.assertIn("cyclomatic 13 > 10", res["detail"])
+        self.assertEqual(res["detail"].count(" M ("), 1)
+
+    def test_csharp_same_line_attribute_graded(self):
+        self.write("C.cs",
+                   "public class C\n{\n"
+                   "    [Obsolete(\"use N\")] [Authorize]\n"
+                   "    [HttpGet(\"items/{id}\")] [Foo('[')] public int M(int x)\n"
+                   "    {\n"
+                   + "".join(f"        if (x == {i}) return {i};\n"
+                             for i in range(12))
+                   + "        return 0;\n    }\n}\n")
+        res = zh.check_complexity(_args())
+        self.assertEqual(res["status"], "fail")
+        self.assertIn(" M (", res["detail"])
+        self.assertIn("cyclomatic 13 > 10", res["detail"])
+        self.assertEqual(res["detail"].count(" M ("), 1)
+
+    def test_csharp_switch_expression_arms_counted(self):
+        # 12 arms plus the discard: cyclomatic 13, the discard is
+        # the default and does not count, in a brace body and in
+        # an expression-bodied member alike.
+        arms = "".join(f"            {i} => {i},\n"
+                       for i in range(12))
+        self.write("C.cs",
+                   "public class C\n{\n"
+                   "    public int M(int x)\n    {\n"
+                   "        return x switch\n        {\n" + arms
+                   + "            _ => 0\n        };\n    }\n"
+                   "    public int N(int x) => x switch\n    {\n"
+                   + arms.replace("            ", "        ")
+                   + "        _ => 0\n    };\n}\n")
+        res = zh.check_complexity(_args())
+        self.assertEqual(res["status"], "fail")
+        self.assertIn(" M (cyclomatic 13 > 10", res["detail"])
+        self.assertIn(" N (cyclomatic 13 > 10", res["detail"])
+
+    def test_csharp_switch_arm_value_arrows_not_arms(self):
+        # A lambda inside an arm value and a tuple pattern's
+        # commas are not arms: 2 arms + discard is cyclomatic 3.
+        self.write(".slopthreshold/complexity.json",
+                   '{"max_cyclomatic": 3}\n')
+        self.write("C.cs",
+                   "public class C\n{\n"
+                   "    public int M(int x, int y) => (x, y) switch\n"
+                   "    {\n"
+                   "        (1, 2) => ((Func<int>)(() => 1))(),\n"
+                   "        (3, 4) => 2,\n"
+                   "        var v => 0\n"
+                   "    };\n}\n")
+        res = zh.check_complexity(_args())
+        self.assertEqual(res["status"], "pass", res["detail"])
+
+    def test_csharp_field_and_property_switch_not_methods(self):
+        arms = ", ".join(f"{i} => {i}" for i in range(12))
+        self.write("C.cs",
+                   "public class C\n{\n"
+                   f"    private int _x = Compute() switch "
+                   f"{{ {arms}, _ => 0 }};\n"
+                   f"    public int X => Compute() switch "
+                   f"{{ {arms}, _ => 0 }};\n"
+                   "}\n")
+        res = zh.check_complexity(_args())
+        self.assertEqual(res["status"], "pass", res["detail"])
+
     def test_adopt_group_registered(self):
         group = zh._feature_group_by_id("complexity")
         self.assertTrue(group)

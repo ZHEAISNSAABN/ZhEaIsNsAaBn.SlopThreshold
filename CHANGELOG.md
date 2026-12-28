@@ -3,6 +3,20 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
+## Unreleased (2.9.1 patch)
+
+- Doctor no longer fails semi-smelly/non-smelly for absent or stale
+  agent wiring; adopt upgrades workflow pins in place, omits the
+  frontend job without package.json, and proposes no GitHub workflow
+  for Azure DevOps remotes; tsconfig JSONC parses.
+- Composite checks surface lint findings; ruff debt has a baseline
+  path; missing linters warn loudly; dotnet is found in ~/.dotnet.
+- Pin parsing, purge, companion-pin update, python-types detection,
+  CODEOWNERS notes, profile v3, semi-smelly negation guidance.
+- Generated workflows grade the PR body on every PR event including
+  stacked and edited; C# complexity covers multi-line signatures,
+  same-line attributes, and switch expressions.
+
 ## 2.9.0 (2026-12-28)
 
 Breaking change: `zh pr-description` now fails AI-attribution
