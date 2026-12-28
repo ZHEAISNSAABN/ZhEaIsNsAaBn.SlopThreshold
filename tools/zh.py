@@ -9,10 +9,9 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh pr-description
                  PR-description AI-attribution footer check
                  (ST-GIT-10): zh pr-description [body-file|-],
-                 else the GitHub event payload; warns by default,
-                 zh.json "pr_attribution": "block" fails it where
-                 visible attribution is a cost (shared/employer
-                 repos), "allow" passes it explicitly
+                 else the GitHub event payload; fails by default,
+                 zh.json "pr_attribution": "warn" downgrades it,
+                 "allow" passes it explicitly
   zh git         repository hygiene check (ST-GIT-04..09)
   zh ci          CI config check (ST-SEC-15: no inline keys/hosts/tokens)
   zh hook        AI-agent edit hook: route checks by edited file, exit 2 with findings
@@ -100,7 +99,9 @@ Granular commands (one concern each; CI runs these in parallel jobs):
   zh arch        architecture dependency rules (opt-in, in pr):
                  declared zh.json architecture.rules
                  ({from, deny} / {from, allow_only}) graded on
-                 Python imports, C# using/ProjectReference and
+                 Python imports, C# using (global usings apply
+                 project-wide), fully-qualified C# references to
+                 declared namespaces, ProjectReference and
                  TS/JS imports; no rules skips with the position
                  (docs/architecture.md)
   zh migrations  EF Core/SQL Server migration safety (opt-in,
@@ -235,6 +236,8 @@ CHECK_CI_CONFIG_PY = "check_ci_config.py"
 CI_CONFIG_CHECK_SCRIPT = "ci-config-check/check_ci_config.py"
 CHECK_GIT_HYGIENE_PY = "check_git_hygiene.py"
 GIT_HYGIENE_SCRIPT = "git-hygiene/check_git_hygiene.py"
+HTTP_UTIL_PY = "http_util.py"
+SAFE_PATHS_PY = "safe_paths.py"
 WORKFLOWS_DIR = ".github/workflows"
 YML_GLOB = "*.yml"
 YAML_GLOB = "*.yaml"
@@ -332,7 +335,7 @@ def _resolve_cmd(cmd):
     return [resolved, *cmd[1:]]
 
 
-def run(cmd, cwd=None, timeout=None):
+def run(cmd, cwd=None, timeout=None, stdin=None):
     """Run a command; a missing/unrunnable tool is a result, not a crash.
 
     Doctor and the checks probe optional tools on adopter machines
@@ -343,7 +346,7 @@ def run(cmd, cwd=None, timeout=None):
     try:
         proc = subprocess.run(_resolve_cmd(cmd), cwd=cwd,
                               capture_output=True, text=True,
-                              timeout=timeout)
+                              timeout=timeout, input=stdin)
     except subprocess.TimeoutExpired:
         return 124, (f"timed out after {timeout}s: "
                      f"{cmd[0] if cmd else ''}")
@@ -537,6 +540,25 @@ def _staged_relevant(args, predicate):
                for name in staged_files())
 
 
+def _diff_manifest_relevant(args, predicate):
+    """False only in plain --diff mode (vs HEAD, no explicit base)
+    when no changed file can move the verdict. Explicit --base
+    ranges and whole-repo runs always grade."""
+    if not getattr(args, "diff", False) or getattr(args, "base", None):
+        return True
+    if getattr(args, "staged", False):
+        return True
+    return any(predicate(_git_path(name))
+               for name in _changed_lines(False))
+
+
+def _health_manifest_relevant(name):
+    markers = (DIRECTORY_PACKAGES_PROPS, DIRECTORY_BUILD_PROPS,
+               PACKAGE_JSON)
+    return name.endswith(CSPROJ_SUFFIX) or any(
+        marker in name for marker in markers)
+
+
 def check_tags(args):
     if not _staged_relevant(
             args, lambda n: n.endswith(STYLE_GUIDE_MD)
@@ -573,6 +595,16 @@ _DISCOVERY_SKIP_DIRS = {
 _DISCOVERY_MAX_DEPTH = 3
 
 
+def _git_path(name):
+    """Repo-relative path with forward slashes for git and Path.
+
+    Windows discovery yields backslash separators; git show
+    HEAD:sub\\file fails, the base read as empty, and every pin
+    looked changed/new - health graded all pins and deps admitted
+    all packages on a diff that touched no manifest."""
+    return str(name).replace("\\", "/").removeprefix("./")
+
+
 def _discover_files(filename):
     """Repo root first, then nested copies (monorepo app roots), depth-capped."""
     found = []
@@ -583,7 +615,7 @@ def _discover_files(filename):
             dirnames[:] = []
             continue
         if filename in filenames:
-            found.append(str(pathlib.Path(dirpath) / filename))
+            found.append(_git_path(pathlib.Path(dirpath) / filename))
     return sorted(found, key=lambda p: (len(pathlib.Path(p).parts), p))
 
 
@@ -737,6 +769,7 @@ def _changed_pins(staged):
 
 def _staged_text(name, ref):
     """File text at a git ref; None when the path does not exist there."""
+    name = _git_path(name)
     code, text = run(["git", "show", f"{ref}:{name}"])
     if code == 0:
         return text
@@ -787,6 +820,12 @@ def _check_health(args):
         return result("health", "skip", "health checker not found")
     if args.staged:
         return _health_staged(script, staged_files())
+    if not getattr(args, "full", False) and not _diff_manifest_relevant(
+            args, _health_manifest_relevant):
+        return result(
+            "health", "skip",
+            "no manifest file changed vs HEAD (diff mode grades "
+            "changed pins only; zh health --full grades all)")
     if not getattr(args, "full", False):
         outcome = _health_bootstrapped(script)
         if outcome is not None:
@@ -943,6 +982,7 @@ def _pin_drift(changed):
 def _npm_changed_vs_base(base):
     changed = []
     for name in _discover_files(PACKAGE_JSON):
+        name = _git_path(name)
         code, _out = run(["git", "diff", "--quiet", base, "--", name])
         tracked, _o = run(["git", "ls-files", "--error-unmatch", name])
         if code != 0 or tracked != 0:  # changed or untracked (new file)
@@ -982,6 +1022,7 @@ def _props_vs_base(base):
     """(working-tree, base) MSBuild properties from build props."""
     new_props, old_props = {}, {}
     for props_name in _discover_files(DIRECTORY_BUILD_PROPS):
+        props_name = _git_path(props_name)
         with contextlib.suppress(OSError):
             new_props.update(_msbuild_properties(
                 pathlib.Path(props_name).read_text(encoding="utf-8")))
@@ -993,6 +1034,7 @@ def _props_vs_base(base):
 
 def _pins_vs_base_file(name, base, new_props, old_props):
     """(new, old) resolved pins for one file, or an error string."""
+    name = _git_path(name)
     try:
         new_pins = _pins_in_text(
             name, pathlib.Path(name).read_text(encoding="utf-8"))
@@ -1014,7 +1056,7 @@ def _changed_pins_vs_base(base_arg):
     files are errors, never silently "unchanged"."""
     base, degraded = _health_base_ref(base_arg)
     pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
-    pin_files += [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
+    pin_files += [p.as_posix() for p in pathlib.Path().rglob(CSPROJ_GLOB)
                   if not any(part in _DISCOVERY_SKIP_DIRS
                              for part in p.parts)]
     if not pin_files:
@@ -1260,11 +1302,14 @@ def _findings_detail(out):
     return "\n".join(detail)
 
 
-def check_script(name, candidates, extra=None, findings=False):
+def check_script(name, candidates, extra=None, findings=False,
+                 stdin=None):
     script = find_tool(*candidates)
     if not script:
         return result(name, "skip", f"{name} tool not installed yet")
-    code, out = run([sys.executable, str(script), *(extra or [])])
+    cmd = [sys.executable, str(script), *(extra or [])]
+    # stdin only when given: most callers (and their fakes) pass cmd.
+    code, out = run(cmd) if stdin is None else run(cmd, stdin=stdin)
     detail = out.splitlines()[-1] if out else ""
     if findings:
         detail = _findings_detail(out)
@@ -1282,12 +1327,12 @@ def _unquote_git_path(raw):
     return raw
 
 
-def _changed_lines(staged_mode):
+def _changed_lines(staged_mode, base=None):
     """{path: {line numbers}} added/changed vs HEAD (staged) or
-    working tree vs HEAD (--diff). Untracked files count as fully
-    changed in working-tree mode."""
+    working tree vs base, default HEAD (--diff). Untracked files
+    count as fully changed in working-tree mode."""
     cmd = ["git", "-c", GIT_QUOTEPATH, "diff", "-U0", "--no-color"]
-    cmd += ["--cached"] if staged_mode else ["HEAD"]
+    cmd += ["--cached"] if staged_mode else [base or "HEAD"]
     code, out = run(cmd)
     if code != 0:
         # No HEAD yet (fresh repo): untracked files still count.
@@ -1405,12 +1450,14 @@ def check_chars(args):
         # changed files themselves. Scanning "." with an empty or
         # path-mismatched changed-lines map failed repo-wide on
         # pre-existing BOMs/smart quotes in untouched files.
-        changed = _changed_lines(False)
+        base = getattr(args, "base", None)
+        changed = _changed_lines(False, base)
         targets = sorted(name for name, lines in changed.items()
                          if lines and pathlib.Path(name).is_file())
         if not targets:
             return result("chars", "skip",
-                          "no changed files vs HEAD (diff scope)")
+                          f"no changed files vs {base or 'HEAD'} "
+                          "(diff scope)")
     else:
         targets = ["."]
     cmd, tmp, index_dir = _chars_cmd(args, script, targets)
@@ -1456,7 +1503,8 @@ def _chars_cmd(args, script, targets):
             cmd += ["--changed-lines-file", tmp]
         return cmd, tmp, index_dir
     if _diff_scope_active(args):
-        changed = _changed_lines(args.staged)
+        changed = _changed_lines(args.staged,
+                                 getattr(args, "base", None))
         # Always pass the map in diff scope: no map means whole-file
         # grading, which is exactly the repo-wide failure diff mode
         # exists to prevent.
@@ -1664,7 +1712,8 @@ def _dotnet_format_cmd(args):
     if args.staged:
         cs = [f for f in staged_files() if f.endswith(".cs")]
     elif getattr(args, "diff", False) and not args.fix:
-        cs = [f for f in _changed_lines(False) if f.endswith(".cs")]
+        cs = [f for f in _changed_lines(
+            False, getattr(args, "base", None)) if f.endswith(".cs")]
     else:
         return cmd
     if cs:
@@ -1769,7 +1818,8 @@ def _format_failure_excused(args, out, house):
     with only pre-existing/house diagnostics, house-only, or
     at/under the adopt-time baseline."""
     if _diff_scope_active(args):
-        changed = _changed_lines(args.staged)
+        changed = _changed_lines(args.staged,
+                                 getattr(args, "base", None))
         blocking, pre_existing = _classify_format_diagnostics(
             out, changed)
         blocking -= min(house, blocking)
@@ -1842,7 +1892,8 @@ def _format_prettier(args):
 def _prettier_cmd(args, root):
     """Prettier argv for one root; None when diff mode has no files."""
     if getattr(args, "diff", False) and not args.fix:
-        changed = [f for f in _changed_lines(False)
+        changed = [f for f in _changed_lines(
+            False, getattr(args, "base", None))
                    if f.rsplit(".", 1)[-1] in ("ts", "html", "scss", "json")
                    and (root == "." or f.startswith(root + "/"))]
         if not changed:
@@ -2220,6 +2271,7 @@ _VENDORED_TOOL_FILES = {
     TOOLS_ZH_PY_REL, "tools/check_characters.py",
     "tools/check_ci_config.py", "tools/check_git_hygiene.py",
     "tools/check_package_health.py", "tools/validate_guide_tags.py",
+    "tools/http_util.py", "tools/safe_paths.py",
 }
 
 
@@ -3472,7 +3524,8 @@ def _npm_admission(base):
                     f"{name} scripts.{key} pipes a download into "
                     "a shell at install time; vendor the step or "
                     "pin and verify the artifact instead")
-        code, old_text = run(["git", "show", f"{base}:{name}"])
+        code, old_text = run(
+            ["git", "show", f"{base}:{_git_path(name)}"])
         old_deps, _old_scripts = _npm_deps(old_text) \
             if code == 0 else ({}, {})
         for dep in sorted(set(deps) - set(old_deps)):
@@ -3486,7 +3539,7 @@ def _npm_admission(base):
 def _nuget_admission(base):
     problems, notes = [], []
     pin_files = _discover_files(DIRECTORY_PACKAGES_PROPS)
-    pin_files += [str(p) for p in pathlib.Path().rglob(CSPROJ_GLOB)
+    pin_files += [p.as_posix() for p in pathlib.Path().rglob(CSPROJ_GLOB)
                   if not any(part in _DISCOVERY_SKIP_DIRS
                              for part in p.parts)]
     if not pin_files:
@@ -3516,26 +3569,39 @@ def _package_admission(args):
     return problems + nuget_problems, notes + nuget_notes
 
 
+def _deps_no_python_result(args):
+    """Deps verdict when no Python project: NuGet/npm admission only."""
+    if not _staged_relevant(args, _deps_relevant):
+        return result("deps", "skip",
+                      "no Python/manifest file staged (whole-repo "
+                      "zh check still grades deps)")
+    problems, notes = _package_admission(args)
+    if not problems and not notes:
+        return result("deps", "skip",
+                      "no Python project detected (no pyproject.toml, "
+                      "requirements*.txt, setup.py or src/.py layout); "
+                      "no new NuGet/npm packages to admit")
+    parts = [*problems, "package admission (NuGet/npm)", *notes]
+    if not problems:
+        parts.insert(0, "package admission holds")
+    return result("deps", "fail" if problems else "pass",
+                  "; ".join(parts))
+
+
 def check_deps(args):
     """Python dependency truth: imports vs declarations, lockfile
     freshness, and the new-package anti-slopsquat gate."""
+    if not _diff_manifest_relevant(
+            args, lambda n: _deps_relevant(n)
+            or n.endswith(DIRECTORY_BUILD_PROPS)):
+        return result(
+            "deps", "skip",
+            "no manifest file changed vs HEAD (diff mode admits "
+            "new packages only; whole-repo zh check still grades "
+            "deps)")
     root = _python_root()
     if root is None:
-        if not _staged_relevant(args, _deps_relevant):
-            return result("deps", "skip",
-                          "no Python/manifest file staged (whole-repo "
-                          "zh check still grades deps)")
-        problems, notes = _package_admission(args)
-        if not problems and not notes:
-            return result("deps", "skip",
-                          "no Python project detected (no pyproject.toml, "
-                          "requirements*.txt, setup.py or src/.py layout); "
-                          "no new NuGet/npm packages to admit")
-        parts = [*problems, "package admission (NuGet/npm)", *notes]
-        if not problems:
-            parts.insert(0, "package admission holds")
-        return result("deps", "fail" if problems else "pass",
-                      "; ".join(parts))
+        return _deps_no_python_result(args)
     if not _staged_relevant(args, _deps_relevant):
         return result("deps", "skip",
                       "no Python/manifest file staged (whole-repo "
@@ -3935,7 +4001,15 @@ def cmd_skillspector(args):
 # list of {from, deny: [...]} / {from, allow_only: [...]} entries.
 # zh reads the imports a file actually declares (Python AST, C#
 # using + ProjectReference, TS/JS import/export/require) and fails
-# a dependency the rule forbids, at file:line. Selectors match by
+# a dependency the rule forbids, at file:line. C# namespace drift
+# inside one project is graded too: a global using (in code or as
+# an MSBuild <Using Include>) applies to every file in its
+# project, and a fully-qualified reference to a namespace declared
+# in the repo is an edge even without a using. Framework roots
+# (Microsoft.*, System.*) are never internal namespaces, so a repo
+# declaring e.g. Microsoft.EntityFrameworkCore cannot make
+# framework references look internal; an explicit using of one is
+# still graded as written. Selectors match by
 # path segment / namespace prefix, never substring. No rules means
 # skip with the position stated, never a silent pass. zh ships no
 # architecture engine: ArchUnitNET (.NET), import-linter (Python)
@@ -3956,13 +4030,18 @@ _ARCH_POSITION = (
     "dependency-cruiser (JS/TS) are the deeper layer, zh ships "
     "no architecture engine (docs/architecture.md)")
 _ARCH_USING_RE = re.compile(
-    r"^\s*(?:global\s+)?using\s+(?:static\s+)?"
+    r"^\s*(global\s+)?using\s+(?:static\s+)?"
     r"(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_][\w.]*)\s*;",
     re.MULTILINE)
 _ARCH_NAMESPACE_RE = re.compile(
     r"^\s*namespace\s+([A-Za-z_][\w.]*)", re.MULTILINE)
 _ARCH_PROJECT_REF_RE = re.compile(
     r"<ProjectReference\b[^>]*\bInclude\s*=\s*\"([^\"]+)\"")
+_ARCH_MSBUILD_USING_RE = re.compile(
+    r"<Using\b[^>]*\bInclude\s*=\s*\"([A-Za-z_][\w.]*)\"")
+_ARCH_QUALIFIED_RE = re.compile(
+    r"(?:global::)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)")
+_ARCH_FRAMEWORK_ROOTS = {"microsoft", "system"}
 _ARCH_JS_RES = (
     re.compile(r"\b(?:import|export)\b[^'\";]*?\bfrom\s*"
                r"['\"]([^'\"]+)['\"]"),
@@ -4094,7 +4173,7 @@ def _arch_py_deps(rel, text):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             deps.extend((alias.name, _arch_segments(alias.name),
-                         node.lineno) for alias in node.names)
+                         node.lineno, "") for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             base = package[:max(len(package) - node.level + 1, 0)] \
                 if node.level else []
@@ -4103,17 +4182,86 @@ def _arch_py_deps(rel, text):
             for alias in node.names:
                 target = ".".join([*module, alias.name])
                 deps.append((target, _arch_segments(target),
-                             node.lineno))
+                             node.lineno, ""))
     return deps, ""
 
 
+def _arch_is_framework(segments):
+    return bool(segments) and segments[0] in _ARCH_FRAMEWORK_ROOTS
+
+
 def _arch_cs_deps(text):
-    deps = [(m.group(1), _arch_segments(m.group(1)),
-             text.count("\n", 0, m.start()) + 1)
-            for m in _ARCH_USING_RE.finditer(text)]
-    identities = [_arch_segments(m.group(1))
-                  for m in _ARCH_NAMESPACE_RE.finditer(text)]
-    return deps, identities
+    """(deps, namespaces, global_deps). A global using is not a
+    dependency of its own file alone: it applies to every file in
+    the project, so it is graded once, project-wide, by the
+    caller. Declared framework namespaces (Microsoft.*, System.*)
+    are not internal identities."""
+    deps, global_deps = [], []
+    for match in _ARCH_USING_RE.finditer(text):
+        dep = (match.group(2), _arch_segments(match.group(2)),
+               text.count("\n", 0, match.start()) + 1,
+               " via global using (applies to every file in "
+               "the project)" if match.group(1) else "")
+        (global_deps if match.group(1) else deps).append(dep)
+    namespaces = [segments for segments in (
+        _arch_segments(m.group(1))
+        for m in _ARCH_NAMESPACE_RE.finditer(text))
+        if not _arch_is_framework(segments)]
+    return deps, namespaces, global_deps
+
+
+def _arch_blank_strings(text):
+    """Blank string/char literals, preserving offsets and
+    newlines, so a qualified name inside a literal is not an
+    edge. Interpolated-string holes are blanked with the literal:
+    an undercount, never an invented edge."""
+    out = list(text)
+    i, end = 0, len(text)
+    while i < end:
+        if text.startswith('"""', i):
+            close = text.find('"""', i + 3)
+            stop = end if close < 0 else close + 3
+            _mig_blank(out, i, stop)
+            i = stop
+        elif text[i] in "\"'":
+            stop = _mig_skip_literal(text, i, text[i])
+            _mig_blank(out, i, stop)
+            i = stop
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _arch_qualified_deps(text, own_namespaces, internal):
+    """Edges from fully-qualified references: a dotted name whose
+    longest declared-internal-namespace prefix is the target.
+    Undeclared dotted names (member chains, external types) are
+    not edges, and neither are names in comments, strings, using
+    or namespace lines, or the file's own namespace."""
+    if not internal:
+        return []
+    stripped = _arch_blank_strings(_mig_strip_comments(text))
+    lines = ["" if _ARCH_USING_RE.match(line)
+             or _ARCH_NAMESPACE_RE.match(line) else line
+             for line in stripped.split("\n")]
+    deps, seen = [], set()
+    for lineno, line in enumerate(lines, 1):
+        for match in _ARCH_QUALIFIED_RE.finditer(line):
+            parts = match.group(1).split(".")
+            segments = tuple(part.lower() for part in parts)
+            target = max(
+                (ns for ns in internal
+                 if segments[:len(ns)] == ns),
+                key=len, default=None)
+            if target is None or target in own_namespaces:
+                continue
+            name = ".".join(parts[:len(target)])
+            if (lineno, name) in seen:
+                continue
+            seen.add((lineno, name))
+            deps.append((name, target, lineno,
+                         " via fully-qualified reference"))
+    return deps
 
 
 def _arch_js_target(folder, spec):
@@ -4144,41 +4292,96 @@ def _arch_js_deps(rel, text):
                 continue
             seen.add((line, spec))
             target = _arch_js_target(folder, spec)
-            deps.append((spec, _arch_segments(target), line))
+            deps.append((spec, _arch_segments(target), line, ""))
     return deps
 
 
 def _arch_file_deps(rel):
-    """(identities, deps, problem) for one source file. Identity
-    is the file's path segments plus, for C#, its declared
-    namespace(s); a rule applies when its from matches either."""
+    """One entry per source file: identities (path segments plus,
+    for C#, declared non-framework namespaces; a rule applies
+    when its from matches either), deps, problem, global_deps
+    (C# global usings, graded project-wide by the caller),
+    namespaces and text (C# only, for qualified references)."""
+    entry = {"rel": rel, "identities": [], "deps": [],
+             "problem": "", "global_deps": [], "namespaces": [],
+             "text": ""}
     try:
         text = pathlib.Path(rel).read_text(
             encoding="utf-8-sig", errors="ignore")
     except OSError:
-        return [], [], ""
+        return entry
     suffix = pathlib.PurePosixPath(rel).suffix.lower()
-    identities = [_arch_segments(
+    entry["identities"] = [_arch_segments(
         rel[:len(rel) - len(suffix)] if suffix else rel)]
     if suffix == ".py":
-        deps, problem = _arch_py_deps(rel, text)
-        return identities, deps, problem
-    if suffix == ".cs":
-        deps, namespaces = _arch_cs_deps(text)
-        return identities + namespaces, deps, ""
-    if suffix == CSPROJ_SUFFIX:
-        deps = [(m.group(1), _arch_segments(m.group(1)),
-                 text.count("\n", 0, m.start()) + 1)
-                for m in _ARCH_PROJECT_REF_RE.finditer(text)]
-        return identities, deps, ""
-    return identities, _arch_js_deps(rel, text), ""
+        entry["deps"], entry["problem"] = _arch_py_deps(rel, text)
+    elif suffix == ".cs":
+        deps, namespaces, global_deps = _arch_cs_deps(text)
+        entry.update(deps=deps, namespaces=namespaces,
+                     global_deps=global_deps, text=text)
+        entry["identities"] += namespaces
+    elif suffix == CSPROJ_SUFFIX:
+        entry["deps"] = [
+            (m.group(1), _arch_segments(m.group(1)),
+             text.count("\n", 0, m.start()) + 1, "")
+            for m in _ARCH_PROJECT_REF_RE.finditer(text)]
+        entry["global_deps"] = [
+            (m.group(1), _arch_segments(m.group(1)),
+             text.count("\n", 0, m.start()) + 1,
+             " via global using (applies to every file in "
+             "the project)")
+            for m in _ARCH_MSBUILD_USING_RE.finditer(text)]
+    else:
+        entry["deps"] = _arch_js_deps(rel, text)
+    return entry
+
+
+def _arch_project_of(rel, project_dirs):
+    """The project a file belongs to: the longest ancestor
+    directory holding a .csproj, or "" (one repo-wide group)
+    when no project file covers it."""
+    folder = pathlib.PurePosixPath(rel).parent.as_posix()
+    folder = "" if folder == "." else folder
+    covering = [d for d in project_dirs
+                if not d or folder == d
+                or folder.startswith(d + "/")]
+    return max(covering, key=len, default="")
+
+
+def _arch_global_violations(entries, rules):
+    """Grade each global using once against every file in its
+    project: it is a dependency of all of them, including files
+    with no using of their own, and of no file outside."""
+    project_dirs = [
+        parent if parent != "." else ""
+        for parent in (pathlib.PurePosixPath(e["rel"])
+                       .parent.as_posix() for e in entries
+                       if e["rel"].lower().endswith(CSPROJ_SUFFIX))]
+    by_project = {}
+    for entry in entries:
+        if entry["rel"].lower().endswith(".cs"):
+            project = _arch_project_of(entry["rel"], project_dirs)
+            by_project.setdefault(project, []).append(entry)
+    lines = []
+    for entry in entries:
+        if not entry["global_deps"]:
+            continue
+        project = _arch_project_of(entry["rel"], project_dirs)
+        identities = [identity
+                      for member in by_project.get(project, [])
+                      for identity in member["identities"]]
+        identities += entry["identities"]
+        for dep in entry["global_deps"]:
+            lines.extend(_arch_violations(
+                entry["rel"], identities, [dep], rules))
+    return lines
 
 
 def _arch_dep_violations(rel, rule, dep):
-    target, segments, line = dep
+    target, segments, line, note = dep
     lines = [
-        f"{rel}:{line} imports '{target}' denied by architecture "
-        f"rule from '{rule['from']}' (deny '{raw}')"
+        f"{rel}:{line} imports '{target}'{note} denied by "
+        f"architecture rule from '{rule['from']}' (deny '{raw}')"
         for raw, selector in rule["deny"]
         if _arch_matches(selector, segments)]
     allowed = _arch_matches(rule["from_segments"], segments) \
@@ -4186,8 +4389,9 @@ def _arch_dep_violations(rel, rule, dep):
                for _, selector in rule["allow_only"])
     if rule["allow_only"] and not allowed:
         lines.append(
-            f"{rel}:{line} imports '{target}' outside allow_only "
-            f"of architecture rule from '{rule['from']}'")
+            f"{rel}:{line} imports '{target}'{note} outside "
+            f"allow_only of architecture rule from "
+            f"'{rule['from']}'")
     return lines
 
 
@@ -4222,13 +4426,20 @@ def check_arch(args):
             "arch", "skip",
             f"{len(rules)} architecture rule(s) declared but no "
             "Python/C#/TS/JS sources found to grade")
+    entries = [_arch_file_deps(rel) for rel in files]
+    internal = {ns for entry in entries
+                for ns in entry["namespaces"]}
     violations = []
-    for rel in files:
-        identities, deps, problem = _arch_file_deps(rel)
-        if problem:
-            violations.append(problem)
-        violations.extend(
-            _arch_violations(rel, identities, deps, rules))
+    for entry in entries:
+        if entry["problem"]:
+            violations.append(entry["problem"])
+        deps = entry["deps"] + _arch_qualified_deps(
+            entry["text"], set(entry["namespaces"]), internal) \
+            if entry["text"] else entry["deps"]
+        violations.extend(_arch_violations(
+            entry["rel"], entry["identities"], deps, rules))
+    violations.extend(_arch_global_violations(entries, rules))
+    violations = list(dict.fromkeys(violations))
     if violations:
         shown = "; ".join(violations[:20])
         extra = (f"; and {len(violations) - 20} more"
@@ -5000,9 +5211,10 @@ def cmd_pdf():
 # --- PR-description attribution (zh pr-description, ST-GIT-10) -----
 # Commit trailers are zh msg territory; PR descriptions are where
 # tools append "Generated with ..." footers that prompt instructions
-# fail to stop. The guide recognizes the footer by default; repos
-# where visible attribution is a cost (shared/employer) set
-# zh.json "pr_attribution": "block" and the line fails the gate.
+# fail to stop, and a warn default did not stop them either (two
+# real PR bodies shipped the footer past a warning). The line fails
+# by default; zh.json "pr_attribution": "warn" downgrades it and
+# "allow" passes it where visible attribution is welcome.
 _PR_ATTRIBUTION_RES = (
     re.compile(r"generated (with|by)\b", re.IGNORECASE),
     re.compile(r"^(co-authored-by|assisted-by|generated-by|"
@@ -5062,23 +5274,31 @@ def check_pr_description(args):
                       f"no AI-attribution line in PR description "
                       f"({source})")
     named = "; ".join(f"line {n}: {text}" for n, text in hits[:3])
-    policy = ZH_CONFIG.get("pr_attribution", "warn")
+    policy = ZH_CONFIG.get("pr_attribution", "block")
     if policy == "allow":
         return result("pr-description", "pass",
                       f"AI-attribution line present, allowed by "
                       f"zh.json pr_attribution ({named})")
     detail = (f"AI-attribution line(s) in PR description "
               f"(ST-GIT-10): {named} - remove the footer, or set "
-              f'zh.json "pr_attribution": "allow" where visible '
-              f"attribution is welcome")
+              f'zh.json "pr_attribution": "warn" to downgrade or '
+              '"allow" where visible attribution is welcome')
     return result("pr-description",
-                  "fail" if policy == "block" else "warn", detail)
+                  "warn" if policy == "warn" else "fail", detail)
 
 
 def check_git(args):
     """ST-GIT-04..09: tracked generated files, ignore coverage, sizes,
     executable bits, case collisions, Windows-reserved names."""
-    return check_script("git", [CHECK_GIT_HYGIENE_PY, GIT_HYGIENE_SCRIPT])
+    if not _diff_scope_active(args):
+        return check_script("git", [CHECK_GIT_HYGIENE_PY,
+                                    GIT_HYGIENE_SCRIPT], findings=True)
+    # Diff scope grades the paths the change touches: hygiene debt
+    # in untouched files warns and never blocks an unrelated change.
+    return check_script("git", [CHECK_GIT_HYGIENE_PY,
+                                GIT_HYGIENE_SCRIPT],
+                        extra=["--changed-stdin"], findings=True,
+                        stdin=json.dumps(sorted(_changed_file_set(args))))
 
 
 # --- Agent-config security (all stacks) ---------------------------------
@@ -6115,7 +6335,7 @@ def _all_nuget_pins():
     backups never create false drift."""
     pins = {}
     names = _discover_files(DIRECTORY_PACKAGES_PROPS)
-    names += [str(path) for path in pathlib.Path().rglob(CSPROJ_GLOB)
+    names += [path.as_posix() for path in pathlib.Path().rglob(CSPROJ_GLOB)
               if not any(part in _DISCOVERY_SKIP_DIRS
                          for part in path.parts)]
     props = {}
@@ -14186,7 +14406,42 @@ _DIFF_WHOLE_REPO_CHECKS = {
 def _changed_file_set(args):
     if getattr(args, "staged", False):
         return {name.replace("\\", "/") for name in staged_files()}
-    return set(_changed_lines(False))
+    return _changed_names(args)
+
+
+def _changed_names(args):
+    """Paths the diff touches. Unlike _changed_lines this includes
+    binary and mode-only changes, which carry no line hunks."""
+    base = getattr(args, "base", None)
+    names = set(_changed_lines(False, base))
+    code, out = run(["git", "-c", GIT_QUOTEPATH, "diff",
+                     "--name-only", "--diff-filter=d", base or "HEAD"])
+    if code == 0:
+        names.update(out.splitlines())
+    return names
+
+
+_PY_IMPORT_LINE_RE = re.compile(r"^\s*(?:import|from)\s+\w")
+
+
+def _deps_import_changed(args):
+    """True when the graded range adds or edits a Python import: an
+    undeclared import then belongs to this change even though no
+    manifest moved. Only explicit --base ranges reach this; plain
+    --diff skips deps when no manifest changed."""
+    base = getattr(args, "base", None)
+    if not base:
+        return False
+    for name, lines in _changed_lines(False, base).items():
+        path = pathlib.Path(name)
+        if path.suffix != ".py" or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8",
+                              errors="ignore").splitlines()
+        if any(_PY_IMPORT_LINE_RE.match(text[n - 1])
+               for n in lines if 0 < n <= len(text)):
+            return True
+    return False
 
 
 _DIFF_RELEVANCE_PREDICATES = {
@@ -14274,7 +14529,9 @@ def _diff_downgrade(results, args):
     for r in results:
         if (r["status"] == "fail"
                 and r["check"] in _DIFF_WHOLE_REPO_CHECKS
-                and not _diff_relevant(r["check"], changed)):
+                and not _diff_relevant(r["check"], changed)
+                and not (r["check"] == "deps"
+                         and _deps_import_changed(args))):
             out.append(result(
                 r["check"], "warn",
                 "pre-existing failure in untouched files "
@@ -14550,6 +14807,10 @@ _ADOPT_TOOL_SOURCES = [
     (CHECK_CHARACTERS_PY, [HUMAN_CHARACTERS_SCRIPT, "tools/check_characters.py", "../tools/check_characters.py"]),
     (CHECK_CI_CONFIG_PY, [CI_CONFIG_CHECK_SCRIPT, "tools/check_ci_config.py", "../tools/check_ci_config.py"]),
     (CHECK_GIT_HYGIENE_PY, [GIT_HYGIENE_SCRIPT, "tools/check_git_hygiene.py", "../tools/check_git_hygiene.py"]),
+    # Sibling modules the checkers above import: without them the
+    # vendored copies crash on import in the adopter's CI.
+    (HTTP_UTIL_PY, ["tools/http_util.py", "../tools/http_util.py"]),
+    (SAFE_PATHS_PY, ["tools/safe_paths.py", "../tools/safe_paths.py"]),
     ("GENERALIZED_STYLE_GUIDE.md", ["generalized-style-guide/STYLE_GUIDE.md", "../docs/style-guide.md", "../guide/STYLE_GUIDE.md"]),
 ]
 
@@ -15336,6 +15597,8 @@ FEATURE_GROUPS = (
          f"tools/{CHECK_CHARACTERS_PY}",
          f"tools/{CHECK_CI_CONFIG_PY}",
          f"tools/{CHECK_GIT_HYGIENE_PY}",
+         f"tools/{HTTP_UTIL_PY}",
+         f"tools/{SAFE_PATHS_PY}",
          f"tools/{GITIGNORE_CATALOG_NAME}",
          "tools/ai-hooks-pack/claude-code/settings.json",
          "tools/ai-hooks-pack/codex/hooks.json",
@@ -15742,7 +16005,8 @@ def check_profile(args):
     if not copied:
         return result("profile", "skip", "no package profile adopted")
     texts = {}
-    for name in _changed_lines(getattr(args, "staged", False)):
+    for name in _changed_lines(getattr(args, "staged", False),
+                               getattr(args, "base", None)):
         path = target / name
         if path.is_file():
             texts[name] = path.read_text(encoding="utf-8",
@@ -16347,18 +16611,29 @@ def _semi_ci_content(workflow):
         "          else\n"
         "            zh types\n"
         "          fi")
+    text = text.replace(
+        "if [ -f tools/zh.py ]; then\n"
+        "            zh() { python3 tools/zh.py \"$@\"; }\n"
+        "          else\n"
+        "            python3 -m pip install --quiet "
+        "-r requirements-tools.txt\n"
+        "          fi",
+        f"python3 -m pip install --quiet {pin}")
     return text.encode()
 
 
-def _ci_entry(workflow, dst, smell):
-    if smell == "semi-smelly":
+def _ci_entry(workflow, dst, smell, pip_mode=False):
+    # Neither semi-smelly nor --pip vendors tools/, so both need
+    # the workflow that pip-installs the pinned zh.
+    if smell == "semi-smelly" or pip_mode:
         return _adopt_entry(None, dst,
                             content=_semi_ci_content(workflow),
                             group="ci-workflows")
     return _adopt_entry(workflow, dst, group="ci-workflows")
 
 
-def _plan_ci_workflows(source, entries, kind=None, smell=None):
+def _plan_ci_workflows(source, entries, kind=None, smell=None,
+                       pip_mode=False):
     workflows = source / "three-layer-wiring" / ".github" / "workflows"
     if not workflows.is_dir():
         return
@@ -16372,13 +16647,15 @@ def _plan_ci_workflows(source, entries, kind=None, smell=None):
             workflow = workflows / template
             if workflow.is_file():
                 entries.append(_ci_entry(
-                    workflow, f"{WORKFLOWS_DIR}/{dst}", smell))
+                    workflow, f"{WORKFLOWS_DIR}/{dst}", smell,
+                    pip_mode))
         return
     for workflow in sorted(workflows.iterdir()):
         if workflow.is_file() and workflow.name not in (
                 "quality-python.yml", "deps-audit-python.yml"):
             entries.append(_ci_entry(
-                workflow, f"{WORKFLOWS_DIR}/{workflow.name}", smell))
+                workflow, f"{WORKFLOWS_DIR}/{workflow.name}", smell,
+                pip_mode))
 
 
 _MYPY_INI_CONTENT = f"""# SlopThreshold Python type gate (zh types).
@@ -16397,7 +16674,7 @@ warn_redundant_casts = True
 warn_unused_configs = True
 strict_optional = True
 no_implicit_optional = True
-exclude = (?x)(^|/)(\\.venv|\\.venv-tools|build|dist)/.*|tools/(zh|check_characters|check_ci_config|check_git_hygiene|check_package_health|validate_guide_tags)\\.py$
+exclude = (?x)(^|/)(\\.venv|\\.venv-tools|build|dist)/.*|tools/(zh|check_characters|check_ci_config|check_git_hygiene|check_package_health|validate_guide_tags|http_util|safe_paths)\\.py$
 """
 
 _TYPE_EXEMPTIONS_STARTER = """# Python modules exempt from the zh types strict-on-changed pass
@@ -16614,10 +16891,33 @@ def _hook_group(hooks, event, matcher):
     return group
 
 
+# Commands earlier zh versions generated, replaced by the templates.
+_RETIRED_HOOK_COMMANDS = {
+    ("Stop", "bash scripts/zh.sh check --diff --skip drift"),
+}
+
+
+def _retire_hook_entries(hooks):
+    """Drop exact retired zh commands so an upgrade does not leave
+    the old hook running beside its replacement."""
+    changes = []
+    for event, command in sorted(_RETIRED_HOOK_COMMANDS):
+        groups = hooks.get(event) or []
+        for group in groups:
+            entries = group.get("hooks") or []
+            kept = [h for h in entries if h.get("command") != command]
+            if len(kept) != len(entries):
+                group["hooks"] = kept
+                changes.append(f"retired {event} hook: {command}")
+        if groups:
+            hooks[event] = [g for g in groups if g.get("hooks")]
+    return changes
+
+
 def _ensure_hook_entries(data, required):
     """Add/refresh required zh hook commands; adopter entries untouched."""
-    changes = []
     hooks = data.setdefault("hooks", {})
+    changes = _retire_hook_entries(hooks)
     for event, matcher, command, timeout in required:
         group = _hook_group(hooks, event, matcher)
         entries = group.setdefault("hooks", [])
@@ -16993,7 +17293,8 @@ def _collect_plan(source, kind, pip_mode, target=None, selection=None,
         _plan_ai_pack(entries)
     if on("ci-workflows"):
         _plan_ci_workflows(source, entries, kind=kind,
-                           smell=selection["smell"] if selection else None)
+                           smell=selection["smell"] if selection else None,
+                           pip_mode=pip_mode)
     _plan_gate_configs(entries, on, target=target, notes=notes)
     if profiles:
         _plan_profiles(entries, profiles)
@@ -18939,6 +19240,54 @@ def _report_hook_findings(findings):
     print("SlopThreshold hook: fix these findings before continuing.", file=sys.stderr)
     for f in findings:
         print(f, file=sys.stderr)
+
+
+_STOP_HOOK_SKIP = ("drift",)
+
+
+def _stop_hook_payload():
+    """The Stop event JSON on stdin; {} when absent or malformed."""
+    if sys.stdin is None or sys.stdin.isatty():
+        return {}
+    try:
+        payload = json.load(sys.stdin)
+    except (ValueError, OSError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def stop_hook():
+    """AI-agent Stop hook: the diff-scoped check with hook exit codes.
+
+    `zh check` exits 1 on failure, which Claude Code and Codex treat
+    as a non-blocking hook error, so the agent stopped anyway. Here
+    exit 2 plus stderr sends it back to work. When the turn was
+    already continued by a Stop hook (stop_hook_active) the findings
+    are reported without blocking again: a finding the agent cannot
+    fix must not loop forever, and git hooks and CI still gate it.
+    stdout stays empty or JSON, as the Codex Stop contract requires."""
+    payload = _stop_hook_payload()
+    args = _build_parser().parse_args(
+        ["check", "--diff", "--skip", ",".join(_STOP_HOOK_SKIP)])
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            code = _dispatch(args)
+    except Exception as exc:  # never fail silently inside a hook
+        print(f"SlopThreshold stop hook: check crashed ({exc!r}); "
+              "run zh doctor to diagnose.", file=sys.stderr)
+        code = 2
+    if code == 0:
+        return 0
+    if payload.get("stop_hook_active") is True:
+        print(json.dumps({"systemMessage":
+                          "SlopThreshold: zh check --diff still fails "
+                          "after one forced fix round; run it to see "
+                          "the findings. Commit hooks and CI will "
+                          "still block them."}))
+        return 0
+    print("SlopThreshold: fix the FAIL lines above before finishing.",
+          file=sys.stderr)
+    return 2
 
 
 def hook(args):
@@ -21421,6 +21770,7 @@ def _build_parser():
     ap.add_argument("--only", help="comma-separated subset for composites")
     ap.add_argument("--skip", help="comma-separated checks to skip in composites")
     ap.add_argument("--context", action="store_true", help="hook: print applicable guide rules instead of checking")
+    ap.add_argument("--stop", action="store_true", help="hook: agent Stop event - diff-scoped check, exit 2 sends the agent back to work")
     ap.add_argument("--pip", action="store_true", help="adopt: pin slopthreshold in requirements-tools.txt instead of copying tools/")
     ap.add_argument("--plan", action="store_true", help="adopt: print feature groups and the file plan (new/merge/conflict) and write nothing")
     ap.add_argument("--template", choices=list(ADOPT_TEMPLATES), help="adopt: feature-group preset (stealth|minimal|full); non-interactive agent path")
@@ -21522,6 +21872,8 @@ def main(argv=None):
               "running with empty config; exemptions and profiles are "
               "not applying. Fix zh.json or run zh doctor.", file=sys.stderr)
     if argv and argv[0] == "hook":
+        if "--stop" in argv:
+            return stop_hook()
         return hook(_hook_args_from_argv(argv))
     args = _build_parser().parse_args(argv)
     return _dispatch(args)

@@ -3,7 +3,85 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
-## 2.8.0 (in preparation)
+## 2.9.0 (in preparation)
+
+Breaking change: `zh pr-description` now fails AI-attribution
+footers in PR descriptions by default (it warned in 2.8.0).
+Set `"pr_attribution": "warn"` in `zh.json` to downgrade, or
+`"allow"` to pass them explicitly.
+
+- Enforcement gaps closed (audit 2026-12-28):
+  - The agent Stop hook now blocks. It ran `zh check`, which
+    exits 1, and agents treat only exit 2 as blocking. The wiring
+    calls the new `zh hook --stop`: exit 2 with findings on
+    stderr, once per turn (`stop_hook_active` reports without
+    blocking again, so an unfixable finding cannot loop).
+    `zh hooks install` and `zh adopt` retire the old command.
+  - Pre-push grades the commits being pushed. `zh pr --diff`
+    compared the working tree with HEAD, so committed violations
+    were reported as pre-existing. The hook now passes the
+    remote's commit (or the fork point) as `--base`, and
+    `--diff --base <ref>` scopes chars, format, profile and the
+    pre-existing downgrade to that range as well. A new
+    undeclared import in the range fails `zh deps`.
+  - Generated CI runs the gate: a `zh-gate` job runs
+    `zh pr --diff` against the PR base or previous push, and the
+    Python workflow gains the gitleaks job. `zh adopt --pip`
+    workflows pip-install zh instead of calling an absent
+    `tools/` folder.
+  - `check_git_hygiene.py` ships in the PyPI package, so `zh git`
+    runs instead of skipping. In diff scope only touched paths
+    fail; other hygiene debt warns.
+  - Vendored adopts copy `http_util.py` and `safe_paths.py`, and
+    the tag validator finds `tools/GENERALIZED_STYLE_GUIDE.md`,
+    so the generated health and tag steps no longer crash.
+- Stacked enforcement fixes (review of the enforcement PR):
+  pre-push grades the pushed commit in a temporary worktree, so
+  an uncommitted fix no longer masks a committed violation and
+  unrelated uncommitted work no longer blocks a clean push;
+  generated CI on a first push (no previous SHA) grades from the
+  fork point or the empty tree, never only the last commit;
+  `zh pr-description` fails AI-attribution footers by default
+  (`"pr_attribution": "warn"` downgrades, `"allow"` passes),
+  after real PR bodies shipped the footer past a warning.
+  Review of that stack: the worktree grading resolves zh in the
+  real repo (`ZH_TOOLS_ROOT`), so `--pip` adopts no longer skip
+  every pre-push check; `node_modules` is linked into the
+  worktree (junction on Windows) so eslint/tsc still block;
+  creating a branch with no new commits grades an empty range
+  instead of failing CI on old debt; an interrupted hook cleans
+  its worktree up.
+  The hook removes its `node_modules` links before the worktree:
+  Git for Windows before 2.54 follows junctions there and would
+  have emptied the real folder. A link that cannot be removed
+  leaves the worktree in place with a message. A Windows CI job
+  covers it on current Git and on 2.53.
+- Health/deps diff scoping (consumer feedback 2026-12-27, zh
+  2.8.0): on Windows, nested pin-file paths discovered with
+  backslash separators made `git show HEAD:<path>` fail, so the
+  base read as empty and health graded every pin as changed
+  (timing out) while deps admitted every package as new, on a
+  diff that touched no manifest. Discovered paths are now
+  forward-slash repo paths at every git boundary, and plain
+  `zh check --diff` skips health/deps with a named reason when
+  no manifest file changed vs HEAD. Explicit `--base` ranges,
+  `--full`, staged, and whole-repo runs grade as before.
+- `zh arch` namespace-drift extension (opt-in, same declared
+  rules): C# global usings (`global using` in code and MSBuild
+  `<Using Include>`) now apply to every file in their project
+  instead of only the file declaring them; fully-qualified
+  references to namespaces declared in the repo
+  (`App.Infra.Data.Db`, `global::...`) count as edges even
+  without a `using`; framework roots (`Microsoft.*`, `System.*`)
+  are never internal namespaces, so a repo declaring
+  `Microsoft.EntityFrameworkCore` cannot make framework
+  references look internal, while an explicit framework `using`
+  is still graded as written. Proven against three old
+  monolith-shaped applications before building: namespace graphs
+  readable, near-acyclic, real Application-to-Infrastructure
+  drift visible in counts (docs/architecture.md).
+
+## 2.8.0 (2026-12-24)
 
 Carries the 2.7.0 whole-fixes set (never published on its own;
 see its section below) plus the depth-4 gap closure slices A-P.

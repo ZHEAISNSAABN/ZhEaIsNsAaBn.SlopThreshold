@@ -32,8 +32,8 @@ the copying).
    - Pip (preferred): `zh adopt --pip` writes `requirements-tools.txt`
      pinning `slopthreshold`; run `bash scripts/install-tools.sh` to
      install it into `.venv-tools`. Nothing lands in `tools/`.
-   - Vendored: `zh adopt` copies `validate_guide_tags.py` and
-     `check_package_health.py` into `tools/`, plus the generalized guide
+   - Vendored: `zh adopt` copies `zh.py`, its checkers and
+     their helper modules into `tools/`, plus the generalized guide
      as `tools/GENERALIZED_STYLE_GUIDE.md` (the validator's default
      search path) or pass `--generalized`.
 3. Enable the hook: `git config core.hooksPath .githooks`.
@@ -53,6 +53,7 @@ the copying).
 | Check | Commit hook | CI |
 |---|---|---|
 | gitleaks (staged / full history) | staged | full |
+| `zh pr` house gate (`zh-gate` job) | staged; pushed commits on push | PR diff |
 | Style-guide tag validator | when guide staged | always |
 | Health gate | when pins change | always |
 | dotnet format verify | staged .cs | whole solution |

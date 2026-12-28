@@ -6,7 +6,8 @@ guide tags, CI config, package health, formatting, optional build with
 analyzers) and exits 2 with rule-tagged findings the agent must fix in the
 same turn. `zh hook --context` prints the guide rules that apply to the
 edited file types (soft enforcement for judgment rules). A Stop hook runs
-the full `zh check` so nothing leaves a session un-gated.
+`zh hook --stop`: the diff-scoped `zh check`, exiting 2 on findings so the
+agent goes back to fix them (once per turn, never an endless loop).
 
 ## Wiring is generated, not tracked
 

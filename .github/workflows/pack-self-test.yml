@@ -96,3 +96,46 @@ jobs:
         env:
           PACK_ROOT: ${{ github.workspace }}/packs
         run: python3 packs/pack-self-test/run_local.py
+
+  # The pre-push hook links node_modules into a temporary worktree.
+  # Git for Windows before 2.54 empties a junction's target when it
+  # removes a worktree, which only a real Windows run can prove safe.
+  prepush-windows:
+    name: Pre-push junction safety (Windows)
+    needs: direction
+    if: needs.direction.outputs.mode != 'sync'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Current Git
+        run: |
+          git --version
+          python -m unittest discover -s tools -p test_prepush_links.py -v
+      - name: Git 2.53, which follows junctions
+        run: |
+          curl -fsSL -o mingit.zip https://github.com/git-for-windows/git/releases/download/v2.53.0.windows.2/MinGit-2.53.0.2-64-bit.zip
+          echo "d4bf83d6a860ccae9af44e508e1e00a39f09db6fa78a9ba5543b94d87ca22a29 *mingit.zip" | sha256sum -c -
+          old="$(cygpath -u "$RUNNER_TEMP")/mingit"
+          python -m zipfile -e mingit.zip "$(cygpath -w "$old")"
+          export PATH="$old/cmd:$PATH"
+          git --version | grep -F 2.53.0
+          # Canary: this Git must show the bug, or the test proves nothing.
+          canary="$(cygpath -u "$RUNNER_TEMP")/canary"
+          mkdir -p "$canary/target" && touch "$canary/target/keep.txt"
+          git worktree add --detach -q "$canary/tree" HEAD
+          cmd //c mklink //J "$(cygpath -w "$canary/tree/link")" "$(cygpath -w "$canary/target")"
+          git worktree remove --force "$canary/tree" || true
+          if [ -e "$canary/target/keep.txt" ]; then
+            echo "::error::Git 2.53 kept the junction target; the canary no longer reproduces the bug."
+            exit 1
+          fi
+          export ZH_TEST_GIT_VERSION=2.53.0
+          python -m unittest discover -s tools -p test_prepush_links.py -v
