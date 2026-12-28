@@ -2199,6 +2199,24 @@ def _lint_detail(entries, cap):
     return lines
 
 
+def _lint_missing_result(missing):
+    details = []
+    for entry in missing:
+        notes = getattr(entry, "findings", ())
+        if notes:
+            details.extend(notes)
+        else:
+            tool = entry[0].removesuffix("-not-installed")
+            details.append(_not_checked_detail(
+                tool, tool, f"{tool} lint"))
+    return result(
+        "lint", "warn",
+        "WARNING: lint did not run locally for "
+        + ", ".join(e[0].removesuffix("-not-installed")
+                    for e in missing)
+        + " - " + "; ".join(details))
+
+
 def check_lint(args):
     staged = staged_files() if args.staged else []
     ran = []
@@ -2228,21 +2246,7 @@ def check_lint(args):
     missing = [entry for entry in ran
                if entry[0].endswith("-not-installed")]
     if missing:
-        details = []
-        for entry in missing:
-            notes = getattr(entry, "findings", ())
-            if notes:
-                details.extend(notes)
-            else:
-                tool = entry[0].removesuffix("-not-installed")
-                details.append(_not_checked_detail(
-                    tool, tool, f"{tool} lint"))
-        return result(
-            "lint", "warn",
-            "WARNING: lint did not run locally for "
-            + ", ".join(e[0].removesuffix("-not-installed")
-                        for e in missing)
-            + " - " + "; ".join(details))
+        return _lint_missing_result(missing)
     notes = _lint_detail(
         [entry for entry in ran if getattr(entry, "findings", ())],
         _LINT_COMPOSITE_CAP
@@ -19246,6 +19250,51 @@ def _adopt_language_step(target):
           "in zh.json (ST-FMT-15 profile)")
 
 
+def _baseline_format_count(target, counts):
+    if not _has_dotnet_project(target):
+        return
+    if not _dotnet_exe():
+        print("baseline: WARNING dotnet not found on PATH or in "
+              "~/.dotnet, so no "
+              "format baseline was recorded; the format gate first "
+              "runs in CI and may fail there - install the SDK and "
+              "re-run zh adopt --force to grandfather format debt")
+        return
+    mismatch = _dotnet_sdk_mismatch(target)
+    if mismatch:
+        print(f"baseline: WARNING SDK mismatch - {mismatch}; "
+              "no format baseline recorded")
+        return
+    _code, out = run(
+        ["dotnet", "format", "--verify-no-changes"],
+        cwd=target)
+    blocking, pre_existing = _classify_format_diagnostics(
+        out, {})
+    counts["format"] = max(
+        0, blocking + pre_existing - _house_format_count(out))
+
+
+def _baseline_ruff_count(target, counts):
+    ruff_targets = _ruff_targets(target)
+    if not ruff_targets:
+        return
+    if not _ruff_available():
+        print("baseline: WARNING ruff is not installed, so no ruff "
+              "baseline was recorded; pre-existing ruff debt first "
+              "fails in CI - install ruff (pip install ruff) and "
+              "re-run zh adopt --force to grandfather it")
+        return
+    code, out = run([sys.executable, "-m", "ruff", "check",
+                     "--output-format=concise", *ruff_targets],
+                    cwd=target)
+    if code in (0, 1):
+        counts["ruff"] = sum(_ruff_groups(out).values())
+    else:
+        print(f"baseline: WARNING ruff exited {code}, so no "
+              "ruff baseline was recorded; fix the ruff "
+              "configuration and re-run zh adopt --force")
+
+
 def _adopt_baseline_step(target, force):
     """Record adopt-time chars/format/ruff violation counts so
     pre-existing debt is grandfathered and only growth fails.
@@ -19263,41 +19312,8 @@ def _adopt_baseline_step(target, force):
                           *_chars_language_args(),
                           *_chars_message_args()], cwd=target)
         counts["chars"] = _chars_error_count(out)
-    if _has_dotnet_project(target) and not _dotnet_exe():
-        print("baseline: WARNING dotnet not found on PATH or in "
-              "~/.dotnet, so no "
-              "format baseline was recorded; the format gate first "
-              "runs in CI and may fail there - install the SDK and "
-              "re-run zh adopt --force to grandfather format debt")
-    elif _has_dotnet_project(target):
-        mismatch = _dotnet_sdk_mismatch(target)
-        if mismatch:
-            print(f"baseline: WARNING SDK mismatch - {mismatch}; "
-                  "no format baseline recorded")
-        else:
-            _code, out = run(
-                ["dotnet", "format", "--verify-no-changes"],
-                cwd=target)
-            blocking, pre_existing = _classify_format_diagnostics(
-                out, {})
-            counts["format"] = max(
-                0, blocking + pre_existing - _house_format_count(out))
-    ruff_targets = _ruff_targets(target)
-    if ruff_targets and not _ruff_available():
-        print("baseline: WARNING ruff is not installed, so no ruff "
-              "baseline was recorded; pre-existing ruff debt first "
-              "fails in CI - install ruff (pip install ruff) and "
-              "re-run zh adopt --force to grandfather it")
-    elif ruff_targets:
-        code, out = run([sys.executable, "-m", "ruff", "check",
-                         "--output-format=concise", *ruff_targets],
-                        cwd=target)
-        if code in (0, 1):
-            counts["ruff"] = sum(_ruff_groups(out).values())
-        else:
-            print(f"baseline: WARNING ruff exited {code}, so no "
-                  "ruff baseline was recorded; fix the ruff "
-                  "configuration and re-run zh adopt --force")
+    _baseline_format_count(target, counts)
+    _baseline_ruff_count(target, counts)
     health_script = find_tool(CHECK_PACKAGE_HEALTH_PY,
                               HEALTH_GATE_CHECKER_SCRIPT)
     if health_script:
