@@ -472,6 +472,9 @@ def _zh_config_shape_error(config):
     format_error = _format_shape_error(config.get("format"))
     if format_error:
         return format_error
+    msg_error = _msg_shape_error(config.get("msg"))
+    if msg_error:
+        return msg_error
     return _stats_shape_error(config.get("stats")) or \
         _profiles_shape_error(config.get("profiles")) or \
         _adopt_prefs_shape_error(config.get("adopt"))
@@ -494,6 +497,33 @@ def _format_shape_error(fmt):
                 style in HOUSE_FORMAT_STYLES for style in styles)):
         return ("zh.json format.house_style must list only "
                 + ", ".join(HOUSE_FORMAT_STYLES))
+    return ""
+
+
+def _msg_shape_error(msg):
+    """zh.json msg: house commit-format allowance. subject_prefix_pattern
+    is stripped before Conventional grading (e.g. a date prefix);
+    subject_pattern is a full alternative subject regex. Both are
+    declared per repo - employer house formats pass without weakening
+    the default for everyone else."""
+    if msg is None:
+        return ""
+    if not isinstance(msg, dict):
+        return 'zh.json msg must be {"subject_prefix_pattern": "..."}'
+    unknown = sorted(set(msg) - {"subject_prefix_pattern",
+                                 "subject_pattern"})
+    if unknown:
+        return f"zh.json msg has unknown key(s) {', '.join(unknown)}"
+    for key in ("subject_prefix_pattern", "subject_pattern"):
+        value = msg.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value:
+            return f"zh.json msg.{key} must be a regex string"
+        try:
+            re.compile(value)
+        except re.error as exc:
+            return f"zh.json msg.{key} is not a valid regex: {exc}"
     return ""
 
 
@@ -3860,10 +3890,23 @@ def _msg_subject_style_problems(subject, text):
 
 
 def _msg_subject_problems(subject):
-    m = _MSG_SUBJECT_RE.match(subject)
-    if not m:
-        return ["subject must start with a Conventional Commits type (feat:, fix:, refactor:, docs:, test:, chore:)"]
-    return _msg_subject_style_problems(subject, m.group(4))
+    msg_cfg = ZH_CONFIG.get("msg") or {}
+    prefix = msg_cfg.get("subject_prefix_pattern")
+    graded = subject
+    if prefix:
+        graded = re.sub(prefix, "", subject, count=1)
+    m = _MSG_SUBJECT_RE.match(graded)
+    if m:
+        return _msg_subject_style_problems(subject, m.group(4))
+    pattern = msg_cfg.get("subject_pattern")
+    if pattern and re.match(pattern, subject):
+        return _msg_subject_style_problems(subject, subject)
+    hint = ("subject must start with a Conventional Commits type "
+            "(feat:, fix:, refactor:, docs:, test:, chore:)")
+    if not prefix and not pattern:
+        hint += ('; a house format can be declared in zh.json '
+                 '"msg": {"subject_prefix_pattern": "..."}')
+    return [hint]
 
 
 # ST-GIT-10: AI attribution trailers. Agents emit different forms by
@@ -4001,26 +4044,12 @@ def check_msg(args):
     path = args.msg_file
     if not path:
         return result("msg", "skip", "no commit message file")
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-    try:
-        from safe_paths import resolve_under
-    except ImportError:
-        # Vendored zh.py without its sibling helper (shim layout):
-        # same resolve-under-root rule, inline, never a crash.
-        def resolve_under(candidate, root):
-            root_resolved = pathlib.Path(root).resolve()
-            cand = pathlib.Path(candidate)
-            resolved = cand.resolve() if cand.is_absolute() \
-                else (root_resolved / cand).resolve()
-            if resolved != root_resolved and not \
-                    resolved.is_relative_to(root_resolved):
-                raise ValueError(
-                    f"path escapes its allowed root: {candidate}")
-            return resolved
-    try:
-        msg_path = resolve_under(path, pathlib.Path.cwd())
-    except ValueError:
-        return result("msg", "fail", "commit message file escapes the repository")
+    # Read-only grading of a named file: message files legitimately
+    # live outside the repo (temp files, editor buffers, .git/).
+    # Traversal guards belong where zh writes, not here.
+    cand = pathlib.Path(path)
+    msg_path = cand if cand.is_absolute() else \
+        pathlib.Path.cwd() / cand
     if not msg_path.is_file():
         return result("msg", "skip", "no commit message file")
     lines = _msg_lines(str(msg_path))
