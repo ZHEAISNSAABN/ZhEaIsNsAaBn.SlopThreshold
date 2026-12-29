@@ -1872,17 +1872,50 @@ def _house_format_count(out):
     return count
 
 
-def _print_format_diagnostics(out, label):
+def _format_diagnostic_lines(out):
+    return [line.strip() for line in out.splitlines()
+            if re.search(r"\(\d+,\d+\):|\berror\b", line,
+                         re.IGNORECASE)]
+
+
+def _diagnostic_on_changed_line(line, changed):
+    match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+    if not match:
+        return True  # unparsed error lines always surface
+    path = pathlib.Path(match.group(1)).as_posix()
+    lineno = int(match.group(2))
+    matches = [p for p in changed
+               if path == p or path.endswith("/" + p)]
+    rel = max(matches, key=len) if matches else None
+    return bool(rel and lineno in changed[rel])
+
+
+def _print_format_diagnostics(out, label, changed=None):
     """Failure detail must be visible: capped diagnostic lines,
-    never a bare summary (the zh ci detail lesson)."""
-    lines = [line.strip() for line in out.splitlines()
-             if re.search(r"\(\d+,\d+\):|\berror\b", line,
-                          re.IGNORECASE)]
+    never a bare summary (the zh ci detail lesson). In diff mode
+    changed-line diagnostics print first and pre-existing ones in
+    the same touched file collapse to a count - 248 house-style
+    diagnostics must not drown the lines the author just wrote."""
+    lines = _format_diagnostic_lines(out)
     if not lines:
         # Unrecognised failure shape: last output lines are still
         # detail; a bare summary is never acceptable.
         lines = [line.strip() for line in out.splitlines()
                  if line.strip()][-10:]
+        changed = None
+    if changed:
+        mine = [ln for ln in lines
+                if _diagnostic_on_changed_line(ln, changed)]
+        rest = len(lines) - len(mine)
+        for line in mine[:20]:
+            print(f"  {label}: {line}")
+        if len(mine) > 20:
+            print(f"  {label}: and {len(mine) - 20} more "
+                  "changed-line diagnostic(s)")
+        if rest:
+            print(f"  {label}: {rest} pre-existing diagnostic(s) "
+                  "in touched files counted, not listed")
+        return
     for line in lines[:50]:
         print(f"  {label}: {line}")
     if len(lines) > 50:
@@ -1937,7 +1970,10 @@ def _format_dotnet(args):
         return ("dotnet-format", code)
     if _format_failure_excused(args, out, _house_format_count(out)):
         return ("dotnet-format", 0)
-    _print_format_diagnostics(out, "dotnet-format")
+    changed = _changed_lines(args.staged,
+                             getattr(args, "base", None)) \
+        if _diff_scope_active(args) else None
+    _print_format_diagnostics(out, "dotnet-format", changed)
     return ("dotnet-format", code)
 
 

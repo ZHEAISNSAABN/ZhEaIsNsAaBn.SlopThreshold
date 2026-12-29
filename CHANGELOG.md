@@ -16,6 +16,10 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   (`msg.subject_prefix_pattern` / `msg.subject_pattern`) instead of
   failing every commit in repos that will not change format for zh.
 
+- Format failures in diff mode list changed-line diagnostics first
+  (capped) and collapse pre-existing diagnostics in touched files
+  to a count, instead of drowning new lines in house-style noise.
+
 ## 2.9.1 (2026-12-28)
 
 - Doctor no longer fails semi-smelly/non-smelly for absent or stale
