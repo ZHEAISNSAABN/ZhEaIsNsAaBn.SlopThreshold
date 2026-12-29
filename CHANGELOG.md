@@ -3,7 +3,15 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
-## 2.9.1 (in preparation)
+## Unreleased
+
+- Hooks and install scripts never invoke bare python/python3:
+  interpreters are probed (venv and py launcher first), so the
+  Windows Microsoft Store stub cannot fail hooks open; bare-python
+  zh hook entries are retired on upgrade. `zh update` now warns
+  when an older zh shadows the wrapper on PATH.
+
+## 2.9.1 (2026-12-28)
 
 - Doctor no longer fails semi-smelly/non-smelly for absent or stale
   agent wiring; adopt upgrades workflow pins in place, omits the
