@@ -1872,17 +1872,50 @@ def _house_format_count(out):
     return count
 
 
-def _print_format_diagnostics(out, label):
+def _format_diagnostic_lines(out):
+    return [line.strip() for line in out.splitlines()
+            if re.search(r"\(\d+,\d+\):|\berror\b", line,
+                         re.IGNORECASE)]
+
+
+def _diagnostic_on_changed_line(line, changed):
+    match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+    if not match:
+        return True  # unparsed error lines always surface
+    path = pathlib.Path(match.group(1)).as_posix()
+    lineno = int(match.group(2))
+    matches = [p for p in changed
+               if path == p or path.endswith("/" + p)]
+    rel = max(matches, key=len) if matches else None
+    return bool(rel and lineno in changed[rel])
+
+
+def _print_format_diagnostics(out, label, changed=None):
     """Failure detail must be visible: capped diagnostic lines,
-    never a bare summary (the zh ci detail lesson)."""
-    lines = [line.strip() for line in out.splitlines()
-             if re.search(r"\(\d+,\d+\):|\berror\b", line,
-                          re.IGNORECASE)]
+    never a bare summary (the zh ci detail lesson). In diff mode
+    changed-line diagnostics print first and pre-existing ones in
+    the same touched file collapse to a count - 248 house-style
+    diagnostics must not drown the lines the author just wrote."""
+    lines = _format_diagnostic_lines(out)
     if not lines:
         # Unrecognised failure shape: last output lines are still
         # detail; a bare summary is never acceptable.
         lines = [line.strip() for line in out.splitlines()
                  if line.strip()][-10:]
+        changed = None
+    if changed:
+        mine = [ln for ln in lines
+                if _diagnostic_on_changed_line(ln, changed)]
+        rest = len(lines) - len(mine)
+        for line in mine[:20]:
+            print(f"  {label}: {line}")
+        if len(mine) > 20:
+            print(f"  {label}: and {len(mine) - 20} more "
+                  "changed-line diagnostic(s)")
+        if rest:
+            print(f"  {label}: {rest} pre-existing diagnostic(s) "
+                  "in touched files counted, not listed")
+        return
     for line in lines[:50]:
         print(f"  {label}: {line}")
     if len(lines) > 50:
@@ -1937,7 +1970,10 @@ def _format_dotnet(args):
         return ("dotnet-format", code)
     if _format_failure_excused(args, out, _house_format_count(out)):
         return ("dotnet-format", 0)
-    _print_format_diagnostics(out, "dotnet-format")
+    changed = _changed_lines(args.staged,
+                             getattr(args, "base", None)) \
+        if _diff_scope_active(args) else None
+    _print_format_diagnostics(out, "dotnet-format", changed)
     return ("dotnet-format", code)
 
 
@@ -17487,8 +17523,10 @@ _RETIRED_HOOK_COMMANDS = {
 # the Microsoft Store stub, so the hook fails open and spams every
 # tool call. zh-generated forms are retired on upgrade; the template
 # command (bash scripts/zh.sh ...) replaces them.
-_BARE_PYTHON_HOOK_RE = re.compile(
-    r"^python3?\s+.*\bzh(\.py)?\b.*\bhook\b")
+def _is_bare_python_zh_hook(command):
+    text = (command or "").strip()
+    return (text.startswith(("python ", "python3 "))
+            and "zh" in text and " hook" in text)
 
 
 def _retire_hook_entries(hooks):
@@ -17505,19 +17543,24 @@ def _retire_hook_entries(hooks):
                 changes.append(f"retired {event} hook: {command}")
         if groups:
             hooks[event] = [g for g in groups if g.get("hooks")]
-    for event, groups in list(hooks.items()):
-        for group in groups or []:
-            entries = group.get("hooks") or []
-            kept = [h for h in entries
-                    if not _BARE_PYTHON_HOOK_RE.match(
-                        h.get("command") or "")]
-            if len(kept) != len(entries):
-                group["hooks"] = kept
-                changes.append(
-                    f"retired {event} bare-python hook "
-                    "(Microsoft Store stub risk on Windows)")
-        if groups:
-            hooks[event] = [g for g in groups if g.get("hooks")]
+    for event, groups in hooks.items():
+        changes.extend(_retire_bare_python_hooks(event, groups))
+    return changes
+
+
+def _retire_bare_python_hooks(event, groups):
+    changes = []
+    for group in groups or []:
+        entries = group.get("hooks") or []
+        kept = [h for h in entries
+                if not _is_bare_python_zh_hook(h.get("command"))]
+        if len(kept) != len(entries):
+            group["hooks"] = kept
+            changes.append(
+                f"retired {event} bare-python hook "
+                "(Microsoft Store stub risk on Windows)")
+    if groups:
+        groups[:] = [g for g in groups if g.get("hooks")]
     return changes
 
 
