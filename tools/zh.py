@@ -17523,8 +17523,10 @@ _RETIRED_HOOK_COMMANDS = {
 # the Microsoft Store stub, so the hook fails open and spams every
 # tool call. zh-generated forms are retired on upgrade; the template
 # command (bash scripts/zh.sh ...) replaces them.
-_BARE_PYTHON_HOOK_RE = re.compile(
-    r"^python3?\s+.*\bzh(\.py)?\b.*\bhook\b")
+def _is_bare_python_zh_hook(command):
+    text = (command or "").strip()
+    return (text.startswith(("python ", "python3 "))
+            and "zh" in text and " hook" in text)
 
 
 def _retire_hook_entries(hooks):
@@ -17541,19 +17543,24 @@ def _retire_hook_entries(hooks):
                 changes.append(f"retired {event} hook: {command}")
         if groups:
             hooks[event] = [g for g in groups if g.get("hooks")]
-    for event, groups in list(hooks.items()):
-        for group in groups or []:
-            entries = group.get("hooks") or []
-            kept = [h for h in entries
-                    if not _BARE_PYTHON_HOOK_RE.match(
-                        h.get("command") or "")]
-            if len(kept) != len(entries):
-                group["hooks"] = kept
-                changes.append(
-                    f"retired {event} bare-python hook "
-                    "(Microsoft Store stub risk on Windows)")
-        if groups:
-            hooks[event] = [g for g in groups if g.get("hooks")]
+    for event, groups in hooks.items():
+        changes.extend(_retire_bare_python_hooks(event, groups))
+    return changes
+
+
+def _retire_bare_python_hooks(event, groups):
+    changes = []
+    for group in groups or []:
+        entries = group.get("hooks") or []
+        kept = [h for h in entries
+                if not _is_bare_python_zh_hook(h.get("command"))]
+        if len(kept) != len(entries):
+            group["hooks"] = kept
+            changes.append(
+                f"retired {event} bare-python hook "
+                "(Microsoft Store stub risk on Windows)")
+    if groups:
+        groups[:] = [g for g in groups if g.get("hooks")]
     return changes
 
 
