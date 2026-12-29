@@ -187,11 +187,11 @@ class MoreBranchTests(unittest.TestCase):
             self.assertEqual(zh._lint_hadolint(),
                              ("hadolint-not-installed", 0))
 
-    def test_msg_without_safe_paths_sibling(self):
+    def test_msg_outside_repo_missing_skips(self):
+        # Read-only grading: outside-repo paths are allowed, and a
+        # missing file skips instead of failing on traversal.
         root = _repo({"msg.txt": "fix: thing\n"})
         args = types.SimpleNamespace(msg_file="../escape.txt")
-        with _Cwd(root), mock.patch.dict(
-                sys.modules, {"safe_paths": None}):
+        with _Cwd(root):
             result = zh.check_msg(args)
-        self.assertEqual(result["status"], "fail")
-        self.assertIn("escapes", result["detail"])
+        self.assertEqual(result["status"], "skip")
