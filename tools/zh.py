@@ -17454,6 +17454,12 @@ def _hook_group(hooks, event, matcher):
 _RETIRED_HOOK_COMMANDS = {
     ("Stop", "bash scripts/zh.sh check --diff --skip drift"),
 }
+# Bare python/python3 hook commands: on Windows both can resolve to
+# the Microsoft Store stub, so the hook fails open and spams every
+# tool call. zh-generated forms are retired on upgrade; the template
+# command (bash scripts/zh.sh ...) replaces them.
+_BARE_PYTHON_HOOK_RE = re.compile(
+    r"^python3?\s+.*\bzh(\.py)?\b.*\bhook\b")
 
 
 def _retire_hook_entries(hooks):
@@ -17468,6 +17474,19 @@ def _retire_hook_entries(hooks):
             if len(kept) != len(entries):
                 group["hooks"] = kept
                 changes.append(f"retired {event} hook: {command}")
+        if groups:
+            hooks[event] = [g for g in groups if g.get("hooks")]
+    for event, groups in list(hooks.items()):
+        for group in groups or []:
+            entries = group.get("hooks") or []
+            kept = [h for h in entries
+                    if not _BARE_PYTHON_HOOK_RE.match(
+                        h.get("command") or "")]
+            if len(kept) != len(entries):
+                group["hooks"] = kept
+                changes.append(
+                    f"retired {event} bare-python hook "
+                    "(Microsoft Store stub risk on Windows)")
         if groups:
             hooks[event] = [g for g in groups if g.get("hooks")]
     return changes
@@ -21837,6 +21856,12 @@ def cmd_update(args):
         return 2
     print(f"global zh updated: {detail} ({_global_zh_exe(home)}); "
           f"wrapper refreshed at {target}")
+    shadow = _zh_path_shadow(target)
+    if shadow:
+        print(f"warning: {shadow} shadows the wrapper on PATH; "
+              "plain `zh` will answer with that older install, "
+              "not this update - remove it or move the wrapper "
+              "dir earlier on PATH", file=sys.stderr)
     pin = _pinned_zh_version()
     if pin:
         print(f"this repo pins slopthreshold=={pin}; local never "
