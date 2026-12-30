@@ -260,6 +260,7 @@ PACKAGE_LOCK_JSON = "package-lock.json"
 PNPM_LOCK_YAML = "pnpm-lock.yaml"
 SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
+DOTNET_DIAGNOSTIC_RE = r"(.+?)\((\d+),(\d+)\):"
 # The zheaisnsaabn meta-package rides the same version train as
 # slopthreshold (pypi-prefix pins slopthreshold==<same version>), so
 # a requirements-tools.txt carrying both pins must move both -
@@ -1814,7 +1815,7 @@ def _classify_format_diagnostics(out, changed):
     pre_existing = 0
     unparsed_errors = 0
     for line in out.splitlines():
-        match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+        match = re.match(DOTNET_DIAGNOSTIC_RE, line.strip())
         if not match:
             if re.search(r"\berror\b", line, re.IGNORECASE):
                 unparsed_errors += 1
@@ -1854,7 +1855,7 @@ def _house_format_count(out):
     cache = {}
     count = 0
     for line in out.splitlines():
-        match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+        match = re.match(DOTNET_DIAGNOSTIC_RE, line.strip())
         if not match or "WHITESPACE" not in line:
             continue
         path = match.group(1)
@@ -1879,7 +1880,7 @@ def _format_diagnostic_lines(out):
 
 
 def _diagnostic_on_changed_line(line, changed):
-    match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+    match = re.match(DOTNET_DIAGNOSTIC_RE, line.strip())
     if not match:
         return True  # unparsed error lines always surface
     path = pathlib.Path(match.group(1)).as_posix()
