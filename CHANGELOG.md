@@ -11,6 +11,11 @@ deprecation policy in [docs/deprecation.md](docs/deprecation.md).
   zh hook entries are retired on upgrade. `zh update` now warns
   when an older zh shadows the wrapper on PATH.
 
+- `zh msg` grades message files outside the repo read-only, and a
+  house commit format can be declared in zh.json
+  (`msg.subject_prefix_pattern` / `msg.subject_pattern`) instead of
+  failing every commit in repos that will not change format for zh.
+
 ## 2.9.1 (2026-12-28)
 
 - Doctor no longer fails semi-smelly/non-smelly for absent or stale
