@@ -260,6 +260,7 @@ PACKAGE_LOCK_JSON = "package-lock.json"
 PNPM_LOCK_YAML = "pnpm-lock.yaml"
 SKILLS_LOCK_JSON = "skills-lock.json"
 PIN_PREFIX = "slopthreshold=="
+DOTNET_DIAGNOSTIC_RE = r"(.+?)\((\d+),(\d+)\):"
 # The zheaisnsaabn meta-package rides the same version train as
 # slopthreshold (pypi-prefix pins slopthreshold==<same version>), so
 # a requirements-tools.txt carrying both pins must move both -
@@ -472,6 +473,9 @@ def _zh_config_shape_error(config):
     format_error = _format_shape_error(config.get("format"))
     if format_error:
         return format_error
+    msg_error = _msg_shape_error(config.get("msg"))
+    if msg_error:
+        return msg_error
     return _stats_shape_error(config.get("stats")) or \
         _profiles_shape_error(config.get("profiles")) or \
         _adopt_prefs_shape_error(config.get("adopt"))
@@ -494,6 +498,33 @@ def _format_shape_error(fmt):
                 style in HOUSE_FORMAT_STYLES for style in styles)):
         return ("zh.json format.house_style must list only "
                 + ", ".join(HOUSE_FORMAT_STYLES))
+    return ""
+
+
+def _msg_shape_error(msg):
+    """zh.json msg: house commit-format allowance. subject_prefix_pattern
+    is stripped before Conventional grading (e.g. a date prefix);
+    subject_pattern is a full alternative subject regex. Both are
+    declared per repo - employer house formats pass without weakening
+    the default for everyone else."""
+    if msg is None:
+        return ""
+    if not isinstance(msg, dict):
+        return 'zh.json msg must be {"subject_prefix_pattern": "..."}'
+    unknown = sorted(set(msg) - {"subject_prefix_pattern",
+                                 "subject_pattern"})
+    if unknown:
+        return f"zh.json msg has unknown key(s) {', '.join(unknown)}"
+    for key in ("subject_prefix_pattern", "subject_pattern"):
+        value = msg.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value:
+            return f"zh.json msg.{key} must be a regex string"
+        try:
+            re.compile(value)
+        except re.error as exc:
+            return f"zh.json msg.{key} is not a valid regex: {exc}"
     return ""
 
 
@@ -1784,7 +1815,7 @@ def _classify_format_diagnostics(out, changed):
     pre_existing = 0
     unparsed_errors = 0
     for line in out.splitlines():
-        match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+        match = re.match(DOTNET_DIAGNOSTIC_RE, line.strip())
         if not match:
             if re.search(r"\berror\b", line, re.IGNORECASE):
                 unparsed_errors += 1
@@ -1824,7 +1855,7 @@ def _house_format_count(out):
     cache = {}
     count = 0
     for line in out.splitlines():
-        match = re.match(r"(.+?)\((\d+),(\d+)\):", line.strip())
+        match = re.match(DOTNET_DIAGNOSTIC_RE, line.strip())
         if not match or "WHITESPACE" not in line:
             continue
         path = match.group(1)
@@ -1842,17 +1873,50 @@ def _house_format_count(out):
     return count
 
 
-def _print_format_diagnostics(out, label):
+def _format_diagnostic_lines(out):
+    return [line.strip() for line in out.splitlines()
+            if re.search(r"\(\d+,\d+\):|\berror\b", line,
+                         re.IGNORECASE)]
+
+
+def _diagnostic_on_changed_line(line, changed):
+    match = re.match(DOTNET_DIAGNOSTIC_RE, line.strip())
+    if not match:
+        return True  # unparsed error lines always surface
+    path = pathlib.Path(match.group(1)).as_posix()
+    lineno = int(match.group(2))
+    matches = [p for p in changed
+               if path == p or path.endswith("/" + p)]
+    rel = max(matches, key=len) if matches else None
+    return bool(rel and lineno in changed[rel])
+
+
+def _print_format_diagnostics(out, label, changed=None):
     """Failure detail must be visible: capped diagnostic lines,
-    never a bare summary (the zh ci detail lesson)."""
-    lines = [line.strip() for line in out.splitlines()
-             if re.search(r"\(\d+,\d+\):|\berror\b", line,
-                          re.IGNORECASE)]
+    never a bare summary (the zh ci detail lesson). In diff mode
+    changed-line diagnostics print first and pre-existing ones in
+    the same touched file collapse to a count - 248 house-style
+    diagnostics must not drown the lines the author just wrote."""
+    lines = _format_diagnostic_lines(out)
     if not lines:
         # Unrecognised failure shape: last output lines are still
         # detail; a bare summary is never acceptable.
         lines = [line.strip() for line in out.splitlines()
                  if line.strip()][-10:]
+        changed = None
+    if changed:
+        mine = [ln for ln in lines
+                if _diagnostic_on_changed_line(ln, changed)]
+        rest = len(lines) - len(mine)
+        for line in mine[:20]:
+            print(f"  {label}: {line}")
+        if len(mine) > 20:
+            print(f"  {label}: and {len(mine) - 20} more "
+                  "changed-line diagnostic(s)")
+        if rest:
+            print(f"  {label}: {rest} pre-existing diagnostic(s) "
+                  "in touched files counted, not listed")
+        return
     for line in lines[:50]:
         print(f"  {label}: {line}")
     if len(lines) > 50:
@@ -1907,7 +1971,10 @@ def _format_dotnet(args):
         return ("dotnet-format", code)
     if _format_failure_excused(args, out, _house_format_count(out)):
         return ("dotnet-format", 0)
-    _print_format_diagnostics(out, "dotnet-format")
+    changed = _changed_lines(args.staged,
+                             getattr(args, "base", None)) \
+        if _diff_scope_active(args) else None
+    _print_format_diagnostics(out, "dotnet-format", changed)
     return ("dotnet-format", code)
 
 
@@ -3860,10 +3927,23 @@ def _msg_subject_style_problems(subject, text):
 
 
 def _msg_subject_problems(subject):
-    m = _MSG_SUBJECT_RE.match(subject)
-    if not m:
-        return ["subject must start with a Conventional Commits type (feat:, fix:, refactor:, docs:, test:, chore:)"]
-    return _msg_subject_style_problems(subject, m.group(4))
+    msg_cfg = ZH_CONFIG.get("msg") or {}
+    prefix = msg_cfg.get("subject_prefix_pattern")
+    graded = subject
+    if prefix:
+        graded = re.sub(prefix, "", subject, count=1)
+    m = _MSG_SUBJECT_RE.match(graded)
+    if m:
+        return _msg_subject_style_problems(subject, m.group(4))
+    pattern = msg_cfg.get("subject_pattern")
+    if pattern and re.match(pattern, subject):
+        return _msg_subject_style_problems(subject, subject)
+    hint = ("subject must start with a Conventional Commits type "
+            "(feat:, fix:, refactor:, docs:, test:, chore:)")
+    if not prefix and not pattern:
+        hint += ('; a house format can be declared in zh.json '
+                 '"msg": {"subject_prefix_pattern": "..."}')
+    return [hint]
 
 
 # ST-GIT-10: AI attribution trailers. Agents emit different forms by
@@ -4001,26 +4081,12 @@ def check_msg(args):
     path = args.msg_file
     if not path:
         return result("msg", "skip", "no commit message file")
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-    try:
-        from safe_paths import resolve_under
-    except ImportError:
-        # Vendored zh.py without its sibling helper (shim layout):
-        # same resolve-under-root rule, inline, never a crash.
-        def resolve_under(candidate, root):
-            root_resolved = pathlib.Path(root).resolve()
-            cand = pathlib.Path(candidate)
-            resolved = cand.resolve() if cand.is_absolute() \
-                else (root_resolved / cand).resolve()
-            if resolved != root_resolved and not \
-                    resolved.is_relative_to(root_resolved):
-                raise ValueError(
-                    f"path escapes its allowed root: {candidate}")
-            return resolved
-    try:
-        msg_path = resolve_under(path, pathlib.Path.cwd())
-    except ValueError:
-        return result("msg", "fail", "commit message file escapes the repository")
+    # Read-only grading of a named file: message files legitimately
+    # live outside the repo (temp files, editor buffers, .git/).
+    # Traversal guards belong where zh writes, not here.
+    cand = pathlib.Path(path)
+    msg_path = cand if cand.is_absolute() else \
+        pathlib.Path.cwd() / cand
     if not msg_path.is_file():
         return result("msg", "skip", "no commit message file")
     lines = _msg_lines(str(msg_path))
@@ -17454,6 +17520,14 @@ def _hook_group(hooks, event, matcher):
 _RETIRED_HOOK_COMMANDS = {
     ("Stop", "bash scripts/zh.sh check --diff --skip drift"),
 }
+# Bare python/python3 hook commands: on Windows both can resolve to
+# the Microsoft Store stub, so the hook fails open and spams every
+# tool call. zh-generated forms are retired on upgrade; the template
+# command (bash scripts/zh.sh ...) replaces them.
+def _is_bare_python_zh_hook(command):
+    text = (command or "").strip()
+    return (text.startswith(("python ", "python3 "))
+            and "zh" in text and " hook" in text)
 
 
 def _retire_hook_entries(hooks):
@@ -17470,6 +17544,24 @@ def _retire_hook_entries(hooks):
                 changes.append(f"retired {event} hook: {command}")
         if groups:
             hooks[event] = [g for g in groups if g.get("hooks")]
+    for event, groups in hooks.items():
+        changes.extend(_retire_bare_python_hooks(event, groups))
+    return changes
+
+
+def _retire_bare_python_hooks(event, groups):
+    changes = []
+    for group in groups or []:
+        entries = group.get("hooks") or []
+        kept = [h for h in entries
+                if not _is_bare_python_zh_hook(h.get("command"))]
+        if len(kept) != len(entries):
+            group["hooks"] = kept
+            changes.append(
+                f"retired {event} bare-python hook "
+                "(Microsoft Store stub risk on Windows)")
+    if groups:
+        groups[:] = [g for g in groups if g.get("hooks")]
     return changes
 
 
@@ -21837,6 +21929,12 @@ def cmd_update(args):
         return 2
     print(f"global zh updated: {detail} ({_global_zh_exe(home)}); "
           f"wrapper refreshed at {target}")
+    shadow = _zh_path_shadow(target)
+    if shadow:
+        print(f"warning: {shadow} shadows the wrapper on PATH; "
+              "plain `zh` will answer with that older install, "
+              "not this update - remove it or move the wrapper "
+              "dir earlier on PATH", file=sys.stderr)
     pin = _pinned_zh_version()
     if pin:
         print(f"this repo pins slopthreshold=={pin}; local never "

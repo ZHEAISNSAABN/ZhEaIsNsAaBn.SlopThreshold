@@ -262,6 +262,12 @@ dotnet-format declare it in `zh.json`:
 for `( x )` spacing and aligned declarations. WHITESPACE
 diagnostics on lines matching a declared style are counted as
 house style, not format debt; everything else still blocks.
+Repos with a house commit format declare it in `zh.json`:
+`"msg": {"subject_prefix_pattern": "^\\d{8} - "}` strips a date
+prefix before Conventional grading, and `"subject_pattern"` accepts
+a full alternative subject shape. Nothing declared keeps the
+Conventional default. `zh msg` also grades message files outside
+the repo (temp files, editor buffers) read-only.
 Declared dependencies also face a licence allow-list gate,
 `zh licenses` (ST-DEP-13, in `check`/`pr`/`release` once agreed):
 Python (`pyproject.toml`/`requirements*.txt`), npm (`package.json`)

@@ -286,7 +286,7 @@ Formatting is tooling-owned. Flag deviations only where tooling does not already
 ## 14. Git
 
 - **ST-GIT-01 [REQUIRED]** Changes land through a feature branch with a pull request into the integration branch. No direct pushes to protected branches; no direct commits to release branches.
-- **ST-GIT-02 [DEFAULT]** Conventional Commits: `feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`, `feat!:` for breaking. Scope is the feature or package name.
+- **ST-GIT-02 [DEFAULT]** Conventional Commits: `feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `chore:`, `feat!:` for breaking. Scope is the feature or package name. A repo with a house format declares it in zh.json `"msg": {"subject_prefix_pattern": "^\\d{8} - "}` (stripped before grading) or `"subject_pattern"` (full alternative); the default stays Conventional where nothing is declared. Message files may live outside the repo - `zh msg` grades read-only.
 - **ST-GIT-03 [REQUIRED]** Each commit builds, passes tests and passes the gate on its own. One commit per feature; foundation pieces land first. Small pull requests, in order.
 - **ST-GIT-04 [REQUIRED]** Generated output is never tracked: no files under `bin/`, `obj/`, `node_modules/`, `TestResults/`, `.vs/`, `artifacts/`, `coverage/`, `.angular/` or `.next/` in the index. Generated files churn every build and bury real changes in diffs.
 - **ST-GIT-05 [REQUIRED]** Ignore rules and the index agree: a tracked file that `.gitignore` (root or nested) would ignore is removed from the index (`git rm --cached`) or the rule is narrowed; generated directories present on disk are covered by `.gitignore` before they get committed by accident. Adopt writes the baseline `.gitignore`.

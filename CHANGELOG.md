@@ -3,7 +3,24 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
-## 2.9.1 (in preparation)
+## 2.9.2 (2026-12-30)
+
+- Hooks and install scripts never invoke bare python/python3:
+  interpreters are probed (venv and py launcher first), so the
+  Windows Microsoft Store stub cannot fail hooks open; bare-python
+  zh hook entries are retired on upgrade. `zh update` now warns
+  when an older zh shadows the wrapper on PATH.
+
+- `zh msg` grades message files outside the repo read-only, and a
+  house commit format can be declared in zh.json
+  (`msg.subject_prefix_pattern` / `msg.subject_pattern`) instead of
+  failing every commit in repos that will not change format for zh.
+
+- Format failures in diff mode list changed-line diagnostics first
+  (capped) and collapse pre-existing diagnostics in touched files
+  to a count, instead of drowning new lines in house-style noise.
+
+## 2.9.1 (2026-12-28)
 
 - Doctor no longer fails semi-smelly/non-smelly for absent or stale
   agent wiring; adopt upgrades workflow pins in place, omits the

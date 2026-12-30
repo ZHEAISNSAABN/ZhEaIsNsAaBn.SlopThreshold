@@ -49,10 +49,10 @@ Full documentation: https://hassanragai.dev/Documentations/SlopThreshold/
 Build reports and gate evidence:
 https://hassanragai.dev/BuildReports/slopthreshold/
 
-> **Status:** 2.9.1 is in preparation; 2.9.0 is the live
-> release on PyPI (2026-12-28). 2.9.1 fixes doctor/adopt
-> coherence for semi-smelly repos, lint diagnostics and
-> baselines, and PR-body grading on stacked PRs.
+> **Status:** 2.9.2 is in preparation; 2.9.1 is the live
+> release on PyPI (2026-12-28). 2.9.2 fixes hooks invoking
+> bare python on Windows, PATH shadowing after update,
+> `zh msg` house formats, and format-diagnostic noise.
 > Breaking change in 2.9.0: `zh pr-description` fails
 > AI-attribution footers in PR descriptions by default
 > (`"pr_attribution": "warn"` downgrades).
@@ -77,7 +77,7 @@ https://hassanragai.dev/BuildReports/slopthreshold/
    Swap `-s slopthreshold-review` for your edition.
 3. **Run your first review:** open your AI tool in the repo and ask
    "Review this pull request with SlopThreshold."
-4. **Install the `zh` CLI** (2.9.0 live on PyPI, 2.9.1 in
+4. **Install the `zh` CLI** (2.9.1 live on PyPI, 2.9.2 in
    preparation). Bootstrap once, then plain `zh` works anywhere:
 
    ```bash

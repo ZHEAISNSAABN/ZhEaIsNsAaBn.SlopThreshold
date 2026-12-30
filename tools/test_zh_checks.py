@@ -455,7 +455,8 @@ class MsgTests(ZhTestCase):
 
     def test_check_msg_paths(self):
         self.assertEqual(zh.check_msg(args())["status"], "skip")
-        self.assertEqual(zh.check_msg(args(msg_file="../outside.txt"))["status"], "fail")
+        # Outside-repo message files grade read-only; a missing one skips.
+        self.assertEqual(zh.check_msg(args(msg_file="../outside.txt"))["status"], "skip")
         self.assertEqual(zh.check_msg(args(msg_file="missing.txt"))["status"], "skip")
         self.write("msg.txt", "# comment\nMerge branch 'x'\n")
         self.assertEqual(zh.check_msg(args(msg_file="msg.txt"))["status"], "pass")
