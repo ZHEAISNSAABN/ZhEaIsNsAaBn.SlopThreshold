@@ -3,7 +3,7 @@
 All notable changes to SlopThreshold. Versions follow the
 deprecation policy in [docs/deprecation.md](docs/deprecation.md).
 
-## Unreleased
+## 2.9.2 (2026-12-30)
 
 - Hooks and install scripts never invoke bare python/python3:
   interpreters are probed (venv and py launcher first), so the
